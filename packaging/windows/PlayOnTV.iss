@@ -10,7 +10,9 @@ DefaultDirName={autopf}\PlayOnTV
 DefaultGroupName=PlayOnTV
 OutputDir=..\..\out
 OutputBaseFilename=PlayOnTV-Setup-{#AppVersion}-win64
+#if FileExists("staging\PlayOnTV.ico")
 SetupIconFile=staging\PlayOnTV.ico
+#endif
 UninstallDisplayIcon={app}\PlayOnTV.exe
 Compression=lzma2
 SolidCompression=yes

@@ -64,10 +64,18 @@ elif [ -f assets/app_icon.svg ]; then
   install -m 644 assets/app_icon.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/playontv.svg
 fi
 
-%files
-/usr/bin/playontv
-/usr/share/playontv/*
-/usr/share/applications/playontv.desktop
-/etc/xdg/autostart/playontv.desktop
-/usr/share/icons/hicolor/256x256/apps/playontv.png
-/usr/share/icons/hicolor/scalable/apps/playontv.svg
+rm -f rpm_files.list
+echo "/usr/bin/playontv" >> rpm_files.list
+echo "/usr/share/playontv/*" >> rpm_files.list
+echo "/usr/share/applications/playontv.desktop" >> rpm_files.list
+if [ -f %{buildroot}/etc/xdg/autostart/playontv.desktop ]; then
+  echo "/etc/xdg/autostart/playontv.desktop" >> rpm_files.list
+fi
+if [ -f %{buildroot}/usr/share/icons/hicolor/256x256/apps/playontv.png ]; then
+  echo "/usr/share/icons/hicolor/256x256/apps/playontv.png" >> rpm_files.list
+fi
+if [ -f %{buildroot}/usr/share/icons/hicolor/scalable/apps/playontv.svg ]; then
+  echo "/usr/share/icons/hicolor/scalable/apps/playontv.svg" >> rpm_files.list
+fi
+
+%files -f rpm_files.list
