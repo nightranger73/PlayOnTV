@@ -1,5 +1,7 @@
 # PlayOnTV
 
+<img width="960" height="600" alt="screenshot_20261201_164003" src="https://github.com/user-attachments/assets/f351dab4-a624-4d1e-8a40-834ad83cb17d" />
+
 A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
 
 ## Features
@@ -10,6 +12,10 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
 - **Autostart at Boot**: Optional automatic startup on Windows and Linux, configurable both during installation and from in-app Settings.
 - **Multi-Language UI**: Automatic system language detection with support for English, Italian, French, German, and Spanish.
+
+<img width="430" height="300" alt="screenshot_20261201_163853" src="https://github.com/user-attachments/assets/94774d8a-bd1f-4a7a-a05b-400aa2ca8075" />
+<img width="430" height="300" alt="screenshot_20261201_164333" src="https://github.com/user-attachments/assets/3a38aaec-8438-40dc-890a-82b2b7f759e3" />
+<img width="430" height="300" alt="screenshot_20261201_164324" src="https://github.com/user-attachments/assets/5ee3b1c2-3256-412c-9a12-9d063e8bf208" />
 
 ## Installation
 Download the latest package for your system from the **Releases** page:
