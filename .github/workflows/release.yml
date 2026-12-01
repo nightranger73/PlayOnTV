@@ -182,11 +182,17 @@ jobs:
 
       - name: Install Lazarus (Qt6) and rpm-build on Fedora
         run: |
-          dnf install -y lazarus fpc qt6pas-devel qt6-qtbase-devel libX11-devel rpm-build desktop-file-utils findutils tar gzip
+          dnf install -y lazarus fpc qt6pas qt6pas-devel qt6-qtbase-devel libX11-devel rpm-build desktop-file-utils findutils tar gzip make
+          dnf install -y lazarus-lcl-qt6 \
+            || dnf install -y '/usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu' \
+            || dnf install -y '/usr/lib64/lazarus/lcl/interfaces/qt6/alllclintfunits.pas'
 
       - name: Build Qt6 and create Fedora RPM
         run: |
           VER="${{ needs.meta.outputs.version }}"
+          if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
+            lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
+          fi
           lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
@@ -213,12 +219,19 @@ jobs:
       - name: Install Lazarus (Qt6) and rpm-build on openSUSE
         run: |
           zypper --non-interactive refresh
-          zypper --non-interactive install -y lazarus fpc qt6-base-devel libX11-devel rpm-build desktop-file-utils gcc tar gzip
+          zypper --non-interactive install -y lazarus fpc qt6-base-devel libX11-devel rpm-build desktop-file-utils gcc tar gzip make
           zypper --non-interactive install -y libQt6Pas-devel || zypper --non-interactive install -y qt6pas-devel
+          zypper --non-interactive install -y lazarus-lcl-qt6 \
+            || zypper --non-interactive install -y lcl-qt6 \
+            || zypper --non-interactive install -y '/usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu' \
+            || zypper --non-interactive install -y '/usr/lib64/lazarus/lcl/interfaces/qt6/alllclintfunits.pas'
 
       - name: Build Qt6 and create openSUSE RPM
         run: |
           VER="${{ needs.meta.outputs.version }}"
+          if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
+            lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
+          fi
           lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"

@@ -2,11 +2,11 @@
 # Replace YOUR-USERNAME with your GitHub username before publishing to AUR
 
 pkgname=playontv-git
-pkgver=r1.0000000
+pkgver=r2.32f8194
 pkgrel=1
 pkgdesc="10-foot TV launcher built in Lazarus/FPC (Qt6) with remote, gamepad, AntiMicroX, and PWA support"
 arch=('x86_64' 'aarch64')
-url="https://github.com/YOUR-USERNAME/PlayOnTV"
+url="https://github.com/nightranger73/PlayOnTV"
 license=('MIT')
 depends=('qt6pas' 'qt6-base' 'libx11')
 makedepends=('git' 'lazarus' 'fpc' 'qt6pas')
@@ -21,7 +21,7 @@ optdepends=(
 )
 provides=('playontv')
 conflicts=('playontv')
-source=("${pkgname}::git+https://github.com/YOUR-USERNAME/PlayOnTV.git")
+source=("${pkgname}::git+https://github.com/nightranger73/PlayOnTV.git")
 sha256sums=('SKIP')
 
 pkgver() {

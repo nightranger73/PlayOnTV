@@ -1,14 +1,37 @@
-# PlayOnTV (Lazarus / Free Pascal)
+# PlayOnTV
 
-## Remote Control (HID + Optional HDMI-CEC) & AntiMicroX PWA Support
-- **USB / Bluetooth / Air-Mouse Remotes (HID)**: Work natively without extra DLLs (`VK_MEDIA_PLAY_PAUSE`, `VK_BROWSER_BACK`, Arrow keys, F1..F4, `VK_SLEEP`).
-- **Tab Navigation**: Use **LB / RB** on a gamepad, **CH- / CH+** or **PageUp / PageDown** on a remote, **Q / E** or **Tab** on a keyboard, or press **Up** from the first grid row to move directly across tabs with **Left / Right**.
-- **TV Remote via HDMI-CEC (`libcec` / `cec-client`)**: `uInputManager.pas` automatically detects `cec-client` when available. For **Kodi** or native apps, `cec-client` stops so the app has exclusive control; for **PWAs**, it keeps listening for **Exit / Stop / Home / Blue** to close the kiosk browser and return to the launcher.
-- **Automatic AntiMicroX for PWAs**: When launching a Web App / PWA, if `antimicrox` is installed, it starts automatically alongside the browser with `assets/antimicrox_pwa.gamecontroller.amgp`.
+A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
+
+## Features
+- **10-Foot TV Interface**: Fullscreen tile grid with customizable categories, submenus, icons, and wallpapers.
+- **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles).
+- **Web Apps (PWA) with Gamepad Mouse**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and automatic **AntiMicroX** gamepad-to-mouse control.
+- **10-Foot Virtual Keyboard**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch.
+- **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
+- **Autostart at Boot**: Optional automatic startup on Windows and Linux, configurable both during installation and from in-app Settings.
+- **Multi-Language UI**: Automatic system language detection with support for English, Italian, French, German, and Spanish.
+
+## Installation
+Download the latest package for your system from the **Releases** page:
+- **Windows**: `PlayOnTV-Setup-*-win64.exe` (includes optional autostart at login).
+- **Debian / Ubuntu**: `PlayOnTV-*-linux-amd64.deb`.
+- **Universal Linux**: `PlayOnTV-*-x86_64.AppImage` (portable, bundles Qt5 libraries and plugins).
+- **Fedora / openSUSE**: `PlayOnTV-*-fedora.x86_64.rpm` or `PlayOnTV-*-opensuse.x86_64.rpm`.
+- **Arch Linux**: Build directly using `packaging/arch/PKGBUILD`.
+
+## Controls & Shortcuts
+- **Arrows / D-Pad + Enter / A**: Navigate tiles (press **Up** from the first row to focus category tabs) and launch apps, open submenus, or trigger **Add App**.
+- **Q / E**, **Tab**, **LB / RB**, or **CH- / CH+**: Switch category tabs.
+- **M**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**).
+- **Delete**: Remove selected item · **C**: New Category · **S**: Settings.
+- **P**: Power Menu (**0** Exit App, **1** Reboot, **2** Power Off, **3 / Esc** Cancel).
+- **CLI Utilities**:
+  - `PlayOnTV --kill-browser` (or `-k`): Closes the active PWA/external app and returns focus to PlayOnTV.
+  - `PlayOnTV --virtual-keyboard` (or `--osk`): Opens the 10-foot Virtual Keyboard over the active window.
 
 ## AntiMicroX Mouse & Gamepad Cheatsheet (PWA Mode)
 
-See also the standalone printable guide in [`ANTIMICROX_CHEATSHEET.md`](ANTIMICROX_CHEATSHEET.md).
+When launching a Web App / PWA, PlayOnTV automatically starts **AntiMicroX** (if installed) using `assets/antimicrox_pwa.gamecontroller.amgp`. See also the printable guide in [`ANTIMICROX_CHEATSHEET.md`](ANTIMICROX_CHEATSHEET.md).
 
 | Gamepad Control (Xbox / PlayStation) | Action in Browser / PWA | Details |
 | :--- | :--- | :--- |
@@ -21,52 +44,26 @@ See also the standalone printable guide in [`ANTIMICROX_CHEATSHEET.md`](ANTIMICR
 | **B / Circle (○)** | **Escape** | Back / Close modal / Exit fullscreen |
 | **LB / L1** · **RB / R1** | **Page Up / Page Down** | Fast page navigation |
 | **LT / L2** · **RT / R2** | **Volume Down / Volume Up** | System media volume keys |
-| **Start / Options** (or **L3**) | **10-Foot Virtual Keyboard** | Runs `--virtual-keyboard` (`!@#`, `***`, `SEND+↵`) |
-| **Guide / PS** (or **Hold Back+Start**) | **Close Browser & Return** | Runs `--kill-browser` and restores launcher focus |
+| **Start / Options** (or **L3**) | **10-Foot Virtual Keyboard** | Opens Virtual Keyboard (`!@#`, `***`, `SEND+↵`) |
+| **Guide / PS** (or **Hold Back+Start**) | **Close Browser & Return** | Closes browser and restores PlayOnTV |
 
-## User Data, Template Config & Assets
-- **Bundled Read-Only Template**: During installation, the template `launcher_config.json` and default `assets/` are installed alongside the app (`{app}` on Windows Inno Setup, `/usr/share/playontv/` on Linux packages, or the project root when running from `bin/`).
-- **Per-User Data Folder (Seeded at Install & First Launch)**:
-  - **Windows**: `%APPDATA%\PlayOnTV\` (`launcher_config.json`, `assets/`, `assets/pwa_icons/`, `assets/custom_icons/`, `assets/wallpapers/`, `pwa_profiles/`). The Windows Inno Setup installer installs `launcher_config.json` and `assets/` directly into `{userappdata}\PlayOnTV` (without overwriting existing user files), and first launch also seeds them automatically via Win32 `SHGetFolderPathW(CSIDL_APPDATA)`.
-  - **Linux**: `~/.config/PlayOnTV/` (or `$XDG_CONFIG_HOME/PlayOnTV/`).
-  - On first launch, bundled `assets/` and the template `launcher_config.json` are copied into the user data folder automatically. Downloaded PWA icons, custom browsed icons, and custom wallpapers are stored inside the user data `assets/` folder so app updates never overwrite your customizations.
+## Configuration & User Data
+On first launch, PlayOnTV copies the default configuration template and bundled assets into your user data folder so updates never overwrite your customizations:
+- **Windows**: `%APPDATA%\PlayOnTV\`
+- **Linux**: `~/.config/PlayOnTV/` (or `$XDG_CONFIG_HOME/PlayOnTV/`)
 
-## PWA Browser Profile Mode (Isolated vs. Shared for VPN / Addons)
-- Each Web App / PWA item lets you choose **Browser Profile Mode**:
-  - **Isolated Profile** (default): Launches the browser with a dedicated profile under `<UserData>/pwa_profiles/` for a clean app session.
-  - **Shared Default Profile**: Launches without `--user-data-dir` / `--no-remote --profile` so the PWA reuses your normal browser profile, keeping pre-enabled **VPN extensions**, addons, and active logins intact.
+### PWA Browser Profiles (Isolated vs. Shared)
+Each Web App / PWA entry can use either:
+- **Isolated Profile** (default): Dedicated browser profile stored under `<UserData>/pwa_profiles/`.
+- **Shared Default Profile**: Reuses your standard browser profile, preserving active logins, addons, and pre-enabled **VPN extensions**.
 
-## Autostart at System Boot (Windows & Linux)
-- **In-App Settings (`Settings [S]`)**: Toggle **Start automatically at system boot** anytime directly from the 10-foot Settings dialog:
-  - **Windows**: Manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run\PlayOnTV`.
-  - **Linux**: Manages `~/.config/autostart/playontv.desktop` (automatically preserves `$APPIMAGE` path for AppImages, and writes a per-user `Hidden=true` override if a system-wide `/etc/xdg/autostart/playontv.desktop` was installed by a package, requiring no root permissions).
-- **During Installation**:
-  - **Windows Installer (Inno Setup)**: Includes a localized **"Start PlayOnTV automatically when Windows starts"** task checkbox in the wizard (automatically wired in `.github/workflows/release.yml`).
-  - **Linux Packages (`.deb`, Fedora/openSUSE `.rpm`, Arch `PKGBUILD`)**: Install `/etc/xdg/autostart/playontv.desktop` automatically so the launcher starts at desktop login (and can be toggled off per-user in Settings).
+### Autostart & Languages
+- **Autostart**: Toggle **Start automatically at system boot** anytime in **Settings [S]** (manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and `~/.config/autostart/playontv.desktop` on Linux).
+- **Localization**: Language files live in `locales/` (`en`, `it`, `fr`, `de`, `es`). Defaults to automatic OS language detection with English fallback; override anytime in **Settings [S]**.
 
-## Linux Dependencies & Windows DLLs
-- **Linux**:
-  - **Arch Linux / Fedora / openSUSE (Qt6)**: Build with `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi`; runtime dependencies: `qt6pas`, `qt6-base`, `libx11`.
-  - **Debian / Ubuntu (Qt5 + AppImage)**: Build with `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi`; runtime dependencies: `libqt5pas1`, Qt5 (`libqt5widgets5`/`gui5`), `libx11-6`. The **AppImage** bundles Qt5 libraries, `libQt5Pas`, `xcb`/`wayland` plugins, and automatically configures `QT_PLUGIN_PATH` and `QT_QPA_PLATFORM` inside `AppRun`.
-  - **Optional**: `curl` (or `wget` fallback, for HTTPS PWA icon fetching), `librsvg2-bin` / `librsvg` (`.svg` desktop icons), `cec-utils` / `libcec` (HDMI-CEC), `antimicrox` (gamepad profiles for PWAs), `xdotool` (X11) / `wtype` / `ydotool` (Wayland) to inject text from the Virtual Keyboard directly into browsers.
-- **Windows**:
-  - Zero mandatory external DLLs: UI, Gamepad, HID Remote, Virtual Keyboard text injection (`SendInput` native Win32), and **HTTPS PWA Icon Fetching** (uses Windows' built-in `System32\curl.exe` with native Schannel TLS — no `libeay32.dll`, `ssleay32.dll`, or OpenSSL DLLs required).
-  - **HDMI-CEC TV**: Optional via **Pulse-Eight libCEC** (`cec-client.exe` + `libcec.dll`) in PATH or next to the executable.
-
-## Localization (External JSON Catalogs)
-- **Supported Languages**: English (`en`), Italian (`it`), French (`fr`), German (`de`), and Spanish (`es`), loaded from external JSON files in `locales/` (`locales/en.json`, `locales/it.json`, etc.).
-- **System Language Detection & Fallback**: By default (`"language": "auto"` in `launcher_config.json`), the launcher detects the OS language (`GetUserDefaultUILanguage` on Windows, `LC_ALL` / `LC_MESSAGES` / `LANG` on Linux) and automatically falls back to **English (`en`)** for unsupported locales. You can also override it anytime from **Settings [S]**.
-
-## GitHub Release (.github/workflows/release.yml) & Arch AUR (PKGBUILD)
-1. Extract the ZIP to the root of your GitHub repository (keeping `.github/workflows/release.yml`, `packaging/`, `assets/`, `locales/`, `ANTIMICROX_CHEATSHEET.md`, and `.pas`/`.lpi`/`.lfm` sources).
-2. Push a git tag (e.g. `git tag v1.3.0 && git push --tags`) or trigger the workflow manually under **Actions** to build `.deb`, `.rpm` (Fedora + openSUSE), `.AppImage`, and the **Windows Installer (`.exe`)**.
-3. For **Arch Linux (AUR)**, use `packaging/arch/PKGBUILD` (`pkgname=playontv-git`) and replace `YOUR-USERNAME` with your GitHub username.
-
-## Keyboard & CLI Shortcuts
-- `PlayOnTV --kill-browser` (or `-k`): Immediately closes the active PWA/external app and restores focus to the launcher (useful for compositor hotkeys, remotes, or AntiMicroX).
-- `PlayOnTV --virtual-keyboard` (or `--osk`): Opens the 10-foot Virtual Keyboard over the browser to type credentials and send them to the active window.
-- **Arrows + Enter**: Navigate tiles (press **Up** from the top row to select tabs) and launch items, open submenus, or trigger **Add App**
-- **M**: 10-foot configuration dialog (3 tabs: **Application**, **URL / PWA**, **Submenu**)
-- **Delete**: Remove selected item · **C**: New Category · **S**: Settings
-- **Q / E** or **Tab / LB / RB / CH-/CH+**: Switch tab
-- **P**: Power Menu (**0** Exit App, **1** Reboot, **2** Power Off, **3 / Esc** Cancel)
+## Building from Source
+PlayOnTV is built with **Lazarus / Free Pascal**:
+- **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (no external runtime DLLs required; optional Pulse-Eight `libCEC` for HDMI-CEC).
+- **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`).
+- **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`).
+- **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `antimicrox` (PWA gamepad mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input.
