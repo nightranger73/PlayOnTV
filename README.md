@@ -74,7 +74,8 @@ PlayOnTV is built with **Lazarus / Free Pascal**:
 - **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`).
 - **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`).
 
-- ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
+
+## ARM64 (Raspberry Pi & Pine64 / Pinebook)
 PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.
 
 ### Dependencies & Compilation
