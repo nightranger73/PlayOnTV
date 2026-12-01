@@ -5,7 +5,7 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 ## Features
 - **10-Foot TV Interface**: Fullscreen tile grid with customizable categories, submenus, icons, and wallpapers.
 - **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles).
-- **Web Apps (PWA) with Gamepad Mouse**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and automatic **AntiMicroX** gamepad-to-mouse control.
+- **Web Apps (PWA) with Gamepad Mouse**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and automatic **AntiMicroX** gamepad-to-mouse control. (https://github.com/antimicrox/antimicrox)
 - **10-Foot Virtual Keyboard**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch.
 - **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
 - **Autostart at Boot**: Optional automatic startup on Windows and Linux, configurable both during installation and from in-app Settings.
