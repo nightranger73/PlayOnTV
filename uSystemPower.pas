@@ -32,10 +32,12 @@ procedure StopAntiMicroXIfRunning(Pid: Integer);
 function IsExternalProcessAlive(Pid: Integer): Boolean;
 function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
-procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aWidth, aHeight: Integer);
+procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
 procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
 function CaptureActiveExternalWindowHandle(aLauncherHandle: PtrUInt): PtrUInt;
 function IsExternalWindowHandleAlive(aWnd: PtrUInt): Boolean;
+function IsLauncherWindowMinimized(aWinHandle: PtrUInt): Boolean;
+function IsLauncherWindowForeground(aWinHandle: PtrUInt): Boolean;
 procedure CloseExternalWindowHandle(aWnd: PtrUInt);
 function CaptureExternalForegroundWindow: string;
 procedure RestoreExternalForegroundWindow(const WinRef: string);
@@ -482,23 +484,53 @@ end;
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
 begin
   {$IFDEF WINDOWS}
+  if aWinHandle = 0 then ;
   WinAllowSetForegroundWindow(WIN_ASFW_ANY);
-  if aWinHandle <> 0 then
-    ShowWindow(Windows.HWND(aWinHandle), SW_MINIMIZE);
+  {$ELSE}
+  if aWinHandle = 0 then ;
   {$ENDIF}
 end;
 
-procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aWidth, aHeight: Integer);
+procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
+{$IFDEF WINDOWS}
+var
+  TargetWnd, FgWnd: Windows.HWND;
+  CurTid, FgTid: DWORD;
 begin
-  {$IFDEF WINDOWS}
-  if aWinHandle <> 0 then
-  begin
-    ShowWindow(Windows.HWND(aWinHandle), SW_RESTORE);
-    SetWindowPos(Windows.HWND(aWinHandle), HWND_TOP, 0, 0, aWidth, aHeight, SWP_SHOWWINDOW);
-    SetForegroundWindow(Windows.HWND(aWinHandle));
+  if aWinHandle = 0 then Exit;
+  TargetWnd := Windows.HWND(aWinHandle);
+  if not IsWindow(TargetWnd) then Exit;
+
+  if IsIconic(TargetWnd) then
+    ShowWindow(TargetWnd, SW_RESTORE)
+  else
+    ShowWindow(TargetWnd, SW_SHOW);
+
+  FgWnd := GetForegroundWindow;
+  CurTid := GetCurrentThreadId;
+  if FgWnd <> 0 then
+    FgTid := GetWindowThreadProcessId(FgWnd, nil)
+  else
+    FgTid := 0;
+
+  if (FgTid <> 0) and (FgTid <> CurTid) then
+    AttachThreadInput(CurTid, FgTid, True);
+  try
+    SetWindowPos(TargetWnd, HWND_TOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
+    SetWindowPos(TargetWnd, HWND_NOTOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
+    BringWindowToTop(TargetWnd);
+    SetForegroundWindow(TargetWnd);
+    Windows.SetFocus(TargetWnd);
+  finally
+    if (FgTid <> 0) and (FgTid <> CurTid) then
+      AttachThreadInput(CurTid, FgTid, False);
   end;
-  {$ENDIF}
 end;
+{$ELSE}
+begin
+  if (aWinHandle = 0) and (aLeft = 0) and (aTop = 0) and (aWidth = 0) and (aHeight = 0) then ;
+end;
+{$ENDIF}
 
 procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
 {$IFDEF WINDOWS}
@@ -813,6 +845,7 @@ function CaptureActiveExternalWindowHandle(aLauncherHandle: PtrUInt): PtrUInt;
 {$IFDEF WINDOWS}
 var
   FgWnd: Windows.HWND;
+  FgPid: DWORD;
   ClsBuf: array[0..255] of WideChar;
   ClsLen: LongInt;
   ClsName: string;
@@ -820,7 +853,10 @@ begin
   Result := 0;
   FgWnd := GetForegroundWindow;
   if (FgWnd = 0) or (PtrUInt(FgWnd) = aLauncherHandle) then Exit;
-  if not IsWindowVisible(FgWnd) then Exit;
+  if (not IsWindowVisible(FgWnd)) or IsIconic(FgWnd) then Exit;
+  FgPid := 0;
+  GetWindowThreadProcessId(FgWnd, @FgPid);
+  if (FgPid = 0) or (FgPid = GetCurrentProcessId) then Exit;
   FillChar(ClsBuf, SizeOf(ClsBuf), 0);
   ClsLen := WinGetClassNameW(FgWnd, @ClsBuf[0], 255);
   if ClsLen > 0 then
@@ -829,12 +865,14 @@ begin
     ClsName := '';
   if (ClsName = 'progman') or (ClsName = 'workerw') or
      (ClsName = 'shell_traywnd') or (ClsName = 'shell_secondarytraywnd') or
-     (ClsName = 'notifyiconoverflowwindow') then
+     (ClsName = 'notifyiconoverflowwindow') or
+     (ClsName = 'multitaskingviewframe') or (ClsName = 'taskswitcherwnd') then
     Exit;
   Result := PtrUInt(FgWnd);
 end;
 {$ELSE}
 begin
+  if aLauncherHandle = 0 then ;
   Result := 0;
 end;
 {$ENDIF}
@@ -846,10 +884,43 @@ var
 begin
   if aWnd = 0 then Exit(False);
   TargetWnd := Windows.HWND(aWnd);
-  Result := IsWindow(TargetWnd) and IsWindowVisible(TargetWnd);
+  Result := IsWindow(TargetWnd) and IsWindowVisible(TargetWnd) and (not IsIconic(TargetWnd));
 end;
 {$ELSE}
 begin
+  if aWnd = 0 then ;
+  Result := False;
+end;
+{$ENDIF}
+
+function IsLauncherWindowMinimized(aWinHandle: PtrUInt): Boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := (aWinHandle <> 0) and IsIconic(Windows.HWND(aWinHandle));
+  {$ELSE}
+  if aWinHandle = 0 then ;
+  Result := False;
+  {$ENDIF}
+end;
+
+function IsLauncherWindowForeground(aWinHandle: PtrUInt): Boolean;
+{$IFDEF WINDOWS}
+var
+  FgWnd: Windows.HWND;
+  FgPid: DWORD;
+begin
+  Result := False;
+  if aWinHandle = 0 then Exit;
+  FgWnd := GetForegroundWindow;
+  if FgWnd = 0 then Exit;
+  if PtrUInt(FgWnd) = aWinHandle then Exit(True);
+  FgPid := 0;
+  GetWindowThreadProcessId(FgWnd, @FgPid);
+  Result := (FgPid = GetCurrentProcessId) and (not IsIconic(Windows.HWND(aWinHandle)));
+end;
+{$ELSE}
+begin
+  if aWinHandle = 0 then ;
   Result := False;
 end;
 {$ENDIF}

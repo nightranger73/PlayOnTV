@@ -22,7 +22,7 @@ type
     naPrevTab, naNextTab,
     naOptions, naDelete, naNewCategory, naSettings, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3,
-    naKillExternalApp, naVirtualKeyboard
+    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard
   );
 
   TOnNavActionEvent = procedure(Sender: TObject; aAction: TNavAction) of object;
@@ -81,6 +81,7 @@ type
     procedure HandleFormKeyDown(var Key: Word; Shift: TShiftState);
     property ActiveMode: TInputDeviceMode read FActiveMode;
     property InputsSuspended: Boolean read FInputsSuspended;
+    property ExternalAppRunning: Boolean read FExternalAppRunning;
     property HasCECRemote: Boolean read GetHasCECRemote;
     property OnNavAction: TOnNavActionEvent read FOnNavAction write FOnNavAction;
     property OnDeviceChanged: TOnDeviceChangedEvent read FOnDeviceChanged write FOnDeviceChanged;
@@ -409,6 +410,12 @@ begin
   FKillComboTick := 0;
   FStartTapTick := 0;
   FStartTapArmed := False;
+  if not ARunning then
+  begin
+    FSyncInitialButtons := True;
+    FLastNavTick := GetTickCount64;
+    FIsLauncherFocused := CheckOSForegroundWindow;
+  end;
   UpdateSuspensionState;
 end;
 
@@ -484,11 +491,11 @@ begin
       FIsLauncherFocused := CheckOSForegroundWindow;
       UpdateSuspensionState;
 
-      if FInputsSuspended and (not (FExternalAppRunning and FExternalAppIsPWA)) then
-        Exit;
-
+      // Always poll gamepad passively so Hold Back+Start (1s) can rescue focus/input
+      // from any game or minimized state without stealing buttons from the game.
       PollGamepad;
-      PollCECLines;
+      if (not FInputsSuspended) or (FExternalAppRunning and FExternalAppIsPWA) then
+        PollCECLines;
     except
       // Never allow hardware polling exceptions to crash the UI loop
     end;
@@ -689,6 +696,29 @@ begin
       Exit;
     end;
 
+    if FInputsSuspended then
+    begin
+      // Passive emergency rescue combo while a native game/app is running or PlayOnTV is unfocused:
+      // Hold Back+Start (64+128) for 1 second to return PlayOnTV to fullscreen and reclaim gamepad control.
+      if (NormButtons and (64 or 128)) = (64 or 128) then
+      begin
+        if FKillComboTick = 0 then
+          FKillComboTick := NowTick
+        else if NowTick - FKillComboTick >= 1000 then
+        begin
+          FKillComboTick := 0;
+          FLastGamepadButtons := NormButtons;
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naReturnToLauncher);
+          Exit;
+        end;
+      end
+      else
+        FKillComboTick := 0;
+
+      FLastGamepadButtons := NormButtons;
+      Exit;
+    end;
+
     if HasActivity then
       SetActiveMode(idmGamepad);
 
@@ -772,7 +802,7 @@ begin
             FLinuxJoyBtns := FLinuxJoyBtns and (not (DWord(1) shl Ev.number));
         end;
 
-        if (not FExternalAppRunning) and ((Ev.evtype and JS_EVENT_INIT) = 0) then
+        if (not FInputsSuspended) and (not FExternalAppRunning) and ((Ev.evtype and JS_EVENT_INIT) = 0) then
         begin
           SetActiveMode(idmGamepad);
           if Ev.value = 1 then
@@ -793,7 +823,7 @@ begin
           end;
         end;
       end
-      else if (not FExternalAppRunning) and ((Ev.evtype and JS_EVENT_AXIS) <> 0) and ((Ev.evtype and JS_EVENT_INIT) = 0) then
+      else if (not FInputsSuspended) and (not FExternalAppRunning) and ((Ev.evtype and JS_EVENT_AXIS) <> 0) and ((Ev.evtype and JS_EVENT_INIT) = 0) then
       begin
         SetActiveMode(idmGamepad);
         if NowTick - FLastNavTick > 175 then
@@ -877,6 +907,25 @@ begin
         end;
         FStartTapArmed := False;
       end;
+    end
+    else if FInputsSuspended then
+    begin
+      // Passive emergency rescue combo on Linux: Hold Back+Start (6+7) for 1 second
+      if (FLinuxJoyBtns and ((1 shl 6) or (1 shl 7))) = ((1 shl 6) or (1 shl 7)) then
+      begin
+        if FKillComboTick = 0 then
+          FKillComboTick := NowTick
+        else if NowTick - FKillComboTick >= 1000 then
+        begin
+          FKillComboTick := 0;
+          FLinuxJoyBtns := 0;
+          FPrevLinuxJoyBtns := 0;
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naReturnToLauncher);
+          Exit;
+        end;
+      end
+      else
+        FKillComboTick := 0;
     end;
     FPrevLinuxJoyBtns := FLinuxJoyBtns;
   end;

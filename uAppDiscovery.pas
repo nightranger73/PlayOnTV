@@ -994,19 +994,6 @@ function DiscoverInstalledApps: TDiscoveredAppArray;
 var
   Count: Integer;
 
-  function HasAppName(const Apps: TDiscoveredAppArray; AppCount: Integer; const AName: string): Boolean;
-  var
-    K: Integer;
-    CleanName: string;
-  begin
-    Result := False;
-    CleanName := Trim(AName);
-    if CleanName = '' then Exit;
-    for K := 0 to AppCount - 1 do
-      if AnsiCompareText(Apps[K].Name, CleanName) = 0 then
-        Exit(True);
-  end;
-
   procedure AddApp(const AName, ACmd, AArgs, AIcon, ASrc, ACat: string);
   var
     K: Integer;
@@ -1030,6 +1017,18 @@ var
   end;
 
 {$IFDEF WINDOWS}
+  function HasAppName(const Apps: TDiscoveredAppArray; AppCount: Integer; const AName: string): Boolean;
+  var
+    K: Integer;
+    CleanName: string;
+  begin
+    Result := False;
+    CleanName := Trim(AName);
+    if CleanName = '' then Exit;
+    for K := 0 to AppCount - 1 do
+      if AnsiCompareText(Apps[K].Name, CleanName) = 0 then
+        Exit(True);
+  end;
   procedure ScanWindowsStartMenuDir(const DirPath: string);
   var
     SR: TSearchRec;

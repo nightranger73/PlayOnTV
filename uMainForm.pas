@@ -18,6 +18,7 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormShow(Sender: TObject);
     procedure FormActivate(Sender: TObject);
+    procedure FormWindowStateChange(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;
@@ -72,6 +73,7 @@ type
     procedure CreateNewCategoryPrompt;
     procedure LaunchSelected;
     procedure RestoreLauncherToForeground;
+    procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
     procedure KillRunningExternalApp;
     procedure ExecutePowerChoice(aIdx: Integer);
@@ -248,6 +250,7 @@ begin
 
   OnShow := @FormShow;
   OnActivate := @FormActivate;
+  OnWindowStateChange := @FormWindowStateChange;
 end;
 
 procedure TMainForm.FormShow(Sender: TObject);
@@ -258,27 +261,28 @@ end;
 
 procedure TMainForm.FormActivate(Sender: TObject);
 begin
-  if (FRunningShellApp or FRunningSharedPwa) and
-     (not FVirtualKeyboardOpen) and
+  if (not FVirtualKeyboardOpen) and
      (WindowState <> wsMinimized) and
-     (GetTickCount64 - FLaunchTick >= 2000) then
+     (not (HandleAllocated and IsLauncherWindowMinimized(PtrUInt(Handle)))) and
+     (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
+     (GetTickCount64 - FLaunchTick >= 1500) then
   begin
-    ProcessMonitorTimer.Enabled := False;
-    FreeAndNil(FRunningProcess);
-    FRunningCommandLine := '';
-    FRunningSharedPwa := False;
-    FRunningShellApp := False;
-    FTrackedExternalWnd := 0;
-    FShellWndLostTick := 0;
-    FActiveAntiMicroXProfile := '';
-    StopAntiMicroXIfRunning(FAntiMicroXPid);
-    FAntiMicroXPid := -1;
-    FInputMgr.SetExternalAppRunning(False, False);
-    WindowState := wsFullScreen;
-    PaintBoxUI.Invalidate;
+    FinishExternalAppSession(True);
+    Exit;
   end;
   if (Screen.ActiveForm = Self) and (not FVirtualKeyboardOpen) then
     FInputMgr.PausePolling(False);
+end;
+
+procedure TMainForm.FormWindowStateChange(Sender: TObject);
+begin
+  if (WindowState <> wsMinimized) and
+     (not FVirtualKeyboardOpen) and
+     (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
+     (GetTickCount64 - FLaunchTick >= 1500) then
+  begin
+    FinishExternalAppSession(True);
+  end;
 end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
@@ -574,6 +578,12 @@ begin
     Exit;
   end;
 
+  if aAction = naReturnToLauncher then
+  begin
+    FinishExternalAppSession(True);
+    Exit;
+  end;
+
   if aAction = naVirtualKeyboard then
   begin
     if (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp then
@@ -742,6 +752,7 @@ begin
   {$IFDEF WINDOWS}
   if HandleAllocated then
     YieldLauncherWindowToBackground(PtrUInt(Handle));
+  WindowState := wsMinimized;
   {$ELSE}
   SendToBack;
   {$ENDIF}
@@ -753,29 +764,62 @@ begin
     );
     ProcessMonitorTimer.Enabled := True;
   except
-    FreeAndNil(FRunningProcess);
-    StopAntiMicroXIfRunning(FAntiMicroXPid);
-    FAntiMicroXPid := -1;
-    FRunningCommandLine := '';
-    FRunningSharedPwa := False;
-    FRunningShellApp := False;
-    FTrackedExternalWnd := 0;
-    FShellWndLostTick := 0;
-    FActiveAntiMicroXProfile := '';
-    FInputMgr.SetExternalAppRunning(False, False);
-    RestoreLauncherToForeground;
+    FinishExternalAppSession(True);
   end;
 end;
 
 procedure TMainForm.RestoreLauncherToForeground;
+var
+  MonL, MonT, MonW, MonH: Integer;
 begin
+  if Assigned(Monitor) then
+  begin
+    MonL := Monitor.Left;
+    MonT := Monitor.Top;
+    MonW := Monitor.Width;
+    MonH := Monitor.Height;
+  end
+  else
+  begin
+    MonL := 0;
+    MonT := 0;
+    MonW := Screen.Width;
+    MonH := Screen.Height;
+  end;
+  if WindowState = wsMinimized then
+    WindowState := wsNormal;
+  WindowState := wsFullScreen;
+  SetBounds(MonL, MonT, MonW, MonH);
   {$IFDEF WINDOWS}
   if HandleAllocated then
-    RestoreLauncherWindowToForeground(PtrUInt(Handle), Screen.Width, Screen.Height);
+    RestoreLauncherWindowToForeground(PtrUInt(Handle), MonL, MonT, MonW, MonH);
   {$ENDIF}
-  WindowState := wsFullScreen;
   BringToFront;
   if CanFocus then SetFocus;
+  PaintBoxUI.Invalidate;
+end;
+
+procedure TMainForm.FinishExternalAppSession(aRestoreWindow: Boolean);
+begin
+  ProcessMonitorTimer.Enabled := False;
+  FreeAndNil(FRunningProcess);
+  FRunningCommandLine := '';
+  FRunningSharedPwa := False;
+  FRunningShellApp := False;
+  FTrackedExternalWnd := 0;
+  FShellWndLostTick := 0;
+  FActiveAntiMicroXProfile := '';
+  StopAntiMicroXIfRunning(FAntiMicroXPid);
+  FAntiMicroXPid := -1;
+  // Clear ExternalAppRunning BEFORE changing WindowState so FormActivate/FormWindowStateChange
+  // cannot re-enter FinishExternalAppSession recursively during restore.
+  FInputMgr.SetExternalAppRunning(False, False);
+  if aRestoreWindow then
+    RestoreLauncherToForeground;
+  // Re-sync focus guard now that the launcher window is back in the foreground.
+  FInputMgr.SetExternalAppRunning(False, False);
+  if not FVirtualKeyboardOpen then
+    FInputMgr.PausePolling(False);
   PaintBoxUI.Invalidate;
 end;
 
@@ -845,16 +889,8 @@ begin
   end
   else
     TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine, FAntiMicroXPid);
-  FreeAndNil(FRunningProcess);
-  FRunningCommandLine := '';
-  FRunningSharedPwa := False;
-  FRunningShellApp := False;
-  FTrackedExternalWnd := 0;
-  FShellWndLostTick := 0;
-  FActiveAntiMicroXProfile := '';
   FAntiMicroXPid := -1;
-  FInputMgr.SetExternalAppRunning(False, False);
-  RestoreLauncherToForeground;
+  FinishExternalAppSession(True);
 end;
 
 procedure TMainForm.ProcessMonitorTimerTimer(Sender: TObject);
@@ -878,13 +914,25 @@ begin
     Exit;
   end;
 
+  // If the user manually brought PlayOnTV back to the foreground (e.g. via Taskbar / Alt+Tab),
+  // immediately restore fullscreen layout and re-enable gamepad/remote control.
+  if (not FVirtualKeyboardOpen) and
+     (GetTickCount64 - FLaunchTick >= 2000) and
+     HandleAllocated and
+     (not IsLauncherWindowMinimized(PtrUInt(Handle))) and
+     IsLauncherWindowForeground(PtrUInt(Handle)) then
+  begin
+    FinishExternalAppSession(True);
+    Exit;
+  end;
+
   ShouldRestore := False;
   if Assigned(FRunningProcess) and (not FRunningProcess.Running) then
   begin
     if FRunningShellApp then
     begin
-      // Windows Store / UWP / Xbox / Game Pass apps launch via explorer.exe shell:AppsFolder\...
-      // which delegates startup and exits immediately; track the active external foreground window.
+      // Windows Store / UWP / Xbox / Game Pass apps & launcher-spawned games delegate startup
+      // and the initial process exits early; track the active external foreground window.
       NowTick := GetTickCount64;
       if NowTick - FLaunchTick >= 1500 then
       begin
@@ -893,7 +941,7 @@ begin
           if HandleAllocated then
             FTrackedExternalWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
           FShellWndLostTick := 0;
-          if (FTrackedExternalWnd = 0) and (NowTick - FLaunchTick >= 25000) then
+          if (FTrackedExternalWnd = 0) and (NowTick - FLaunchTick >= 35000) then
             ShouldRestore := True;
         end
         else if not IsExternalWindowHandleAlive(FTrackedExternalWnd) then
@@ -908,7 +956,7 @@ begin
           end
           else if FShellWndLostTick = 0 then
             FShellWndLostTick := NowTick
-          else if NowTick - FShellWndLostTick >= 3500 then
+          else if NowTick - FShellWndLostTick >= 3000 then
             ShouldRestore := True;
         end
         else
@@ -928,24 +976,30 @@ begin
       end;
     end
     else
+    begin
+      {$IFDEF WINDOWS}
+      NowTick := GetTickCount64;
+      if NowTick - FLaunchTick < 30000 then
+      begin
+        // Bootstrapper / game launcher process exited within 30s after handing off
+        // to the real game or launcher window: switch to foreground window tracking.
+        NextWnd := 0;
+        if HandleAllocated then
+          NextWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
+        FRunningShellApp := True;
+        FTrackedExternalWnd := NextWnd;
+        FShellWndLostTick := 0;
+      end
+      else
+        ShouldRestore := True;
+      {$ELSE}
       ShouldRestore := True;
+      {$ENDIF}
+    end;
   end;
 
   if ShouldRestore then
-  begin
-    ProcessMonitorTimer.Enabled := False;
-    FreeAndNil(FRunningProcess);
-    FRunningCommandLine := '';
-    FRunningSharedPwa := False;
-    FRunningShellApp := False;
-    FTrackedExternalWnd := 0;
-    FShellWndLostTick := 0;
-    FActiveAntiMicroXProfile := '';
-    StopAntiMicroXIfRunning(FAntiMicroXPid);
-    FAntiMicroXPid := -1;
-    FInputMgr.SetExternalAppRunning(False, False);
-    RestoreLauncherToForeground;
-  end;
+    FinishExternalAppSession(True);
 end;
 
 procedure TMainForm.PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;

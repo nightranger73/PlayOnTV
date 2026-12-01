@@ -32,6 +32,7 @@ Download the latest package for your system from the **Releases** page:
 - **M**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**).
 - **Delete**: Remove selected item · **C**: New Category · **S**: Settings.
 - **P**: Power Menu (**0** Exit App, **1** Reboot, **2** Power Off, **3 / Esc** Cancel).
+- **Hold Back + Start (1s)** (Gamepad): Emergency shortcut from any running game or background state to bring PlayOnTV back to fullscreen and reclaim gamepad control (without closing the game).
 - **CLI Utilities**:
   - `PlayOnTV --kill-browser` (or `-k`): Closes the active PWA/external app and returns focus to PlayOnTV.
   - `PlayOnTV --virtual-keyboard` (or `--osk`): Opens the 10-foot Virtual Keyboard over the active window.
@@ -73,7 +74,7 @@ PlayOnTV is built with **Lazarus / Free Pascal**:
 - **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (no external runtime DLLs required; optional Pulse-Eight `libCEC` for HDMI-CEC).
 - **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`).
 - **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`).
-
+- **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `antimicrox` (PWA gamepad mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input.
 
 ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
 PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.
@@ -104,5 +105,3 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
 ### AntiMicroX, Wayland & HDMI-CEC on ARM64
 - **AntiMicroX**: Available natively for `aarch64` (`sudo pacman -S antimicrox` on Arch/Manjaro ARM; `apt` or Pi-Apps on Raspberry Pi OS). On Wayland desktops (default on recent Raspberry Pi OS and many Pine64 images), use an X11 session or enable `uinput` in AntiMicroX for reliable cursor/key injection inside PWAs.
 - **HDMI-CEC**: Raspberry Pi HDMI ports support HDMI-CEC directly with `cec-utils` (`libcec`) — no external USB-CEC adapter required.
-- 
-- **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `antimicrox` (PWA gamepad mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input.

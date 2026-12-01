@@ -66,6 +66,7 @@ begin
   RequireDerivedFormResource := True;
   Application.Title := 'PlayOnTV';
   Application.Scaled := True;
+  Application.MainFormOnTaskBar := True;
   Application.Initialize;
   Application.CreateForm(TMainForm, MainForm);
   Application.Run;
