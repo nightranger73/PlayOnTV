@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PlayOnTV
+Comment=10-foot TV launcher with remote, gamepad, and PWA support
+Exec=playontv
+Icon=playontv
+Terminal=false
+Categories=AudioVideo;Video;TV;
+Keywords=tv;launcher;htpc;gamepad;kodi;

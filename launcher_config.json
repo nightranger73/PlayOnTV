@@ -1,0 +1,38 @@
+{
+  "appName": "PlayOnTV",
+  "version": "1.3.0",
+  "settings": {
+    "language": "auto",
+    "wallpaperId": "alpine-dusk",
+    "wallpaperPath": "assets/alpine-dusk.jpg",
+    "backdropDimPercent": 48,
+    "backdropBlurPx": 4,
+    "accentColor": "#38bdf8",
+    "clockFormat24h": true,
+    "defaultPwaBrowser": "google-chrome",
+    "autoSuspendInputOnFocusLoss": true,
+    "startOnBoot": false
+  },
+  "tabs": [
+    {
+      "id": "tab-streaming",
+      "label": "Streaming",
+      "items": []
+    },
+    {
+      "id": "tab-giochi",
+      "label": "Giochi",
+      "items": []
+    },
+    {
+      "id": "tab-app",
+      "label": "App",
+      "items": []
+    },
+    {
+      "id": "tab-social",
+      "label": "Social",
+      "items": []
+    }
+  ]
+}

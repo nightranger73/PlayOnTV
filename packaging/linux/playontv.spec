@@ -1,0 +1,73 @@
+%global debug_package %{nil}
+%{!?pkg_version: %define pkg_version 1.3.0}
+
+Name:           playontv
+Version:        %{pkg_version}
+Release:        1%{?dist}
+Summary:        10-foot TV launcher built in Lazarus/FPC (Qt6)
+License:        MIT
+Source0:        playontv.tar.gz
+
+%if 0%{?suse_version}
+Requires:       libQt6Gui6, libX11-6
+Recommends:     curl, rsvg-convert, libcec-utils, antimicrox, xdotool, wtype
+%else
+Requires:       qt6pas, qt6-qtbase-gui, libX11
+Recommends:     curl, librsvg2-tools, cec-utils, antimicrox, xdotool, wtype
+%endif
+
+%description
+Fullscreen 10-foot media launcher for TVs optimized for remotes, gamepads,
+and keyboards with TV-friendly configuration, PWA web apps, and automatic input suspension.
+
+%prep
+%setup -q -n playontv-%{pkg_version}
+
+%install
+rm -rf %{buildroot}
+mkdir -p %{buildroot}/usr/bin
+mkdir -p %{buildroot}/usr/share/playontv/assets
+mkdir -p %{buildroot}/usr/share/playontv/locales
+mkdir -p %{buildroot}/usr/share/applications
+mkdir -p %{buildroot}/etc/xdg/autostart
+mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
+mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
+
+install -m 755 bin/PlayOnTV %{buildroot}/usr/bin/playontv
+if [ -d assets ]; then
+  cp -a assets/* %{buildroot}/usr/share/playontv/assets/
+fi
+if [ -d locales ]; then
+  cp -a locales/* %{buildroot}/usr/share/playontv/locales/
+fi
+if [ -f launcher_config.json ]; then
+  install -m 644 launcher_config.json %{buildroot}/usr/share/playontv/launcher_config.json
+fi
+if [ -f ANTIMICROX_CHEATSHEET.md ]; then
+  install -m 644 ANTIMICROX_CHEATSHEET.md %{buildroot}/usr/share/playontv/ANTIMICROX_CHEATSHEET.md
+fi
+if [ -f README.md ]; then
+  install -m 644 README.md %{buildroot}/usr/share/playontv/README.md
+fi
+install -m 644 packaging/linux/playontv.desktop %{buildroot}/usr/share/applications/playontv.desktop
+if [ -f packaging/linux/playontv-autostart.desktop ]; then
+  install -m 644 packaging/linux/playontv-autostart.desktop %{buildroot}/etc/xdg/autostart/playontv.desktop
+fi
+if [ -f packaging/linux/icon.png ]; then
+  install -m 644 packaging/linux/icon.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/playontv.png
+elif [ -f assets/app_icon.png ]; then
+  install -m 644 assets/app_icon.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/playontv.png
+fi
+if [ -f packaging/linux/icon.svg ]; then
+  install -m 644 packaging/linux/icon.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/playontv.svg
+elif [ -f assets/app_icon.svg ]; then
+  install -m 644 assets/app_icon.svg %{buildroot}/usr/share/icons/hicolor/scalable/apps/playontv.svg
+fi
+
+%files
+/usr/bin/playontv
+/usr/share/playontv/*
+/usr/share/applications/playontv.desktop
+/etc/xdg/autostart/playontv.desktop
+/usr/share/icons/hicolor/256x256/apps/playontv.png
+/usr/share/icons/hicolor/scalable/apps/playontv.svg

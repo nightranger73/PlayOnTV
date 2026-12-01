@@ -1,0 +1,2157 @@
+unit uConfigDialog;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
+  uTypes, uInputManager, uAppDiscovery, uI18n, uSystemPower;
+
+function ShowVirtualKeyboardDialog(
+  AOwner: TComponent;
+  const TitleText: string;
+  var TextValue: string
+): Boolean;
+
+function ShowExternalBrowserKeyboardDialog(
+  AOwner: TComponent;
+  var TextValue: string;
+  out SendEnterAfter: Boolean
+): Boolean;
+
+function ShowItemEditorDialog(
+  AOwner: TComponent;
+  var Item: TLauncherItem;
+  IsNew: Boolean;
+  out DeleteRequested: Boolean
+): Boolean;
+
+function ShowSettingsAndTabsDialog(
+  AOwner: TComponent;
+  Config: TLauncherConfig
+): Boolean;
+
+implementation
+
+{$IFDEF WINDOWS}
+function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'user32.dll' name 'SetForegroundWindow';
+{$ENDIF}
+
+const
+  KB_ROWS = 5;
+  KB_COLS = 11;
+  KB_LOWER: array[0..KB_ROWS-1, 0..KB_COLS-1] of string = (
+    ('1','2','3','4','5','6','7','8','9','0','DEL'),
+    ('q','w','e','r','t','y','u','i','o','p','/'),
+    ('a','s','d','f','g','h','j','k','l','.','-'),
+    ('SHIFT','z','x','c','v','b','n','m','_',':','@'),
+    ('!@#','.com','.org','SPACE','CLEAR','CANCEL','OK','','','','')
+  );
+  KB_UPPER: array[0..KB_ROWS-1, 0..KB_COLS-1] of string = (
+    ('1','2','3','4','5','6','7','8','9','0','DEL'),
+    ('Q','W','E','R','T','Y','U','I','O','P','/'),
+    ('A','S','D','F','G','H','J','K','L','.','-'),
+    ('SHIFT','Z','X','C','V','B','N','M','_',':','@'),
+    ('!@#','.com','.org','SPACE','CLEAR','CANCEL','OK','','','','')
+  );
+  KB_SYMBOLS: array[0..KB_ROWS-1, 0..KB_COLS-1] of string = (
+    ('!','@','#','$','%','^','&','*','(',')','DEL'),
+    ('+','=','-','_','~','\','|','[',']','{','}'),
+    (';',':','''''','"','<','>','?',',','.','/','§'),
+    ('ABC','€','£','°','1','2','3','4','5','6','0'),
+    ('ABC','.com','.org','SPACE','CLEAR','CANCEL','OK','','','','')
+  );
+
+type
+  TVirtualKeyboardForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FTitle: string;
+    FText: string;
+    FShifted: Boolean;
+    FSymbolsMode: Boolean;
+    FMasked: Boolean;
+    FExternalMode: Boolean;
+    FSendEnterAfter: Boolean;
+    FRow, FCol: Integer;
+    function GetRawKey(R, C: Integer): string;
+    function GetKeyLabel(R, C: Integer): string;
+    procedure ActivateCurrentKey;
+    function MaxColForRow(R: Integer): Integer;
+    procedure OnShowKB(Sender: TObject);
+    procedure OnPaintKB(Sender: TObject);
+    procedure OnMouseKB(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnKeyDownKB(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure OnUTF8KeyKB(Sender: TObject; var UTF8Key: TUTF8Char);
+    procedure OnNavKB(Sender: TObject; aAction: TNavAction);
+  public
+    constructor CreateKB(AOwner: TComponent; const ATitle, AInit: string; AExternalMode: Boolean = False);
+    destructor Destroy; override;
+    property ResultText: string read FText;
+    property SendEnterAfter: Boolean read FSendEnterAfter;
+  end;
+
+  TAppBrowser10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FAllApps: TDiscoveredAppArray;
+    FIcons: array of TBitmap;
+    FIconTried: array of Boolean;
+    FFilteredIdx: array of Integer;
+    FFilterText: string;
+    FSelPos: Integer;
+    FChosenAppIdx: Integer;
+    procedure RebuildFilter;
+    function GetIconBitmapForAllIdx(aAllIdx: Integer): TBitmap;
+    procedure OpenSearchKeyboard;
+    procedure HandleNav(Sender: TObject; aAction: TNavAction);
+    procedure OnShowBrowser(Sender: TObject);
+    procedure OnPaintBrowser(Sender: TObject);
+    procedure OnMouseBrowser(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseWheelBrowser(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
+    procedure OnKeyDownBrowser(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure OnUTF8KeyBrowser(Sender: TObject; var UTF8Key: TUTF8Char);
+  public
+    constructor CreateBrowser(AOwner: TComponent; const aApps: TDiscoveredAppArray);
+    destructor Destroy; override;
+    property ChosenAppIndex: Integer read FChosenAppIdx;
+  end;
+
+  TItemEditor10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FIsNew: Boolean;
+    FTabIndex: Integer; // 0: Application, 1: URL/PWA, 2: Submenu
+    FFocusRow: Integer; // -1: Tab Bar, 0..N: Fields, 99: Bottom Action Bar
+    FBottomBtnIdx: Integer; // 0: Save, 1: Cancel, 2: Delete
+    FAppListIdx: Integer;
+    FDiscovered: TDiscoveredAppArray;
+    FBrowsers: TDiscoveredBrowserArray;
+    FBrowserIdx: Integer;
+    FFolderIconIdx: Integer;
+    FAppTitle, FAppCmd, FAppArgs, FAppIcon, FAppAMX: string;
+    FAppPolicyIdx: Integer;
+    FUrlTitle, FPwaURL, FUrlIcon, FUrlAMX: string;
+    FPwaIsolatedProfile: Boolean;
+    FUrlPolicyIdx: Integer;
+    FSubTitle: string;
+    FStatusMsg: string;
+    FDeleteReq: Boolean;
+    function GetLastFieldRow: Integer;
+    procedure OnFormShow(Sender: TObject);
+    procedure HandleNav(Sender: TObject; aAction: TNavAction);
+    procedure ActivateFocusedRow;
+    procedure OpenAppBrowserPicker;
+    procedure RunVirtualKeyboard(const aPrompt: string; var aTargetStr: string);
+    procedure BrowseLocalIcon(var aTargetStr: string);
+    procedure TryFetchPWAIcon;
+    procedure OnPaintEditor(Sender: TObject);
+    procedure OnMouseEditor(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnKeyDownEditor(Sender: TObject; var Key: Word; Shift: TShiftState);
+  public
+    constructor Create10Foot(AOwner: TComponent; aIsNew: Boolean);
+    destructor Destroy; override;
+  end;
+
+  TSettings10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FConfig: TLauncherConfig;
+    FChanged: Boolean;
+    FStartOnBoot: Boolean;
+    FFocusIdx: Integer; // 0: Wallpaper, 1: Language, 2: Autostart, 3: + New Category, 4: Delete Selected Tab, 5: Close
+    FSelectedTabRow: Integer;
+    procedure CycleLanguage(Delta: Integer);
+    procedure ToggleAutostart;
+    procedure OnShowSettings(Sender: TObject);
+    procedure HandleNav(Sender: TObject; aAction: TNavAction);
+    procedure ActivateChoice;
+    procedure OnPaintSettings(Sender: TObject);
+    procedure OnMouseSettings(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnKeyDownSettings(Sender: TObject; var Key: Word; Shift: TShiftState);
+  public
+    constructor Create10Foot(AOwner: TComponent; aConfig: TLauncherConfig);
+    destructor Destroy; override;
+    property Changed: Boolean read FChanged;
+  end;
+
+{ TVirtualKeyboardForm }
+
+constructor TVirtualKeyboardForm.CreateKB(AOwner: TComponent; const ATitle, AInit: string; AExternalMode: Boolean = False);
+begin
+  inherited CreateNew(AOwner);
+  FTitle := ATitle;
+  FText := AInit;
+  FShifted := False;
+  FSymbolsMode := False;
+  FMasked := False;
+  FExternalMode := AExternalMode;
+  FSendEnterAfter := False;
+  FRow := 1;
+  FCol := 0;
+
+  BorderStyle := bsNone;
+  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  if FExternalMode then
+    FormStyle := fsStayOnTop;
+  Width := 1020;
+  Height := 530;
+  Position := poScreenCenter;
+  Color := $141418;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintKB;
+  FPaintBox.OnMouseDown := @OnMouseKB;
+
+  OnShow := @OnShowKB;
+  OnKeyDown := @OnKeyDownKB;
+  OnUTF8KeyPress := @OnUTF8KeyKB;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @OnNavKB;
+  FInput.PausePolling(True);
+end;
+
+destructor TVirtualKeyboardForm.Destroy;
+begin
+  FInput.Free;
+  inherited Destroy;
+end;
+
+procedure TVirtualKeyboardForm.OnShowKB(Sender: TObject);
+begin
+  BringToFront;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then WinSetForegroundWindow(Handle);
+  {$ENDIF}
+  if CanFocus then SetFocus;
+  FInput.PausePolling(False);
+end;
+
+function TVirtualKeyboardForm.MaxColForRow(R: Integer): Integer;
+begin
+  if R = 4 then Result := 6
+  else Result := KB_COLS - 1;
+end;
+
+function TVirtualKeyboardForm.GetRawKey(R, C: Integer): string;
+begin
+  if FSymbolsMode then
+    Result := KB_SYMBOLS[R, C]
+  else if FShifted then
+    Result := KB_UPPER[R, C]
+  else
+    Result := KB_LOWER[R, C];
+
+  if FExternalMode and (R = 4) then
+  begin
+    case C of
+      1: Result := 'MASK_TOGGLE';
+      5: Result := 'SEND';
+      6: Result := 'SEND_ENTER';
+    end;
+  end;
+end;
+
+function TVirtualKeyboardForm.GetKeyLabel(R, C: Integer): string;
+var
+  Raw: string;
+begin
+  Raw := GetRawKey(R, C);
+  if Raw = 'DEL' then Result := I18n.T('keyboard.keyDel')
+  else if Raw = 'SHIFT' then Result := I18n.T('keyboard.keyShift')
+  else if Raw = 'SPACE' then Result := I18n.T('keyboard.keySpace')
+  else if Raw = 'CLEAR' then Result := I18n.T('keyboard.keyClear')
+  else if Raw = 'CANCEL' then Result := I18n.T('keyboard.keyCancel')
+  else if Raw = 'OK' then Result := I18n.T('keyboard.keyOk')
+  else if Raw = 'MASK_TOGGLE' then
+  begin
+    if FMasked then Result := I18n.T('keyboard.keyShow') else Result := '***';
+  end
+  else if Raw = 'SEND' then Result := I18n.T('keyboard.keySend')
+  else if Raw = 'SEND_ENTER' then Result := I18n.T('keyboard.keySendEnter')
+  else Result := Raw;
+end;
+
+procedure TVirtualKeyboardForm.ActivateCurrentKey;
+var
+  RawKey: string;
+begin
+  RawKey := GetRawKey(FRow, FCol);
+
+  if RawKey = 'DEL' then
+  begin
+    if Length(FText) > 0 then
+      Delete(FText, Length(FText), 1);
+  end
+  else if RawKey = 'SPACE' then FText := FText + ' '
+  else if RawKey = 'CLEAR' then FText := ''
+  else if RawKey = 'SHIFT' then FShifted := not FShifted
+  else if (RawKey = '!@#') or (RawKey = 'ABC') then FSymbolsMode := not FSymbolsMode
+  else if RawKey = 'MASK_TOGGLE' then FMasked := not FMasked
+  else if RawKey = 'CANCEL' then ModalResult := mrCancel
+  else if (RawKey = 'OK') or (RawKey = 'SEND') then
+  begin
+    FSendEnterAfter := False;
+    ModalResult := mrOk;
+  end
+  else if RawKey = 'SEND_ENTER' then
+  begin
+    FSendEnterAfter := True;
+    ModalResult := mrOk;
+  end
+  else FText := FText + RawKey;
+
+  FPaintBox.Invalidate;
+end;
+
+procedure TVirtualKeyboardForm.OnNavKB(Sender: TObject; aAction: TNavAction);
+begin
+  case aAction of
+    naUp:
+      begin
+        if FRow > 0 then Dec(FRow);
+        if FCol > MaxColForRow(FRow) then FCol := MaxColForRow(FRow);
+      end;
+    naDown:
+      begin
+        if FRow < KB_ROWS - 1 then Inc(FRow);
+        if FCol > MaxColForRow(FRow) then FCol := MaxColForRow(FRow);
+      end;
+    naLeft:
+      if FCol > 0 then Dec(FCol);
+    naRight:
+      if FCol < MaxColForRow(FRow) then Inc(FCol);
+    naConfirm:
+      ActivateCurrentKey;
+    naOptions:
+      FShifted := not FShifted;
+    naPrevTab, naNextTab:
+      FSymbolsMode := not FSymbolsMode;
+    naBack:
+      if Length(FText) > 0 then Delete(FText, Length(FText), 1)
+      else ModalResult := mrCancel;
+    naSettings:
+      begin
+        FSendEnterAfter := False;
+        ModalResult := mrOk;
+      end;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TVirtualKeyboardForm.OnKeyDownKB(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key = VK_BACK then
+  begin
+    if Length(FText) > 0 then Delete(FText, Length(FText), 1);
+    Key := 0;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+  if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE] then
+    FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TVirtualKeyboardForm.OnUTF8KeyKB(Sender: TObject; var UTF8Key: TUTF8Char);
+begin
+  if (Length(UTF8Key) >= 1) and (Ord(UTF8Key[1]) >= 32) then
+  begin
+    FText := FText + UTF8Key;
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TVirtualKeyboardForm.OnMouseKB(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  R, C, ColsInRow, KeyW, KeyH, StartX, StartY: Integer;
+  KeyRect: TRect;
+begin
+  StartX := 28;
+  StartY := 145;
+  KeyH := 56;
+  for R := 0 to KB_ROWS - 1 do
+  begin
+    ColsInRow := MaxColForRow(R) + 1;
+    KeyW := (Width - 56 - (ColsInRow - 1) * 8) div ColsInRow;
+    for C := 0 to ColsInRow - 1 do
+    begin
+      KeyRect := Rect(
+        StartX + C * (KeyW + 8),
+        StartY + R * (KeyH + 10),
+        StartX + C * (KeyW + 8) + KeyW,
+        StartY + R * (KeyH + 10) + KeyH
+      );
+      if PtInRect(KeyRect, Point(X, Y)) then
+      begin
+        FRow := R;
+        FCol := C;
+        ActivateCurrentKey;
+        Exit;
+      end;
+    end;
+  end;
+end;
+
+procedure TVirtualKeyboardForm.OnPaintKB(Sender: TObject);
+var
+  C: TCanvas;
+  R, K, ColsInRow, KeyW, KeyH, StartX, StartY: Integer;
+  KeyRect, BoxR: TRect;
+  RawKey, KeyLbl, PreviewText, FooterText: string;
+begin
+  C := FPaintBox.Canvas;
+  C.Brush.Color := $141418;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := RGBToColor(56, 189, 248);
+  C.Pen.Width := 2;
+  C.Brush.Style := bsClear;
+  C.RoundRect(2, 2, Width - 2, Height - 2, 20, 20);
+
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 18;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(28, 18, I18n.T('keyboard.titlePrefix') + FTitle);
+
+  BoxR := Rect(28, 62, Width - 28, 124);
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $1E1E24;
+  C.Pen.Color := RGBToColor(56, 189, 248);
+  C.RoundRect(BoxR, 12, 12);
+
+  C.Brush.Style := bsClear;
+  C.Font.Size := 18;
+  C.Font.Color := clWhite;
+  if FMasked then
+    PreviewText := StringOfChar('*', Length(FText))
+  else
+    PreviewText := FText;
+  C.TextOut(42, 76, PreviewText + '_');
+
+  StartX := 28;
+  StartY := 145;
+  KeyH := 56;
+  for R := 0 to KB_ROWS - 1 do
+  begin
+    ColsInRow := MaxColForRow(R) + 1;
+    KeyW := (Width - 56 - (ColsInRow - 1) * 8) div ColsInRow;
+    for K := 0 to ColsInRow - 1 do
+    begin
+      RawKey := GetRawKey(R, K);
+      KeyLbl := GetKeyLabel(R, K);
+
+      KeyRect := Rect(
+        StartX + K * (KeyW + 8),
+        StartY + R * (KeyH + 10),
+        StartX + K * (KeyW + 8) + KeyW,
+        StartY + R * (KeyH + 10) + KeyH
+      );
+
+      C.Brush.Style := bsSolid;
+      if (R = FRow) and (K = FCol) then
+      begin
+        C.Brush.Color := RGBToColor(56, 189, 248);
+        C.Pen.Color := clWhite;
+        C.Font.Color := clBlack;
+      end
+      else if (RawKey = 'OK') or (RawKey = 'SEND') or (RawKey = 'SEND_ENTER') then
+      begin
+        C.Brush.Color := RGBToColor(22, 163, 74);
+        C.Pen.Color := $3F3F46;
+        C.Font.Color := clWhite;
+      end
+      else if RawKey = 'CANCEL' then
+      begin
+        C.Brush.Color := RGBToColor(190, 18, 60);
+        C.Pen.Color := $3F3F46;
+        C.Font.Color := clWhite;
+      end
+      else if ((RawKey = 'SHIFT') and FShifted) or ((RawKey = 'ABC') and FSymbolsMode) or ((RawKey = 'MASK_TOGGLE') and FMasked) then
+      begin
+        C.Brush.Color := RGBToColor(37, 99, 235);
+        C.Pen.Color := RGBToColor(96, 165, 250);
+        C.Font.Color := clWhite;
+      end
+      else
+      begin
+        C.Brush.Color := $23232B;
+        C.Pen.Color := $3F3F46;
+        C.Font.Color := clWhite;
+      end;
+      C.Pen.Width := 2;
+      C.RoundRect(KeyRect, 10, 10);
+
+      C.Brush.Style := bsClear;
+      if Length(KeyLbl) >= 5 then
+        C.Font.Size := 13
+      else
+        C.Font.Size := 15;
+      C.TextOut(
+        KeyRect.Left + (KeyW - C.TextWidth(KeyLbl)) div 2,
+        KeyRect.Top + (KeyH - C.TextHeight(KeyLbl)) div 2,
+        KeyLbl
+      );
+    end;
+  end;
+
+  C.Font.Size := 13;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  if FExternalMode then
+    FooterText := I18n.T('keyboard.footerExternal')
+  else
+    FooterText := I18n.T('keyboard.footerStandard');
+  C.TextOut(28, Height - 34, FooterText);
+end;
+
+function ShowVirtualKeyboardDialog(
+  AOwner: TComponent;
+  const TitleText: string;
+  var TextValue: string
+): Boolean;
+var
+  KB: TVirtualKeyboardForm;
+begin
+  KB := TVirtualKeyboardForm.CreateKB(AOwner, TitleText, TextValue, False);
+  try
+    Result := KB.ShowModal = mrOk;
+    if Result then TextValue := KB.ResultText;
+  finally
+    KB.Free;
+  end;
+end;
+
+function ShowExternalBrowserKeyboardDialog(
+  AOwner: TComponent;
+  var TextValue: string;
+  out SendEnterAfter: Boolean
+): Boolean;
+var
+  KB: TVirtualKeyboardForm;
+begin
+  SendEnterAfter := False;
+  KB := TVirtualKeyboardForm.CreateKB(AOwner, I18n.T('keyboard.browserPrompt'), TextValue, True);
+  try
+    Result := KB.ShowModal = mrOk;
+    if Result then
+    begin
+      TextValue := KB.ResultText;
+      SendEnterAfter := KB.SendEnterAfter;
+    end;
+  finally
+    KB.Free;
+  end;
+end;
+
+{ TAppBrowser10FootForm }
+
+constructor TAppBrowser10FootForm.CreateBrowser(AOwner: TComponent; const aApps: TDiscoveredAppArray);
+begin
+  inherited CreateNew(AOwner);
+  FAllApps := aApps;
+  SetLength(FIcons, Length(FAllApps));
+  SetLength(FIconTried, Length(FAllApps));
+  FFilterText := '';
+  FSelPos := 0;
+  FChosenAppIdx := -1;
+  RebuildFilter;
+
+  BorderStyle := bsNone;
+  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  Width := 1180;
+  Height := 740;
+  Position := poScreenCenter;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintBrowser;
+  FPaintBox.OnMouseDown := @OnMouseBrowser;
+
+  OnShow := @OnShowBrowser;
+  OnKeyDown := @OnKeyDownBrowser;
+  OnUTF8KeyPress := @OnUTF8KeyBrowser;
+  OnMouseWheel := @OnMouseWheelBrowser;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNav;
+  FInput.PausePolling(True);
+end;
+
+destructor TAppBrowser10FootForm.Destroy;
+var
+  I: Integer;
+begin
+  FInput.Free;
+  for I := 0 to High(FIcons) do
+    FreeAndNil(FIcons[I]);
+  inherited Destroy;
+end;
+
+procedure TAppBrowser10FootForm.OnShowBrowser(Sender: TObject);
+begin
+  BringToFront;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then WinSetForegroundWindow(Handle);
+  {$ENDIF}
+  if CanFocus then SetFocus;
+  FInput.PausePolling(False);
+end;
+
+procedure TAppBrowser10FootForm.RebuildFilter;
+var
+  I, Cnt: Integer;
+  Q: string;
+begin
+  Q := LowerCase(Trim(FFilterText));
+  SetLength(FFilteredIdx, Length(FAllApps));
+  Cnt := 0;
+  for I := 0 to High(FAllApps) do
+  begin
+    if (Q = '') or
+       (Pos(Q, LowerCase(FAllApps[I].Name)) > 0) or
+       (Pos(Q, LowerCase(FAllApps[I].Command)) > 0) then
+    begin
+      FFilteredIdx[Cnt] := I;
+      Inc(Cnt);
+    end;
+  end;
+  SetLength(FFilteredIdx, Cnt);
+  if FSelPos >= Cnt then
+    FSelPos := Cnt - 1;
+  if FSelPos < 0 then
+    FSelPos := 0;
+end;
+
+function TAppBrowser10FootForm.GetIconBitmapForAllIdx(aAllIdx: Integer): TBitmap;
+begin
+  if (aAllIdx < 0) or (aAllIdx > High(FAllApps)) then Exit(nil);
+  if not FIconTried[aAllIdx] then
+  begin
+    FIconTried[aAllIdx] := True;
+    FIcons[aAllIdx] := LoadAppIconToBitmap(FAllApps[aAllIdx].IconPath, 52);
+  end;
+  Result := FIcons[aAllIdx];
+end;
+
+procedure TAppBrowser10FootForm.OpenSearchKeyboard;
+begin
+  FInput.PausePolling(True);
+  try
+    if ShowVirtualKeyboardDialog(Self, I18n.T('appBrowser.searchPrompt'), FFilterText) then
+      RebuildFilter;
+  finally
+    BringToFront;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then WinSetForegroundWindow(Handle);
+    {$ENDIF}
+    if CanFocus then SetFocus;
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TAppBrowser10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
+const
+  GridCols = 3;
+  PerPage = 12;
+var
+  Total: Integer;
+begin
+  Total := Length(FFilteredIdx);
+  case aAction of
+    naLeft:
+      if FSelPos > 0 then Dec(FSelPos);
+    naRight:
+      if FSelPos < Total - 1 then Inc(FSelPos);
+    naUp:
+      if FSelPos - GridCols >= 0 then Dec(FSelPos, GridCols)
+      else FSelPos := 0;
+    naDown:
+      if FSelPos + GridCols < Total then Inc(FSelPos, GridCols)
+      else if Total > 0 then FSelPos := Total - 1;
+    naPrevTab:
+      begin
+        Dec(FSelPos, PerPage);
+        if FSelPos < 0 then FSelPos := 0;
+      end;
+    naNextTab:
+      if Total > 0 then
+      begin
+        Inc(FSelPos, PerPage);
+        if FSelPos >= Total then FSelPos := Total - 1;
+      end;
+    naOptions, naNewCategory:
+      OpenSearchKeyboard;
+    naConfirm:
+      if (FSelPos >= 0) and (FSelPos < Total) then
+      begin
+        FChosenAppIdx := FFilteredIdx[FSelPos];
+        ModalResult := mrOk;
+      end;
+    naBack:
+      ModalResult := mrCancel;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TAppBrowser10FootForm.OnKeyDownBrowser(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key = VK_BACK then
+  begin
+    if Length(FFilterText) > 0 then
+    begin
+      Delete(FFilterText, Length(FFilterText), 1);
+      RebuildFilter;
+      FPaintBox.Invalidate;
+    end;
+    Key := 0;
+    Exit;
+  end;
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TAppBrowser10FootForm.OnUTF8KeyBrowser(Sender: TObject; var UTF8Key: TUTF8Char);
+begin
+  if (Length(UTF8Key) >= 1) and (Ord(UTF8Key[1]) >= 32) then
+  begin
+    FFilterText := FFilterText + UTF8Key;
+    RebuildFilter;
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TAppBrowser10FootForm.OnMouseWheelBrowser(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  Handled := True;
+  if WheelDelta < 0 then HandleNav(Self, naNextTab)
+  else if WheelDelta > 0 then HandleNav(Self, naPrevTab);
+end;
+
+procedure TAppBrowser10FootForm.OnMouseBrowser(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+const
+  GridCols = 3;
+  PerPage = 12;
+  CardW = 356;
+  CardH = 114;
+  Gap = 20;
+var
+  PageStart, I, Col, Row, ClickedPos: Integer;
+  R: TRect;
+begin
+  if (Y >= 72) and (Y <= 122) then
+  begin
+    if PtInRect(Rect(Width - 224, 72, Width - 36, 122), Point(X, Y)) then
+    begin
+      FFilterText := '';
+      RebuildFilter;
+      FPaintBox.Invalidate;
+      Exit;
+    end;
+    OpenSearchKeyboard;
+    Exit;
+  end;
+
+  if Y >= Height - 68 then
+  begin
+    if PtInRect(Rect(36, Height - 64, 212, Height - 18), Point(X, Y)) then
+    begin HandleNav(Self, naPrevTab); Exit; end;
+    if PtInRect(Rect(226, Height - 64, 402, Height - 18), Point(X, Y)) then
+    begin HandleNav(Self, naNextTab); Exit; end;
+    if PtInRect(Rect(Width - 440, Height - 64, Width - 256, Height - 18), Point(X, Y)) then
+    begin ModalResult := mrCancel; Exit; end;
+    if PtInRect(Rect(Width - 240, Height - 64, Width - 36, Height - 18), Point(X, Y)) then
+    begin HandleNav(Self, naConfirm); Exit; end;
+    Exit;
+  end;
+
+  PageStart := (FSelPos div PerPage) * PerPage;
+  for I := 0 to PerPage - 1 do
+  begin
+    ClickedPos := PageStart + I;
+    if ClickedPos >= Length(FFilteredIdx) then Break;
+    Col := I mod GridCols;
+    Row := I div GridCols;
+    R := Rect(
+      36 + Col * (CardW + Gap),
+      138 + Row * (CardH + 14),
+      36 + Col * (CardW + Gap) + CardW,
+      138 + Row * (CardH + 14) + CardH
+    );
+    if PtInRect(R, Point(X, Y)) then
+    begin
+      FSelPos := ClickedPos;
+      FChosenAppIdx := FFilteredIdx[ClickedPos];
+      ModalResult := mrOk;
+      Exit;
+    end;
+  end;
+end;
+
+procedure TAppBrowser10FootForm.OnPaintBrowser(Sender: TObject);
+const
+  GridCols = 3;
+  PerPage = 12;
+  CardW = 356;
+  CardH = 114;
+  Gap = 20;
+var
+  C: TCanvas;
+  FocusCol: TColor;
+  PageIdx, PageCount, PageStart, I, PosIdx, AllIdx, Col, Row: Integer;
+  R, IconR: TRect;
+  App: TDiscoveredApp;
+  Bmp: TBitmap;
+  DisplayName, CmdShort, PageInfo, FilterDisp, HintStr, ClearLbl: string;
+  PrevLbl, NextLbl, CancelLbl, SelectLbl: string;
+begin
+  C := FPaintBox.Canvas;
+  FocusCol := RGBToColor(56, 189, 248);
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $121216;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := $3F3F46;
+  C.Pen.Width := 2;
+  C.Brush.Style := bsClear;
+  C.RoundRect(1, 1, Width - 1, Height - 1, 20, 20);
+
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 22;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(36, 18, I18n.T('appBrowser.title'));
+
+  C.Font.Size := 13;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  HintStr := I18n.T('appBrowser.headerHint');
+  C.TextOut(Width - 36 - C.TextWidth(HintStr), 26, HintStr);
+
+  // Search bar
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $1B1B22;
+  C.Pen.Color := FocusCol;
+  C.RoundRect(36, 72, Width - 238, 122, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Style := [fsBold];
+  if Trim(FFilterText) = '' then
+  begin
+    C.Font.Color := $A1A1AA;
+    FilterDisp := I18n.Fmt('appBrowser.searchEmptyHint', ['count', IntToStr(Length(FAllApps))]);
+  end
+  else
+  begin
+    C.Font.Color := clWhite;
+    FilterDisp := I18n.Fmt('appBrowser.filterSummary', ['query', FFilterText, 'count', IntToStr(Length(FFilteredIdx))]);
+  end;
+  C.TextOut(54, 85, FilterDisp);
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $27272A;
+  C.Pen.Color := $52525B;
+  C.RoundRect(Width - 224, 72, Width - 36, 122, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Color := clWhite;
+  ClearLbl := I18n.T('appBrowser.clearFilter');
+  C.TextOut(Width - 224 + (188 - C.TextWidth(ClearLbl)) div 2, 85, ClearLbl);
+
+  // Vertical 3x4 Grid
+  if Length(FFilteredIdx) = 0 then
+  begin
+    C.Font.Size := 16;
+    C.Font.Color := $A1A1AA;
+    C.TextOut(36, 220, I18n.Fmt('appBrowser.noMatch', ['query', FFilterText]));
+  end
+  else
+  begin
+    PageIdx := FSelPos div PerPage;
+    PageCount := (Length(FFilteredIdx) + PerPage - 1) div PerPage;
+    PageStart := PageIdx * PerPage;
+
+    for I := 0 to PerPage - 1 do
+    begin
+      PosIdx := PageStart + I;
+      if PosIdx >= Length(FFilteredIdx) then Break;
+      AllIdx := FFilteredIdx[PosIdx];
+      App := FAllApps[AllIdx];
+      Col := I mod GridCols;
+      Row := I div GridCols;
+      R := Rect(
+        36 + Col * (CardW + Gap),
+        138 + Row * (CardH + 14),
+        36 + Col * (CardW + Gap) + CardW,
+        138 + Row * (CardH + 14) + CardH
+      );
+
+      C.Brush.Style := bsSolid;
+      if PosIdx = FSelPos then
+      begin
+        C.Brush.Color := $263042;
+        C.Pen.Color := FocusCol;
+        C.Pen.Width := 3;
+      end
+      else
+      begin
+        C.Brush.Color := $181820;
+        C.Pen.Color := $32323C;
+        C.Pen.Width := 1;
+      end;
+      C.RoundRect(R, 14, 14);
+
+      IconR := Rect(R.Left + 16, R.Top + 31, R.Left + 68, R.Top + 83);
+      Bmp := GetIconBitmapForAllIdx(AllIdx);
+      if Assigned(Bmp) then
+        C.Draw(IconR.Left, IconR.Top, Bmp)
+      else
+      begin
+        C.Brush.Color := FocusCol;
+        C.Pen.Style := psClear;
+        C.RoundRect(IconR, 12, 12);
+        C.Pen.Style := psSolid;
+        C.Brush.Style := bsClear;
+        C.Font.Size := 20;
+        C.Font.Style := [fsBold];
+        C.Font.Color := clBlack;
+        DisplayName := UpperCase(Copy(App.Name, 1, 1));
+        C.TextOut(
+          IconR.Left + (52 - C.TextWidth(DisplayName)) div 2,
+          IconR.Top + (52 - C.TextHeight(DisplayName)) div 2,
+          DisplayName
+        );
+      end;
+
+      C.Brush.Style := bsClear;
+      C.Font.Size := 15;
+      C.Font.Style := [fsBold];
+      C.Font.Color := clWhite;
+      DisplayName := App.Name;
+      while (Length(DisplayName) > 3) and (C.TextWidth(DisplayName) > CardW - 102) do
+        Delete(DisplayName, Length(DisplayName), 1);
+      if DisplayName <> App.Name then DisplayName := DisplayName + '...';
+      C.TextOut(R.Left + 82, R.Top + 18, DisplayName);
+
+      C.Font.Size := 13;
+      C.Font.Style := [];
+      C.Font.Color := $A1A1AA;
+      CmdShort := ExtractFileName(App.Command);
+      if CmdShort = '' then CmdShort := App.Command;
+      while (Length(CmdShort) > 3) and (C.TextWidth(CmdShort) > CardW - 102) do
+        Delete(CmdShort, Length(CmdShort), 1);
+      C.TextOut(R.Left + 82, R.Top + 50, CmdShort);
+
+      C.Font.Color := FocusCol;
+      C.TextOut(R.Left + 82, R.Top + 78, Copy(App.Category, 1, 22));
+    end;
+
+    PageInfo := I18n.Fmt('appBrowser.pageInfo', [
+      'page', IntToStr(PageIdx + 1),
+      'total', IntToStr(PageCount),
+      'current', IntToStr(FSelPos + 1),
+      'count', IntToStr(Length(FFilteredIdx))
+    ]);
+    C.Font.Size := 14;
+    C.Font.Style := [fsBold];
+    C.Font.Color := clWhite;
+    C.TextOut(418, Height - 50, PageInfo);
+  end;
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $27272A;
+  C.Pen.Color := $52525B;
+  C.Pen.Width := 2;
+  C.RoundRect(36, Height - 64, 212, Height - 18, 12, 12);
+  C.RoundRect(226, Height - 64, 402, Height - 18, 12, 12);
+  C.RoundRect(Width - 440, Height - 64, Width - 256, Height - 18, 12, 12);
+
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Color := clWhite;
+  PrevLbl := I18n.T('appBrowser.prevPage');
+  NextLbl := I18n.T('appBrowser.nextPage');
+  CancelLbl := I18n.T('appBrowser.cancelBtn');
+  SelectLbl := I18n.T('appBrowser.selectBtn');
+  C.TextOut(36 + (176 - C.TextWidth(PrevLbl)) div 2, Height - 51, PrevLbl);
+  C.TextOut(226 + (176 - C.TextWidth(NextLbl)) div 2, Height - 51, NextLbl);
+  C.TextOut(Width - 440 + (184 - C.TextWidth(CancelLbl)) div 2, Height - 51, CancelLbl);
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := FocusCol;
+  C.Pen.Color := clWhite;
+  C.RoundRect(Width - 240, Height - 64, Width - 36, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clBlack;
+  C.TextOut(Width - 240 + (204 - C.TextWidth(SelectLbl)) div 2, Height - 51, SelectLbl);
+end;
+
+{ TItemEditor10FootForm }
+
+constructor TItemEditor10FootForm.Create10Foot(AOwner: TComponent; aIsNew: Boolean);
+var
+  I: Integer;
+begin
+  inherited CreateNew(AOwner);
+  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  FIsNew := aIsNew;
+  FTabIndex := 0;
+  FFocusRow := 0;
+  FBottomBtnIdx := 0;
+  FAppListIdx := 0;
+  FBrowserIdx := 0;
+  FFolderIconIdx := 0;
+  FAppPolicyIdx := 0;
+  FUrlPolicyIdx := 0;
+  FPwaIsolatedProfile := True;
+  FPwaURL := 'https://';
+  FDeleteReq := False;
+  FStatusMsg := '';
+
+  FDiscovered := DiscoverInstalledApps;
+  FBrowsers := DiscoverInstalledBrowsers;
+  for I := 0 to High(FBrowsers) do
+    if FBrowsers[I].IsDefault then FBrowserIdx := I;
+
+  BorderStyle := bsNone;
+  Width := 1180;
+  Height := 740;
+  Position := poScreenCenter;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintEditor;
+  FPaintBox.OnMouseDown := @OnMouseEditor;
+
+  OnKeyDown := @OnKeyDownEditor;
+  OnShow := @OnFormShow;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNav;
+  FInput.PausePolling(True);
+end;
+
+destructor TItemEditor10FootForm.Destroy;
+begin
+  FInput.Free;
+  inherited Destroy;
+end;
+
+procedure TItemEditor10FootForm.OnFormShow(Sender: TObject);
+begin
+  BringToFront;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then WinSetForegroundWindow(Handle);
+  {$ENDIF}
+  if CanFocus then SetFocus;
+  FInput.PausePolling(False);
+end;
+
+function TItemEditor10FootForm.GetLastFieldRow: Integer;
+begin
+  case FTabIndex of
+    0: if FAppPolicyIdx = 1 then Result := 6 else Result := 5;
+    1: Result := 6;
+    else Result := 1;
+  end;
+end;
+
+procedure TItemEditor10FootForm.RunVirtualKeyboard(const aPrompt: string; var aTargetStr: string);
+begin
+  FInput.PausePolling(True);
+  try
+    ShowVirtualKeyboardDialog(Self, aPrompt, aTargetStr);
+  finally
+    BringToFront;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then WinSetForegroundWindow(Handle);
+    {$ENDIF}
+    if CanFocus then SetFocus;
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TItemEditor10FootForm.OpenAppBrowserPicker;
+var
+  BrowserForm: TAppBrowser10FootForm;
+  Chosen: Integer;
+{$IFDEF WINDOWS}
+  LowIcon, IconExt: string;
+{$ENDIF}
+begin
+  FInput.PausePolling(True);
+  BrowserForm := TAppBrowser10FootForm.CreateBrowser(Self, FDiscovered);
+  try
+    if BrowserForm.ShowModal = mrOk then
+    begin
+      Chosen := BrowserForm.ChosenAppIndex;
+      if (Chosen >= 0) and (Chosen <= High(FDiscovered)) then
+      begin
+        FAppListIdx := Chosen;
+        FAppTitle := FDiscovered[Chosen].Name;
+        FAppCmd := FDiscovered[Chosen].Command;
+        FAppArgs := FDiscovered[Chosen].Args;
+        FAppIcon := FDiscovered[Chosen].IconPath;
+        {$IFDEF WINDOWS}
+        // Copy Store/Xbox/Game Pass package logos into user assets so package auto-updates never break the tile icon
+        if (FAppIcon <> '') and FileExists(FAppIcon) then
+        begin
+          LowIcon := LowerCase(FAppIcon);
+          IconExt := LowerCase(ExtractFileExt(FAppIcon));
+          if ((Pos('windowsapps', LowIcon) > 0) or (Pos('xboxgames', LowIcon) > 0) or
+              (Pos('shell:appsfolder\', LowerCase(FAppArgs)) = 1)) and
+             ((IconExt = '.png') or (IconExt = '.jpg') or (IconExt = '.jpeg') or (IconExt = '.ico')) then
+            FAppIcon := CopyFileToUserAssets(FAppIcon, 'custom_icons');
+        end;
+        {$ENDIF}
+      end;
+    end;
+  finally
+    BrowserForm.Free;
+    BringToFront;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then WinSetForegroundWindow(Handle);
+    {$ENDIF}
+    if CanFocus then SetFocus;
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TItemEditor10FootForm.BrowseLocalIcon(var aTargetStr: string);
+var
+  Dlg: TOpenDialog;
+  Ext: string;
+begin
+  FInput.PausePolling(True);
+  Dlg := TOpenDialog.Create(Self);
+  try
+    Dlg.Filter := I18n.T('editor.filterImagesIcons');
+    if Dlg.Execute then
+    begin
+      Ext := LowerCase(ExtractFileExt(Dlg.FileName));
+      if (Ext = '.png') or (Ext = '.svg') or (Ext = '.xpm') or (Ext = '.ico') or
+         (Ext = '.jpg') or (Ext = '.jpeg') or (Ext = '.bmp') then
+        aTargetStr := CopyFileToUserAssets(Dlg.FileName, 'custom_icons')
+      else
+        aTargetStr := Dlg.FileName;
+    end;
+  finally
+    Dlg.Free;
+    BringToFront;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then WinSetForegroundWindow(Handle);
+    {$ENDIF}
+    if CanFocus then SetFocus;
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TItemEditor10FootForm.TryFetchPWAIcon;
+var
+  CacheDir, FetchedPath: string;
+begin
+  FStatusMsg := I18n.T('editor.pwaFetching');
+  FPaintBox.Invalidate;
+  Application.ProcessMessages;
+
+  CacheDir := GetUserDataDir + 'assets' + PathDelim + 'pwa_icons';
+  FetchedPath := FetchPWAIconForUrl(FPwaURL, CacheDir);
+  if FetchedPath <> '' then
+  begin
+    FUrlIcon := 'assets/pwa_icons/' + ExtractFileName(FetchedPath);
+    FStatusMsg := I18n.Fmt('editor.pwaFetchOk', ['file', ExtractFileName(FetchedPath)]);
+  end
+  else
+    FStatusMsg := I18n.T('editor.pwaFetchFail');
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.ActivateFocusedRow;
+begin
+  if FFocusRow = -1 then
+  begin
+    FFocusRow := 0;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+
+  if FFocusRow = 99 then
+  begin
+    case FBottomBtnIdx of
+      0: ModalResult := mrOk;
+      1: ModalResult := mrCancel;
+      2: if not FIsNew then begin FDeleteReq := True; ModalResult := mrOk; end;
+    end;
+    Exit;
+  end;
+
+  if FTabIndex = 0 then
+  begin
+    case FFocusRow of
+      0: OpenAppBrowserPicker;
+      1: RunVirtualKeyboard(I18n.T('editor.promptAppName'), FAppTitle);
+      2: RunVirtualKeyboard(I18n.T('editor.promptCommand'), FAppCmd);
+      3: RunVirtualKeyboard(I18n.T('editor.promptArgs'), FAppArgs);
+      4: BrowseLocalIcon(FAppIcon);
+      5: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2;
+      6: if FAppPolicyIdx = 1 then RunVirtualKeyboard(I18n.T('editor.promptAmx'), FAppAMX);
+    end;
+  end
+  else if FTabIndex = 1 then
+  begin
+    case FFocusRow of
+      0: begin RunVirtualKeyboard(I18n.T('editor.promptPwaUrl'), FPwaURL); TryFetchPWAIcon; end;
+      1: TryFetchPWAIcon;
+      2: RunVirtualKeyboard(I18n.T('editor.promptPwaName'), FUrlTitle);
+      3: if Length(FBrowsers) > 0 then FBrowserIdx := (FBrowserIdx + 1) mod Length(FBrowsers);
+      4: FPwaIsolatedProfile := not FPwaIsolatedProfile;
+      5: FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2;
+      6: BrowseLocalIcon(FUrlIcon);
+    end;
+  end
+  else
+  begin
+    case FFocusRow of
+      0: RunVirtualKeyboard(I18n.T('editor.promptSubmenuName'), FSubTitle);
+      1: FFolderIconIdx := (FFolderIconIdx + 1) mod Length(FolderCategoryDefs);
+    end;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
+var
+  LastRow, MaxBottomBtn: Integer;
+begin
+  LastRow := GetLastFieldRow;
+  if FIsNew then MaxBottomBtn := 1 else MaxBottomBtn := 2;
+
+  case aAction of
+    naPrevTab:
+      begin
+        FTabIndex := (FTabIndex + 2) mod 3;
+        FFocusRow := 0;
+      end;
+    naNextTab:
+      begin
+        FTabIndex := (FTabIndex + 1) mod 3;
+        FFocusRow := 0;
+      end;
+    naUp:
+      begin
+        if FFocusRow = 99 then
+          FFocusRow := LastRow
+        else if FFocusRow > -1 then
+          Dec(FFocusRow);
+      end;
+    naDown:
+      begin
+        if FFocusRow = -1 then
+          FFocusRow := 0
+        else if FFocusRow < LastRow then
+          Inc(FFocusRow)
+        else if FFocusRow = LastRow then
+        begin
+          FFocusRow := 99;
+          FBottomBtnIdx := 0;
+        end;
+      end;
+    naLeft:
+      begin
+        if FFocusRow = -1 then
+          FTabIndex := (FTabIndex + 2) mod 3
+        else if FFocusRow = 99 then
+        begin
+          if FBottomBtnIdx < MaxBottomBtn then Inc(FBottomBtnIdx)
+          else FBottomBtnIdx := 0;
+        end
+        else if (FTabIndex = 0) and (FFocusRow = 5) then
+          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
+        else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx > 0) then
+          Dec(FBrowserIdx)
+        else if (FTabIndex = 1) and (FFocusRow = 4) then
+          FPwaIsolatedProfile := not FPwaIsolatedProfile
+        else if (FTabIndex = 1) and (FFocusRow = 5) then
+          FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
+        else if (FTabIndex = 2) and (FFocusRow = 1) and (FFolderIconIdx > 0) then
+          Dec(FFolderIconIdx);
+      end;
+    naRight:
+      begin
+        if FFocusRow = -1 then
+          FTabIndex := (FTabIndex + 1) mod 3
+        else if FFocusRow = 99 then
+        begin
+          if FBottomBtnIdx > 0 then Dec(FBottomBtnIdx)
+          else FBottomBtnIdx := MaxBottomBtn;
+        end
+        else if (FTabIndex = 0) and (FFocusRow = 5) then
+          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
+        else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx < High(FBrowsers)) then
+          Inc(FBrowserIdx)
+        else if (FTabIndex = 1) and (FFocusRow = 4) then
+          FPwaIsolatedProfile := not FPwaIsolatedProfile
+        else if (FTabIndex = 1) and (FFocusRow = 5) then
+          FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
+        else if (FTabIndex = 2) and (FFocusRow = 1) and (FFolderIconIdx < High(FolderCategoryDefs)) then
+          Inc(FFolderIconIdx);
+      end;
+    naConfirm:
+      ActivateFocusedRow;
+    naBack:
+      ModalResult := mrCancel;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.OnKeyDownEditor(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TItemEditor10FootForm.OnMouseEditor(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  I, Col, Row: Integer;
+  R: TRect;
+begin
+  if (Y >= 76) and (Y <= 124) then
+  begin
+    for I := 0 to 2 do
+    begin
+      R := Rect(36 + I * 215, 76, 36 + I * 215 + 200, 124);
+      if PtInRect(R, Point(X, Y)) then
+      begin
+        FTabIndex := I;
+        FFocusRow := 0;
+        FPaintBox.Invalidate;
+        Exit;
+      end;
+    end;
+  end;
+
+  if Y >= Height - 74 then
+  begin
+    if PtInRect(Rect(Width - 240, Height - 68, Width - 36, Height - 18), Point(X, Y)) then
+    begin ModalResult := mrOk; Exit; end;
+    if PtInRect(Rect(Width - 436, Height - 68, Width - 256, Height - 18), Point(X, Y)) then
+    begin ModalResult := mrCancel; Exit; end;
+    if (not FIsNew) and PtInRect(Rect(36, Height - 68, 230, Height - 18), Point(X, Y)) then
+    begin FDeleteReq := True; ModalResult := mrOk; Exit; end;
+  end;
+
+  if FTabIndex = 0 then
+  begin
+    if (Y >= 150) and (Y <= 228) then begin FFocusRow := 0; ActivateFocusedRow; end
+    else if (Y >= 242) and (Y <= 302) then begin FFocusRow := 1; ActivateFocusedRow; end
+    else if (Y >= 312) and (Y <= 372) then begin FFocusRow := 2; ActivateFocusedRow; end
+    else if (Y >= 382) and (Y <= 442) then begin FFocusRow := 3; ActivateFocusedRow; end
+    else if (Y >= 452) and (Y <= 512) then begin FFocusRow := 4; ActivateFocusedRow; end
+    else if (Y >= 522) and (Y <= 582) then begin FFocusRow := 5; ActivateFocusedRow; end
+    else if (Y >= 592) and (Y <= 652) then begin FFocusRow := 6; ActivateFocusedRow; end;
+  end
+  else if FTabIndex = 1 then
+  begin
+    if (Y >= 148) and (Y <= 208) then begin FFocusRow := 0; ActivateFocusedRow; end
+    else if (Y >= 216) and (Y <= 276) then begin FFocusRow := 1; ActivateFocusedRow; end
+    else if (Y >= 284) and (Y <= 344) then begin FFocusRow := 2; ActivateFocusedRow; end
+    else if (Y >= 352) and (Y <= 412) then begin FFocusRow := 3; ActivateFocusedRow; end
+    else if (Y >= 420) and (Y <= 480) then begin FFocusRow := 4; ActivateFocusedRow; end
+    else if (Y >= 488) and (Y <= 548) then begin FFocusRow := 5; ActivateFocusedRow; end
+    else if (Y >= 556) and (Y <= 616) then begin FFocusRow := 6; ActivateFocusedRow; end;
+  end
+  else
+  begin
+    if (Y >= 150) and (Y <= 214) then begin FFocusRow := 0; ActivateFocusedRow; end
+    else if (Y >= 250) and (Y <= 530) then
+    begin
+      Col := (X - 36) div 185;
+      Row := (Y - 250) div 115;
+      I := Row * 6 + Col;
+      if (Col >= 0) and (Col < 6) and (I >= 0) and (I < Length(FolderCategoryDefs)) then
+      begin
+        FFocusRow := 1;
+        FFolderIconIdx := I;
+        FPaintBox.Invalidate;
+      end;
+    end;
+  end;
+end;
+
+procedure TItemEditor10FootForm.OnPaintEditor(Sender: TObject);
+var
+  C: TCanvas;
+  FocusCol: TColor;
+  I, Col, Row: Integer;
+  R: TRect;
+  TabLabels: array[0..2] of string;
+
+  procedure DrawFieldRow(aRowIdx: Integer; aTopY: Integer; const aLbl, aVal, aActionHint: string);
+  var
+    RowR: TRect;
+  begin
+    RowR := Rect(36, aTopY, Width - 36, aTopY + 60);
+    C.Brush.Style := bsSolid;
+    if FFocusRow = aRowIdx then
+    begin
+      C.Brush.Color := $232834;
+      C.Pen.Color := FocusCol;
+    end
+    else
+    begin
+      C.Brush.Color := $1B1B22;
+      C.Pen.Color := $3F3F46;
+    end;
+    C.Pen.Width := 2;
+    C.RoundRect(RowR, 14, 14);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    C.Font.Color := $A1A1AA;
+    C.TextOut(54, aTopY + 6, aLbl);
+    C.Font.Size := 15;
+    C.Font.Color := clWhite;
+    C.TextOut(54, aTopY + 28, aVal);
+    C.Font.Size := 13;
+    C.Font.Style := [];
+    C.Font.Color := FocusCol;
+    C.TextOut(Width - 54 - C.TextWidth(aActionHint), aTopY + 18, aActionHint);
+  end;
+
+var
+  BName, ProfileText, PolicyText, AppSummary, NavHintStr, FolderLbl, BtnLbl: string;
+begin
+  C := FPaintBox.Canvas;
+  FocusCol := RGBToColor(56, 189, 248);
+
+  TabLabels[0] := I18n.T('editor.tabApp');
+  TabLabels[1] := I18n.T('editor.tabPwa');
+  TabLabels[2] := I18n.T('editor.tabSubmenu');
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $121216;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := $3F3F46;
+  C.Pen.Width := 2;
+  C.Brush.Style := bsClear;
+  C.RoundRect(1, 1, Width - 1, Height - 1, 20, 20);
+
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 22;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  if FIsNew then C.TextOut(36, 20, I18n.T('editor.newTitle'))
+  else C.TextOut(36, 20, I18n.T('editor.editTitle'));
+
+  C.Font.Size := 13;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  NavHintStr := I18n.T('editor.navHint');
+  C.TextOut(Width - 36 - C.TextWidth(NavHintStr), 28, NavHintStr);
+
+  // 3 Tab Headers
+  for I := 0 to 2 do
+  begin
+    R := Rect(36 + I * 215, 76, 36 + I * 215 + 200, 124);
+    C.Brush.Style := bsSolid;
+    if I = FTabIndex then
+    begin
+      C.Brush.Color := FocusCol;
+      if FFocusRow = -1 then C.Pen.Width := 4 else C.Pen.Width := 2;
+      C.Pen.Color := clWhite;
+      C.Font.Color := clBlack;
+    end
+    else
+    begin
+      C.Brush.Color := $1E1E26;
+      C.Pen.Width := 2;
+      if FFocusRow = -1 then C.Pen.Color := $71717A else C.Pen.Color := $3F3F46;
+      C.Font.Color := $D4D4D8;
+    end;
+    C.RoundRect(R, 12, 12);
+    C.Pen.Width := 2;
+    C.Brush.Style := bsClear;
+    C.Font.Size := 15;
+    C.Font.Style := [fsBold];
+    C.TextOut(R.Left + (200 - C.TextWidth(TabLabels[I])) div 2, R.Top + 11, TabLabels[I]);
+  end;
+
+  if FTabIndex = 0 then
+  begin
+    if Length(FDiscovered) = 0 then
+      AppSummary := I18n.T('editor.noAppsFound')
+    else
+      AppSummary := I18n.Fmt('editor.appsDetected', ['count', IntToStr(Length(FDiscovered))]);
+
+    DrawFieldRow(0, 150, I18n.T('editor.fieldSystemApp'), AppSummary, I18n.T('editor.actionBrowseApps'));
+
+    DrawFieldRow(1, 242, I18n.T('editor.fieldAppName'), FAppTitle, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(2, 312, I18n.T('editor.fieldExecutable'), FAppCmd, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(3, 382, I18n.T('editor.fieldArgs'), FAppArgs, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(4, 452, I18n.T('editor.fieldIcon'), FAppIcon, I18n.T('editor.actionBrowseFile'));
+
+    if FAppPolicyIdx = 1 then PolicyText := I18n.T('editor.policyAmx')
+    else PolicyText := I18n.T('editor.policySuspend');
+    DrawFieldRow(5, 522, I18n.T('editor.fieldPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
+    if FAppPolicyIdx = 1 then
+      DrawFieldRow(6, 592, I18n.T('editor.fieldAmx'), FAppAMX, I18n.T('editor.actionKeyboard'));
+  end
+  else if FTabIndex = 1 then
+  begin
+    DrawFieldRow(0, 148, I18n.T('editor.fieldPwaUrl'), FPwaURL, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(1, 216, I18n.T('editor.fieldPwaIcon'), FStatusMsg, I18n.T('editor.actionFetchIcon'));
+    DrawFieldRow(2, 284, I18n.T('editor.fieldPwaName'), FUrlTitle, I18n.T('editor.actionKeyboard'));
+    if Length(FBrowsers) > 0 then
+      BName := FBrowsers[FBrowserIdx].Name + '  (' + ExtractFileName(FBrowsers[FBrowserIdx].Executable) + ')'
+    else
+      BName := I18n.T('editor.noBrowser');
+    DrawFieldRow(3, 352, I18n.T('editor.fieldBrowser'), BName, I18n.T('editor.actionSwitch'));
+    if FPwaIsolatedProfile then ProfileText := I18n.T('editor.pwaProfileIsolated')
+    else ProfileText := I18n.T('editor.pwaProfileShared');
+    DrawFieldRow(4, 420, I18n.T('editor.fieldPwaProfile'), ProfileText, I18n.T('editor.actionSwitchMode'));
+    if FUrlPolicyIdx = 1 then PolicyText := I18n.T('editor.pwaPolicyAmx')
+    else PolicyText := I18n.T('editor.pwaPolicyDefault');
+    DrawFieldRow(5, 488, I18n.T('editor.fieldPwaPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
+    DrawFieldRow(6, 556, I18n.T('editor.fieldCustomIcon'), FUrlIcon, I18n.T('editor.actionBrowseFile'));
+  end
+  else
+  begin
+    DrawFieldRow(0, 150, I18n.T('editor.fieldSubmenuName'), FSubTitle, I18n.T('editor.actionKeyboard'));
+    C.Font.Size := 14;
+    C.Font.Style := [fsBold];
+    C.Font.Color := $D4D4D8;
+    C.TextOut(36, 228, I18n.T('editor.chooseFolderIcon'));
+    for I := 0 to High(FolderCategoryDefs) do
+    begin
+      Col := I mod 6;
+      Row := I div 6;
+      R := Rect(36 + Col * 185, 258 + Row * 116, 36 + Col * 185 + 172, 258 + Row * 116 + 102);
+      C.Brush.Style := bsSolid;
+      if I = FFolderIconIdx then C.Brush.Color := $232B38 else C.Brush.Color := $1B1B22;
+      if (FFocusRow = 1) and (I = FFolderIconIdx) then C.Pen.Color := FocusCol
+      else if I = FFolderIconIdx then C.Pen.Color := clWhite
+      else C.Pen.Color := $3F3F46;
+      C.RoundRect(R, 14, 14);
+
+      C.Brush.Color := HexToColorDef(FolderCategoryDefs[I].ColorHex, FocusCol);
+      C.Pen.Style := psClear;
+      C.RoundRect(R.Left + 62, R.Top + 14, R.Left + 110, R.Top + 56, 10, 10);
+      C.Pen.Style := psSolid;
+
+      C.Brush.Style := bsClear;
+      C.Font.Size := 13;
+      C.Font.Color := clWhite;
+      FolderLbl := GetFolderCategoryLabel(I);
+      C.TextOut(
+        R.Left + (172 - C.TextWidth(FolderLbl)) div 2,
+        R.Top + 66,
+        FolderLbl
+      );
+    end;
+  end;
+
+  // Bottom buttons (FFocusRow = 99, FBottomBtnIdx = 0 Save | 1 Cancel | 2 Delete)
+  if not FIsNew then
+  begin
+    C.Brush.Style := bsSolid;
+    if (FFocusRow = 99) and (FBottomBtnIdx = 2) then
+    begin
+      C.Brush.Color := RGBToColor(225, 29, 72);
+      C.Pen.Color := clWhite;
+      C.Pen.Width := 3;
+    end
+    else
+    begin
+      C.Brush.Color := RGBToColor(159, 18, 57);
+      C.Pen.Color := RGBToColor(225, 29, 72);
+      C.Pen.Width := 2;
+    end;
+    C.RoundRect(36, Height - 68, 230, Height - 18, 12, 12);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 15;
+    C.Font.Color := clWhite;
+    BtnLbl := I18n.T('editor.btnDelete');
+    C.TextOut(36 + (194 - C.TextWidth(BtnLbl)) div 2, Height - 54, BtnLbl);
+  end;
+
+  C.Brush.Style := bsSolid;
+  if (FFocusRow = 99) and (FBottomBtnIdx = 1) then
+  begin
+    C.Brush.Color := $3F3F46;
+    C.Pen.Color := FocusCol;
+    C.Pen.Width := 3;
+  end
+  else
+  begin
+    C.Brush.Color := $27272A;
+    C.Pen.Color := $52525B;
+    C.Pen.Width := 2;
+  end;
+  C.RoundRect(Width - 436, Height - 68, Width - 256, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 15;
+  C.Font.Color := clWhite;
+  BtnLbl := I18n.T('editor.btnCancel');
+  C.TextOut(Width - 436 + (180 - C.TextWidth(BtnLbl)) div 2, Height - 54, BtnLbl);
+
+  C.Brush.Style := bsSolid;
+  if (FFocusRow = 99) and (FBottomBtnIdx = 0) then
+  begin
+    C.Brush.Color := FocusCol;
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 3;
+    C.Font.Color := clBlack;
+  end
+  else
+  begin
+    C.Brush.Color := clWhite;
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 2;
+    C.Font.Color := clBlack;
+  end;
+  C.RoundRect(Width - 240, Height - 68, Width - 36, Height - 18, 12, 12);
+  C.Pen.Width := 2;
+  C.Brush.Style := bsClear;
+  C.Font.Size := 15;
+  C.Font.Style := [fsBold];
+  BtnLbl := I18n.T('editor.btnSave');
+  C.TextOut(Width - 240 + (204 - C.TextWidth(BtnLbl)) div 2, Height - 54, BtnLbl);
+end;
+
+{ TSettings10FootForm }
+
+constructor TSettings10FootForm.Create10Foot(AOwner: TComponent; aConfig: TLauncherConfig);
+begin
+  inherited CreateNew(AOwner);
+  FConfig := aConfig;
+  FChanged := False;
+  FStartOnBoot := IsAutostartEnabled;
+  FConfig.Settings.StartOnBoot := FStartOnBoot;
+  FFocusIdx := 0;
+  FSelectedTabRow := 0;
+
+  BorderStyle := bsNone;
+  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  Width := 920;
+  Height := 748;
+  Position := poScreenCenter;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintSettings;
+  FPaintBox.OnMouseDown := @OnMouseSettings;
+  OnShow := @OnShowSettings;
+  OnKeyDown := @OnKeyDownSettings;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNav;
+  FInput.PausePolling(True);
+end;
+
+destructor TSettings10FootForm.Destroy;
+begin
+  FInput.Free;
+  inherited Destroy;
+end;
+
+procedure TSettings10FootForm.OnShowSettings(Sender: TObject);
+begin
+  BringToFront;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then WinSetForegroundWindow(Handle);
+  {$ENDIF}
+  if CanFocus then SetFocus;
+  FInput.PausePolling(False);
+end;
+
+procedure TSettings10FootForm.CycleLanguage(Delta: Integer);
+var
+  CurIdx, N, I: Integer;
+begin
+  N := Length(SUPPORTED_LANG_CODES);
+  CurIdx := 0;
+  for I := 0 to N - 1 do
+    if LowerCase(Trim(FConfig.Settings.Language)) = SUPPORTED_LANG_CODES[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + N) mod N;
+  FConfig.Settings.Language := SUPPORTED_LANG_CODES[CurIdx];
+  I18n.LoadLanguage(FConfig.Settings.Language);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleAutostart;
+var
+  WantEnable: Boolean;
+begin
+  WantEnable := not FStartOnBoot;
+  if SetAutostartEnabled(WantEnable) then
+  begin
+    FStartOnBoot := IsAutostartEnabled;
+    FConfig.Settings.StartOnBoot := FStartOnBoot;
+    FChanged := True;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ActivateChoice;
+var
+  Dlg: TOpenDialog;
+  NewName: string;
+begin
+  case FFocusIdx of
+    0:
+      begin
+        FInput.PausePolling(True);
+        Dlg := TOpenDialog.Create(Self);
+        try
+          Dlg.Filter := I18n.T('settings.filterImages');
+          if Dlg.Execute then
+          begin
+            FConfig.Settings.WallpaperPath := CopyFileToUserAssets(Dlg.FileName, 'wallpapers');
+            FChanged := True;
+          end;
+        finally
+          Dlg.Free;
+          BringToFront;
+          {$IFDEF WINDOWS}
+          if HandleAllocated then WinSetForegroundWindow(Handle);
+          {$ENDIF}
+          if CanFocus then SetFocus;
+          FInput.PausePolling(False);
+        end;
+      end;
+    1:
+      CycleLanguage(1);
+    2:
+      ToggleAutostart;
+    3:
+      begin
+        NewName := '';
+        FInput.PausePolling(True);
+        try
+          if ShowVirtualKeyboardDialog(Self, I18n.T('settings.promptNewCategory'), NewName) then
+          begin
+            if Trim(NewName) <> '' then
+            begin
+              FConfig.AddTab(Trim(NewName));
+              FSelectedTabRow := High(FConfig.Tabs);
+              FChanged := True;
+            end;
+          end;
+        finally
+          BringToFront;
+          {$IFDEF WINDOWS}
+          if HandleAllocated then WinSetForegroundWindow(Handle);
+          {$ENDIF}
+          if CanFocus then SetFocus;
+          FInput.PausePolling(False);
+        end;
+      end;
+    4:
+      if (Length(FConfig.Tabs) > 1) and (FSelectedTabRow >= 0) and (FSelectedTabRow <= High(FConfig.Tabs)) then
+      begin
+        FConfig.RemoveTab(FSelectedTabRow);
+        if FSelectedTabRow > High(FConfig.Tabs) then FSelectedTabRow := High(FConfig.Tabs);
+        FChanged := True;
+      end;
+    5:
+      ModalResult := mrOk;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
+begin
+  case aAction of
+    naUp: if FFocusIdx > 0 then Dec(FFocusIdx);
+    naDown: if FFocusIdx < 5 then Inc(FFocusIdx);
+    naLeft:
+      if FFocusIdx = 1 then CycleLanguage(-1)
+      else if FFocusIdx = 2 then ToggleAutostart
+      else if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
+    naRight:
+      if FFocusIdx = 1 then CycleLanguage(1)
+      else if FFocusIdx = 2 then ToggleAutostart
+      else if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
+    naConfirm: ActivateChoice;
+    naBack: ModalResult := mrOk;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.OnKeyDownSettings(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TSettings10FootForm.OnMouseSettings(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+const
+  MaxVisibleTabs = 5;
+var
+  I, StartIdx, SlotIdx: Integer;
+begin
+  if (Y >= 78) and (Y <= 142) then begin FFocusIdx := 0; ActivateChoice; Exit; end;
+  if (Y >= 152) and (Y <= 216) then begin FFocusIdx := 1; CycleLanguage(1); Exit; end;
+  if (Y >= 226) and (Y <= 290) then begin FFocusIdx := 2; ToggleAutostart; Exit; end;
+  if (Y >= 332) and (Y <= 548) then
+  begin
+    StartIdx := 0;
+    if FSelectedTabRow >= MaxVisibleTabs then
+      StartIdx := FSelectedTabRow - MaxVisibleTabs + 1;
+    SlotIdx := (Y - 332) div 42;
+    I := StartIdx + SlotIdx;
+    if (I >= 0) and (I <= High(FConfig.Tabs)) then FSelectedTabRow := I;
+  end;
+  if (Y >= 570) and (Y <= 624) then
+  begin
+    if X < Width div 2 then FFocusIdx := 3 else FFocusIdx := 4;
+    ActivateChoice;
+  end
+  else if Y >= Height - 74 then
+  begin FFocusIdx := 5; ActivateChoice; end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.OnPaintSettings(Sender: TObject);
+const
+  MaxVisibleTabs = 5;
+var
+  C: TCanvas;
+  FocusCol, StateCol: TColor;
+  I, StartIdx, EndIdx, SlotIdx, Cnt: Integer;
+  R: TRect;
+  LangDisplay, AutoStateStr, CountStr, BtnLbl: string;
+begin
+  C := FPaintBox.Canvas;
+  FocusCol := RGBToColor(56, 189, 248);
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $121216;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := $3F3F46;
+  C.RoundRect(1, 1, Width - 1, Height - 1, 20, 20);
+
+  C.Brush.Style := bsClear;
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 22;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(36, 20, I18n.T('settings.title'));
+
+  // Row 0: Wallpaper
+  R := Rect(36, 78, Width - 36, 142);
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = 0 then begin C.Brush.Color := $232834; C.Pen.Color := FocusCol; end
+  else begin C.Brush.Color := $1B1B22; C.Pen.Color := $3F3F46; end;
+  C.RoundRect(R, 14, 14);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 12;
+  C.Font.Color := $A1A1AA;
+  C.TextOut(54, 86, I18n.T('settings.wallpaperLabel'));
+  C.Font.Size := 15;
+  C.Font.Color := clWhite;
+  C.TextOut(54, 110, FConfig.Settings.WallpaperPath);
+  C.Font.Size := 13;
+  C.Font.Color := FocusCol;
+  BtnLbl := I18n.T('settings.browseImage');
+  C.TextOut(Width - 54 - C.TextWidth(BtnLbl), 100, BtnLbl);
+
+  // Row 1: Language
+  R := Rect(36, 152, Width - 36, 216);
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = 1 then begin C.Brush.Color := $232834; C.Pen.Color := FocusCol; end
+  else begin C.Brush.Color := $1B1B22; C.Pen.Color := $3F3F46; end;
+  C.RoundRect(R, 14, 14);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 12;
+  C.Font.Color := $A1A1AA;
+  C.TextOut(54, 160, I18n.T('settings.languageLabel'));
+  C.Font.Size := 15;
+  C.Font.Color := clWhite;
+  if (LowerCase(Trim(FConfig.Settings.Language)) = '') or (LowerCase(Trim(FConfig.Settings.Language)) = 'auto') then
+    LangDisplay := I18n.Fmt('settings.languageActiveAuto', ['lang', I18n.T('languages.' + I18n.ActiveLanguage)])
+  else
+    LangDisplay := I18n.T('languages.' + I18n.ActiveLanguage);
+  C.TextOut(54, 184, LangDisplay);
+  C.Font.Size := 13;
+  C.Font.Color := FocusCol;
+  BtnLbl := I18n.T('settings.languageSwitchHint');
+  C.TextOut(Width - 54 - C.TextWidth(BtnLbl), 174, BtnLbl);
+
+  // Row 2: Start automatically at system boot
+  R := Rect(36, 226, Width - 36, 290);
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = 2 then begin C.Brush.Color := $232834; C.Pen.Color := FocusCol; end
+  else begin C.Brush.Color := $1B1B22; C.Pen.Color := $3F3F46; end;
+  C.RoundRect(R, 14, 14);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 12;
+  C.Font.Color := $A1A1AA;
+  C.TextOut(54, 234, I18n.T('settings.autostartLabel'));
+  C.Font.Size := 15;
+  if FStartOnBoot then
+  begin
+    AutoStateStr := '[X]  ' + I18n.T('settings.autostartEnabled');
+    StateCol := RGBToColor(74, 222, 128);
+  end
+  else
+  begin
+    AutoStateStr := '[ ]  ' + I18n.T('settings.autostartDisabled');
+    StateCol := $D4D4D8;
+  end;
+  C.Font.Color := StateCol;
+  C.TextOut(54, 258, AutoStateStr);
+  C.Font.Size := 13;
+  C.Font.Color := FocusCol;
+  BtnLbl := I18n.T('settings.autostartToggleHint');
+  C.TextOut(Width - 54 - C.TextWidth(BtnLbl), 248, BtnLbl);
+
+  // Scrollable Categories list (up to 5 visible rows)
+  C.Font.Size := 15;
+  C.Font.Color := $D4D4D8;
+  C.TextOut(36, 304, I18n.T('settings.categoriesLabel'));
+
+  StartIdx := 0;
+  if FSelectedTabRow >= MaxVisibleTabs then
+    StartIdx := FSelectedTabRow - MaxVisibleTabs + 1;
+  EndIdx := StartIdx + MaxVisibleTabs - 1;
+  if EndIdx > High(FConfig.Tabs) then EndIdx := High(FConfig.Tabs);
+
+  for I := StartIdx to EndIdx do
+  begin
+    SlotIdx := I - StartIdx;
+    R := Rect(36, 332 + SlotIdx * 42, Width - 36, 368 + SlotIdx * 42);
+    C.Brush.Style := bsSolid;
+    if I = FSelectedTabRow then begin C.Brush.Color := $232834; C.Pen.Color := FocusCol; end
+    else begin C.Brush.Color := $1A1A20; C.Pen.Color := $2F2F37; end;
+    C.RoundRect(R, 10, 10);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 14;
+    C.Font.Color := clWhite;
+    Cnt := Length(FConfig.Tabs[I].Items);
+    if Cnt = 1 then
+      CountStr := I18n.Fmt('settings.itemsSingular', ['count', IntToStr(Cnt)])
+    else
+      CountStr := I18n.Fmt('settings.itemsPlural', ['count', IntToStr(Cnt)]);
+    C.TextOut(54, R.Top + 6, FConfig.Tabs[I].LabelText + '   (' + CountStr + ')');
+  end;
+
+  // Row 3 & 4 buttons: New Category / Delete Selected Category
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = 3 then begin C.Brush.Color := FocusCol; C.Font.Color := clBlack; end
+  else begin C.Brush.Color := $27272A; C.Font.Color := clWhite; end;
+  C.Pen.Color := clWhite;
+  C.RoundRect(36, 570, Width div 2 - 12, 624, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  BtnLbl := I18n.T('settings.btnNewCategory');
+  C.TextOut(36 + (Width div 2 - 48 - C.TextWidth(BtnLbl)) div 2, 585, BtnLbl);
+
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = 4 then begin C.Brush.Color := RGBToColor(225, 29, 72); C.Font.Color := clWhite; end
+  else begin C.Brush.Color := $27272A; C.Font.Color := $FCA5A5; end;
+  C.RoundRect(Width div 2 + 12, 570, Width - 36, 624, 12, 12);
+  C.Brush.Style := bsClear;
+  BtnLbl := I18n.T('settings.btnDeleteCategory');
+  C.TextOut(Width div 2 + 12 + (Width div 2 - 48 - C.TextWidth(BtnLbl)) div 2, 585, BtnLbl);
+
+  // Row 5: Close
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = 5 then begin C.Brush.Color := FocusCol; C.Font.Color := clBlack; end
+  else begin C.Brush.Color := clWhite; C.Font.Color := clBlack; end;
+  C.RoundRect(Width - 280, Height - 74, Width - 36, Height - 22, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  BtnLbl := I18n.T('settings.btnApplyClose');
+  C.TextOut(Width - 280 + (244 - C.TextWidth(BtnLbl)) div 2, Height - 59, BtnLbl);
+end;
+
+{ Public Entry Points }
+
+function ShowItemEditorDialog(
+  AOwner: TComponent;
+  var Item: TLauncherItem;
+  IsNew: Boolean;
+  out DeleteRequested: Boolean
+): Boolean;
+var
+  F: TItemEditor10FootForm;
+  I: Integer;
+begin
+  Result := False;
+  DeleteRequested := False;
+  F := TItemEditor10FootForm.Create10Foot(AOwner, IsNew);
+  try
+    if Assigned(Item) and (not IsNew) then
+    begin
+      case Item.Kind of
+        likPWA:
+          begin
+            F.FTabIndex := 1;
+            F.FUrlTitle := Item.Title;
+            F.FPwaURL := Item.PwaURL;
+            F.FUrlIcon := Item.IconPath;
+            F.FPwaIsolatedProfile := Item.PwaIsolatedProfile;
+            for I := 0 to High(F.FBrowsers) do
+              if LowerCase(F.FBrowsers[I].Executable) = LowerCase(Item.PwaBrowser) then
+                F.FBrowserIdx := I;
+            if Item.InputPolicy = ipAntiMicroX then F.FUrlPolicyIdx := 1 else F.FUrlPolicyIdx := 0;
+            F.FUrlAMX := Item.AntiMicroXProfile;
+          end;
+        likSubmenu:
+          begin
+            F.FTabIndex := 2;
+            F.FSubTitle := Item.Title;
+            for I := 0 to High(FolderCategoryDefs) do
+              if FolderCategoryDefs[I].IconKey = Item.IconPath then
+                F.FFolderIconIdx := I;
+          end;
+        else
+          begin
+            F.FTabIndex := 0;
+            F.FAppTitle := Item.Title;
+            F.FAppCmd := Item.Command;
+            F.FAppArgs := Item.Args;
+            F.FAppIcon := Item.IconPath;
+            if Item.InputPolicy = ipAntiMicroX then F.FAppPolicyIdx := 1 else F.FAppPolicyIdx := 0;
+            F.FAppAMX := Item.AntiMicroXProfile;
+          end;
+      end;
+    end;
+
+    if F.ShowModal = mrOk then
+    begin
+      if F.FDeleteReq then
+      begin
+        DeleteRequested := True;
+        Exit(True);
+      end;
+
+      if not Assigned(Item) then
+      begin
+        Item := TLauncherItem.Create;
+        Item.ID := 'item_' + IntToStr(GetTickCount64);
+      end;
+
+      case F.FTabIndex of
+        1:
+          begin
+            Item.Kind := likPWA;
+            Item.Title := Trim(F.FUrlTitle);
+            if Item.Title = '' then Item.Title := I18n.T('main.defaultWebAppTitle');
+            Item.PwaURL := Trim(F.FPwaURL);
+            if Length(F.FBrowsers) > 0 then Item.PwaBrowser := F.FBrowsers[F.FBrowserIdx].Executable
+            else Item.PwaBrowser := 'chromium';
+            Item.PwaIsolatedProfile := F.FPwaIsolatedProfile;
+            Item.Command := Item.PwaBrowser;
+            Item.Args := '';
+            Item.Subtitle := Item.PwaURL;
+            Item.IconPath := Trim(F.FUrlIcon);
+            if F.FUrlPolicyIdx = 1 then
+            begin
+              Item.InputPolicy := ipAntiMicroX;
+              Item.AntiMicroXProfile := Trim(F.FUrlAMX);
+            end
+            else
+            begin
+              Item.InputPolicy := ipPWA;
+              Item.AntiMicroXProfile := '';
+            end;
+          end;
+        2:
+          begin
+            Item.Kind := likSubmenu;
+            Item.Title := Trim(F.FSubTitle);
+            if Item.Title = '' then Item.Title := I18n.T('main.defaultSubmenuTitle');
+            Item.Command := '';
+            Item.Args := '';
+            Item.PwaURL := '';
+            Item.Subtitle := I18n.T('main.defaultSubmenuTitle');
+            Item.IconPath := FolderCategoryDefs[F.FFolderIconIdx].IconKey;
+            Item.AccentColorHex := FolderCategoryDefs[F.FFolderIconIdx].ColorHex;
+            Item.InputPolicy := ipSuspendInput;
+            Item.AntiMicroXProfile := '';
+          end;
+        else
+          begin
+            Item.Kind := likNative;
+            Item.Title := Trim(F.FAppTitle);
+            if Item.Title = '' then Item.Title := I18n.T('main.defaultAppTitle');
+            Item.Command := Trim(F.FAppCmd);
+            Item.Args := Trim(F.FAppArgs);
+            Item.PwaURL := '';
+            Item.Subtitle := Item.Command;
+            Item.IconPath := Trim(F.FAppIcon);
+            if F.FAppPolicyIdx = 1 then
+            begin
+              Item.InputPolicy := ipAntiMicroX;
+              Item.AntiMicroXProfile := Trim(F.FAppAMX);
+            end
+            else
+            begin
+              Item.InputPolicy := ipSuspendInput;
+              Item.AntiMicroXProfile := '';
+            end;
+          end;
+      end;
+
+      FreeAndNil(Item.CachedBitmap);
+      Result := True;
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+function ShowSettingsAndTabsDialog(
+  AOwner: TComponent;
+  Config: TLauncherConfig
+): Boolean;
+var
+  F: TSettings10FootForm;
+begin
+  F := TSettings10FootForm.Create10Foot(AOwner, Config);
+  try
+    F.ShowModal;
+    Result := F.Changed;
+  finally
+    F.Free;
+  end;
+end;
+
+end.

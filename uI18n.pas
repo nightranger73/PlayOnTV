@@ -1,0 +1,423 @@
+unit uI18n;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, fpjson, jsonparser;
+
+const
+  SUPPORTED_LANG_CODES: array[0..5] of string = ('auto', 'en', 'it', 'fr', 'de', 'es');
+
+type
+  TI18nEntry = record
+    Key: string;
+    Value: string;
+  end;
+
+  TI18nManager = class
+  private
+    FEntries: array of TI18nEntry;
+    FRequestedLang: string;
+    FActiveLang: string;
+    procedure ClearEntries;
+    procedure SetTranslation(const AKey, AValue: string);
+    procedure FlattenJSONObject(const APrefix: string; Obj: TJSONObject);
+    function FindLocaleFilePath(const ALangCode: string): string;
+    procedure LoadJSONFileIntoMap(const AFilePath: string);
+    procedure SeedEnglishDefaults;
+  public
+    constructor Create;
+    function DetectSystemLanguage: string;
+    function NormalizeLang(const ALangCode: string): string;
+    procedure LoadLanguage(const APreferredLang: string);
+    function T(const AKey: string): string;
+    function Fmt(const AKey: string; const APairs: array of string): string;
+    property RequestedLanguage: string read FRequestedLang;
+    property ActiveLanguage: string read FActiveLang;
+  end;
+
+var
+  I18n: TI18nManager;
+
+implementation
+
+{$IFDEF WINDOWS}
+function WinGetUserDefaultUILanguage: Word; stdcall; external 'kernel32.dll' name 'GetUserDefaultUILanguage';
+{$ENDIF}
+
+constructor TI18nManager.Create;
+begin
+  inherited Create;
+  FRequestedLang := 'auto';
+  FActiveLang := 'en';
+  LoadLanguage('auto');
+end;
+
+procedure TI18nManager.ClearEntries;
+begin
+  SetLength(FEntries, 0);
+end;
+
+procedure TI18nManager.SetTranslation(const AKey, AValue: string);
+var
+  I: Integer;
+begin
+  for I := 0 to High(FEntries) do
+  begin
+    if FEntries[I].Key = AKey then
+    begin
+      FEntries[I].Value := AValue;
+      Exit;
+    end;
+  end;
+  SetLength(FEntries, Length(FEntries) + 1);
+  FEntries[High(FEntries)].Key := AKey;
+  FEntries[High(FEntries)].Value := AValue;
+end;
+
+procedure TI18nManager.FlattenJSONObject(const APrefix: string; Obj: TJSONObject);
+var
+  I: Integer;
+  KeyName, FullKey: string;
+  ItemData: TJSONData;
+begin
+  if Obj = nil then Exit;
+  for I := 0 to Obj.Count - 1 do
+  begin
+    KeyName := Obj.Names[I];
+    if APrefix <> '' then
+      FullKey := APrefix + '.' + KeyName
+    else
+      FullKey := KeyName;
+    ItemData := Obj.Items[I];
+    if ItemData is TJSONObject then
+      FlattenJSONObject(FullKey, TJSONObject(ItemData))
+    else if ItemData <> nil then
+      SetTranslation(FullKey, ItemData.AsString);
+  end;
+end;
+
+function TI18nManager.FindLocaleFilePath(const ALangCode: string): string;
+var
+  ExeDir, FileName: string;
+begin
+  FileName := 'locales' + PathDelim + ALangCode + '.json';
+  ExeDir := ExtractFilePath(ParamStr(0));
+
+  if FileExists(ExeDir + FileName) then Exit(ExeDir + FileName);
+  if FileExists(ExeDir + '..' + PathDelim + FileName) then
+    Exit(ExeDir + '..' + PathDelim + FileName);
+  if FileExists(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'playontv' + PathDelim + FileName) then
+    Exit(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'playontv' + PathDelim + FileName);
+  if FileExists('/usr/share/playontv/locales/' + ALangCode + '.json') then
+    Exit('/usr/share/playontv/locales/' + ALangCode + '.json');
+  {$IFDEF WINDOWS}
+  if (Trim(SysUtils.GetEnvironmentVariable('APPDATA')) <> '') and
+     FileExists(IncludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDATA'))) + 'PlayOnTV' + PathDelim + FileName) then
+    Exit(IncludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDATA'))) + 'PlayOnTV' + PathDelim + FileName);
+  {$ENDIF}
+  if FileExists(IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + FileName) then
+    Exit(IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + FileName);
+  Result := '';
+end;
+
+procedure TI18nManager.LoadJSONFileIntoMap(const AFilePath: string);
+var
+  SL: TStringList;
+  Parsed: TJSONData;
+begin
+  if (AFilePath = '') or (not FileExists(AFilePath)) then Exit;
+  SL := TStringList.Create;
+  try
+    SL.LoadFromFile(AFilePath);
+    Parsed := nil;
+    try
+      Parsed := GetJSON(SL.Text);
+      if Parsed is TJSONObject then
+        FlattenJSONObject('', TJSONObject(Parsed));
+    finally
+      Parsed.Free;
+    end;
+  except
+    // Keep previously loaded English fallback if JSON fails
+  end;
+  SL.Free;
+end;
+
+function TI18nManager.NormalizeLang(const ALangCode: string): string;
+var
+  Clean: string;
+begin
+  Clean := LowerCase(Trim(ALangCode));
+  if (Clean = 'en') or (Clean = 'it') or (Clean = 'fr') or (Clean = 'de') or (Clean = 'es') then
+    Result := Clean
+  else
+    Result := 'en';
+end;
+
+function TI18nManager.DetectSystemLanguage: string;
+{$IFDEF WINDOWS}
+var
+  LangID, PrimLang: Word;
+begin
+  Result := 'en';
+  try
+    LangID := WinGetUserDefaultUILanguage;
+    PrimLang := LangID and $03FF;
+    case PrimLang of
+      $09: Result := 'en';
+      $10: Result := 'it';
+      $0C: Result := 'fr';
+      $07: Result := 'de';
+      $0A: Result := 'es';
+    else
+      Result := 'en';
+    end;
+  except
+    Result := 'en';
+  end;
+end;
+{$ELSE}
+  function ExtractLangCode(const Raw: string): string;
+  var
+    S: string;
+    P: Integer;
+  begin
+    Result := '';
+    S := Trim(Raw);
+    if S = '' then Exit;
+    P := Pos(':', S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+    P := Pos('.', S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+    P := Pos('@', S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+    P := Pos('_', S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+    P := Pos('-', S);
+    if P > 0 then S := Copy(S, 1, P - 1);
+    S := LowerCase(Trim(S));
+    if (S = 'c') or (S = 'posix') then Exit;
+    Result := S;
+  end;
+var
+  Cand: string;
+begin
+  Result := 'en';
+  Cand := ExtractLangCode(SysUtils.GetEnvironmentVariable('LC_ALL'));
+  if Cand = '' then Cand := ExtractLangCode(SysUtils.GetEnvironmentVariable('LC_MESSAGES'));
+  if Cand = '' then Cand := ExtractLangCode(SysUtils.GetEnvironmentVariable('LANG'));
+  if Cand = '' then Cand := ExtractLangCode(SysUtils.GetEnvironmentVariable('LANGUAGE'));
+  Result := NormalizeLang(Cand);
+end;
+{$ENDIF}
+
+procedure TI18nManager.SeedEnglishDefaults;
+begin
+  SetTranslation('tabs.streaming', 'Streaming');
+  SetTranslation('tabs.games', 'Games');
+  SetTranslation('tabs.apps', 'Apps');
+  SetTranslation('tabs.social', 'Social');
+
+  SetTranslation('languages.auto', 'Auto (System)');
+  SetTranslation('languages.en', 'English');
+  SetTranslation('languages.it', 'Italiano');
+  SetTranslation('languages.fr', 'Français');
+  SetTranslation('languages.de', 'Deutsch');
+  SetTranslation('languages.es', 'Español');
+
+  SetTranslation('folderCategories.folder', 'General');
+  SetTranslation('folderCategories.movies', 'Movies & Cinema');
+  SetTranslation('folderCategories.series', 'TV Series');
+  SetTranslation('folderCategories.games', 'Games');
+  SetTranslation('folderCategories.retro', 'Emulators');
+  SetTranslation('folderCategories.music', 'Music');
+  SetTranslation('folderCategories.sports', 'Sports');
+  SetTranslation('folderCategories.kids', 'Kids');
+  SetTranslation('folderCategories.social', 'Social & Chat');
+  SetTranslation('folderCategories.news', 'News & Weather');
+  SetTranslation('folderCategories.photos', 'Photos');
+  SetTranslation('folderCategories.tools', 'Utilities');
+
+  SetTranslation('main.addCategory', '+ Category');
+  SetTranslation('main.settingsBtn', 'Settings [S]');
+  SetTranslation('main.exitBtn', 'Exit [P]');
+  SetTranslation('main.goBackHint', '(Esc / B: Go back)');
+  SetTranslation('main.addApp', 'Add App');
+  SetTranslation('main.hintKeyboard', '[Arrows] Navigate  [Enter] Launch  [M] Edit  [Del] Remove  [C] Category  [S] Settings  [Q/E] Tab  [P] Power');
+  SetTranslation('main.hintGamepad', '(D-Pad) Navigate  (A) Launch  (B) Back  (Y) Edit  (X) Category  (LB/RB) Tab  (Start) Power');
+  SetTranslation('main.hintRemote', '[Arrows] Navigate  [OK] Launch  [Back] Back  [Red] Edit  [Green] Category  [CH-/+] Tab  [Power] Power');
+  SetTranslation('main.powerTitle', 'Power Menu');
+  SetTranslation('main.powerOpt0', '[0]  Exit PlayOnTV');
+  SetTranslation('main.powerOpt1', '[1]  Reboot System');
+  SetTranslation('main.powerOpt2', '[2]  Power Off TV / PC');
+  SetTranslation('main.powerOpt3', '[3 / Esc]  Cancel');
+  SetTranslation('main.removeTitle', 'Remove Item');
+  SetTranslation('main.removeConfirm', 'Remove "{title}" from the menu?');
+  SetTranslation('main.newCategoryPrompt', 'New Category / Tab');
+  SetTranslation('main.defaultCategoryName', 'Category');
+  SetTranslation('main.defaultAppTitle', 'New App');
+  SetTranslation('main.defaultWebAppTitle', 'Web App');
+  SetTranslation('main.defaultSubmenuTitle', 'Submenu');
+
+  SetTranslation('keyboard.titlePrefix', 'Keyboard: ');
+  SetTranslation('keyboard.browserPrompt', 'Browser Input (Username / Password)');
+  SetTranslation('keyboard.keyDel', 'DEL');
+  SetTranslation('keyboard.keyShift', 'SHIFT');
+  SetTranslation('keyboard.keySpace', 'SPACE');
+  SetTranslation('keyboard.keyClear', 'CLEAR');
+  SetTranslation('keyboard.keyCancel', 'CANCEL');
+  SetTranslation('keyboard.keyOk', 'OK');
+  SetTranslation('keyboard.keyShow', 'SHOW');
+  SetTranslation('keyboard.keySend', 'SEND');
+  SetTranslation('keyboard.keySendEnter', 'SEND+↵');
+  SetTranslation('keyboard.footerExternal', 'D-Pad/Arrows: Move   (A)/Enter: Type   (B): Backspace   (LB/RB): Symbols   (Y): Shift   (Start)/SEND: Send to Browser');
+  SetTranslation('keyboard.footerStandard', 'D-Pad/Arrows: Move   (A)/Enter: Type   (B)/Esc: Backspace   (LB/RB): Symbols   (Y): Shift');
+
+  SetTranslation('appBrowser.title', 'Installed Applications');
+  SetTranslation('appBrowser.headerHint', '[Arrows/D-Pad] Move   [M / (Y)] Search   [Q/E or LB/RB] Page');
+  SetTranslation('appBrowser.searchPrompt', 'Search App by Name');
+  SetTranslation('appBrowser.searchEmptyHint', 'Type or press [M] / (Y) to search across {count} apps...');
+  SetTranslation('appBrowser.filterSummary', 'Filter: "{query}"  ({count} results)');
+  SetTranslation('appBrowser.clearFilter', 'Clear Filter');
+  SetTranslation('appBrowser.noMatch', 'No applications match the filter "{query}".');
+  SetTranslation('appBrowser.pageInfo', 'Page {page} / {total}   ({current} of {count})');
+  SetTranslation('appBrowser.prevPage', '<- Prev Page');
+  SetTranslation('appBrowser.nextPage', 'Next Page ->');
+  SetTranslation('appBrowser.cancelBtn', 'Cancel [Esc]');
+  SetTranslation('appBrowser.selectBtn', 'Select [Enter]');
+
+  SetTranslation('editor.newTitle', 'Configure New Item');
+  SetTranslation('editor.editTitle', 'Edit Item');
+  SetTranslation('editor.navHint', '[Up/Down] Navigate   [Left/Right on Tabs] Switch Tab   [Enter/(A)] Select');
+  SetTranslation('editor.tabApp', 'Application');
+  SetTranslation('editor.tabPwa', 'URL / PWA');
+  SetTranslation('editor.tabSubmenu', 'Submenu');
+  SetTranslation('editor.noAppsFound', 'No apps found; fill in the manual fields below.');
+  SetTranslation('editor.appsDetected', '{count} applications detected');
+  SetTranslation('editor.fieldSystemApp', 'System App (Start Menu / .desktop)');
+  SetTranslation('editor.actionBrowseApps', '[Browse Apps...]');
+  SetTranslation('editor.fieldAppName', 'App Name');
+  SetTranslation('editor.fieldExecutable', 'Executable / Command');
+  SetTranslation('editor.fieldArgs', 'Arguments (optional)');
+  SetTranslation('editor.fieldIcon', 'Icon (PNG, SVG, XPM, ICO)');
+  SetTranslation('editor.fieldPolicy', 'Gamepad / Remote Policy');
+  SetTranslation('editor.fieldAmx', 'AntiMicroX Profile (.amgp)');
+  SetTranslation('editor.actionKeyboard', '[Keyboard]');
+  SetTranslation('editor.actionBrowseFile', '[Browse File...]');
+  SetTranslation('editor.actionSwitchMode', '[Switch Mode]');
+  SetTranslation('editor.actionSwitch', '[Switch]');
+  SetTranslation('editor.actionFetchIcon', '[Fetch Icon]');
+  SetTranslation('editor.promptAppName', 'Application Name');
+  SetTranslation('editor.promptCommand', 'Command / Executable');
+  SetTranslation('editor.promptArgs', 'Launch Arguments');
+  SetTranslation('editor.promptAmx', 'AntiMicroX Profile (.amgp)');
+  SetTranslation('editor.promptPwaUrl', 'Site / PWA URL');
+  SetTranslation('editor.promptPwaName', 'Service / Web App Name');
+  SetTranslation('editor.promptSubmenuName', 'Submenu / Folder Name');
+  SetTranslation('editor.policySuspend', 'Suspend Launcher (Native Kodi/Steam)');
+  SetTranslation('editor.policyAmx', 'Suspend Launcher + AntiMicroX Profile');
+  SetTranslation('editor.pwaFetching', 'Extracting icon from website...');
+  SetTranslation('editor.pwaFetchOk', 'PWA icon extracted: {file}');
+  SetTranslation('editor.pwaFetchFail', 'Could not extract website icon (you can choose a local file).');
+  SetTranslation('editor.fieldPwaUrl', 'Site / PWA URL (e.g. https://www.youtube.com/tv)');
+  SetTranslation('editor.fieldPwaIcon', 'Website Icon');
+  SetTranslation('editor.fieldPwaName', 'Service / Web App Name');
+  SetTranslation('editor.fieldBrowser', 'Installed System Browser');
+  SetTranslation('editor.noBrowser', 'No installed browser detected');
+  SetTranslation('editor.fieldPwaProfile', 'Browser Profile Mode');
+  SetTranslation('editor.pwaProfileIsolated', 'Isolated Profile (dedicated app session)');
+  SetTranslation('editor.pwaProfileShared', 'Shared Default Profile (keeps VPN & addons)');
+  SetTranslation('editor.fieldPwaPolicy', 'Browser Input Policy');
+  SetTranslation('editor.fieldCustomIcon', 'Custom Icon Path (optional)');
+  SetTranslation('editor.pwaPolicyDefault', 'Suspend + PWA AntiMicroX (Stick=Mouse, D-Pad=Arrows)');
+  SetTranslation('editor.pwaPolicyAmx', 'Suspend + AntiMicroX Profile (.amgp)');
+  SetTranslation('editor.fieldSubmenuName', 'Submenu / Folder Name');
+  SetTranslation('editor.chooseFolderIcon', 'Choose Folder Icon:');
+  SetTranslation('editor.filterImagesIcons', 'Icons & Images|*.png;*.svg;*.xpm;*.ico;*.jpg;*.bmp|All files|*.*');
+  SetTranslation('editor.btnDelete', 'Delete Item');
+  SetTranslation('editor.btnCancel', 'Cancel [Esc]');
+  SetTranslation('editor.btnSave', 'Save');
+
+  SetTranslation('settings.title', 'Settings: Language, Wallpaper & Categories');
+  SetTranslation('settings.wallpaperLabel', 'Current Fullscreen Wallpaper:');
+  SetTranslation('settings.browseImage', '[Browse Image]');
+  SetTranslation('settings.languageLabel', 'Interface Language:');
+  SetTranslation('settings.languageSwitchHint', '[Left/Right or Enter]');
+  SetTranslation('settings.languageActiveAuto', 'Auto ({lang})');
+  SetTranslation('settings.autostartLabel', 'Start automatically at system boot:');
+  SetTranslation('settings.autostartEnabled', 'Enabled');
+  SetTranslation('settings.autostartDisabled', 'Disabled');
+  SetTranslation('settings.autostartToggleHint', '[Enter / Left / Right]');
+  SetTranslation('settings.categoriesLabel', 'Categories / Tabs (Left/Right Arrows to select):');
+  SetTranslation('settings.itemsSingular', '{count} item');
+  SetTranslation('settings.itemsPlural', '{count} items');
+  SetTranslation('settings.btnNewCategory', '+ New Category');
+  SetTranslation('settings.btnDeleteCategory', 'Delete Selected Category');
+  SetTranslation('settings.btnApplyClose', 'Apply & Close');
+  SetTranslation('settings.promptNewCategory', 'New Category Name');
+  SetTranslation('settings.filterImages', 'Images|*.jpg;*.jpeg;*.png;*.bmp|All files|*.*');
+end;
+
+procedure TI18nManager.LoadLanguage(const APreferredLang: string);
+var
+  Req, Target, EnPath, TargetPath: string;
+begin
+  Req := LowerCase(Trim(APreferredLang));
+  if Req = '' then Req := 'auto';
+  FRequestedLang := Req;
+
+  if Req = 'auto' then
+    Target := DetectSystemLanguage
+  else
+    Target := NormalizeLang(Req);
+
+  ClearEntries;
+  SeedEnglishDefaults;
+
+  EnPath := FindLocaleFilePath('en');
+  if EnPath <> '' then
+    LoadJSONFileIntoMap(EnPath);
+
+  if Target <> 'en' then
+  begin
+    TargetPath := FindLocaleFilePath(Target);
+    if TargetPath <> '' then
+      LoadJSONFileIntoMap(TargetPath);
+  end;
+
+  FActiveLang := Target;
+end;
+
+function TI18nManager.T(const AKey: string): string;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FEntries) do
+    if FEntries[I].Key = AKey then
+      Exit(FEntries[I].Value);
+  Result := AKey;
+end;
+
+function TI18nManager.Fmt(const AKey: string; const APairs: array of string): string;
+var
+  I: Integer;
+begin
+  Result := T(AKey);
+  I := 0;
+  while I + 1 <= High(APairs) do
+  begin
+    Result := StringReplace(Result, '{' + APairs[I] + '}', APairs[I + 1], [rfReplaceAll]);
+    Inc(I, 2);
+  end;
+end;
+
+initialization
+  I18n := TI18nManager.Create;
+
+finalization
+  I18n.Free;
+
+end.

@@ -1,0 +1,713 @@
+unit uTypes;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, fpjson, jsonparser, Graphics, uI18n;
+
+type
+  TInputDeviceMode = (idmKeyboard, idmGamepad, idmRemote);
+
+  TLauncherItemKind = (likNative, likPWA, likSubmenu);
+
+  TInputPolicy = (ipSuspendInput, ipAntiMicroX, ipPWA);
+
+  TFolderCategoryDef = record
+    IconKey: string;
+    LabelKey: string;
+    LabelText: string;
+    ColorHex: string;
+  end;
+
+const
+  FolderCategoryDefs: array[0..11] of TFolderCategoryDef = (
+    (IconKey: 'builtin:folder';        LabelKey: 'folderCategories.folder'; LabelText: 'General';        ColorHex: '#38bdf8'),
+    (IconKey: 'builtin:folder-movies'; LabelKey: 'folderCategories.movies'; LabelText: 'Movies & Cinema'; ColorHex: '#e11d48'),
+    (IconKey: 'builtin:folder-series'; LabelKey: 'folderCategories.series'; LabelText: 'TV Series';      ColorHex: '#7c3aed'),
+    (IconKey: 'builtin:folder-games';  LabelKey: 'folderCategories.games';  LabelText: 'Games';          ColorHex: '#2563eb'),
+    (IconKey: 'builtin:folder-retro';  LabelKey: 'folderCategories.retro';  LabelText: 'Emulators';      ColorHex: '#d97706'),
+    (IconKey: 'builtin:folder-music';  LabelKey: 'folderCategories.music';  LabelText: 'Music';          ColorHex: '#16a34a'),
+    (IconKey: 'builtin:folder-sports'; LabelKey: 'folderCategories.sports'; LabelText: 'Sports';         ColorHex: '#ea580c'),
+    (IconKey: 'builtin:folder-kids';   LabelKey: 'folderCategories.kids';   LabelText: 'Kids';           ColorHex: '#ec4899'),
+    (IconKey: 'builtin:folder-social'; LabelKey: 'folderCategories.social'; LabelText: 'Social & Chat';  ColorHex: '#0ea5e9'),
+    (IconKey: 'builtin:folder-news';   LabelKey: 'folderCategories.news';   LabelText: 'News & Weather'; ColorHex: '#14b8a6'),
+    (IconKey: 'builtin:folder-photos'; LabelKey: 'folderCategories.photos'; LabelText: 'Photos';         ColorHex: '#f59e0b'),
+    (IconKey: 'builtin:folder-tools';  LabelKey: 'folderCategories.tools';  LabelText: 'Utilities';      ColorHex: '#64748b')
+  );
+
+function GetFolderCategoryLabel(Index: Integer): string;
+
+type
+  TLauncherItem = class
+  public
+    ID: string;
+    Title: string;
+    Subtitle: string;
+    Kind: TLauncherItemKind;
+    Command: string;
+    Args: string;
+    PwaURL: string;
+    PwaBrowser: string;
+    PwaIsolatedProfile: Boolean;
+    IconPath: string;
+    AccentColorHex: string;
+    InputPolicy: TInputPolicy;
+    AntiMicroXProfile: string;
+    CachedBitmap: TBitmap;
+    Children: array of TLauncherItem;
+    constructor Create;
+    destructor Destroy; override;
+    procedure AddChild(Child: TLauncherItem);
+    procedure RemoveChild(Index: Integer);
+  end;
+
+  TLauncherTab = class
+  public
+    ID: string;
+    LabelText: string;
+    Items: array of TLauncherItem;
+    destructor Destroy; override;
+    procedure AddItem(Item: TLauncherItem);
+    procedure RemoveItem(Index: Integer);
+  end;
+
+  TLauncherSettings = record
+    Language: string;
+    WallpaperPath: string;
+    BackdropDimPercent: Integer;
+    AccentColorHex: string;
+    ClockFormat24h: Boolean;
+    DefaultPwaBrowser: string;
+    AutoSuspendOnFocusLoss: Boolean;
+    StartOnBoot: Boolean;
+  end;
+
+  TLauncherConfig = class
+  public
+    Settings: TLauncherSettings;
+    Tabs: array of TLauncherTab;
+    constructor Create;
+    destructor Destroy; override;
+    procedure Clear;
+    procedure EnsureDefaults;
+    function AddTab(const ALabel: string): TLauncherTab;
+    procedure RemoveTab(Index: Integer);
+    function LoadFromFile(const FileName: string): Boolean;
+    function SaveToFile(const FileName: string): Boolean;
+  end;
+
+function HexToColorDef(const HexStr: string; DefaultColor: TColor): TColor;
+function GetKillBrowserSignalFile: string;
+function GetVirtualKeyboardSignalFile: string;
+function GetUserDataDir: string;
+function FindBundledResourcePath(const RelPath: string): string;
+function ResolveAssetPath(const RelOrAbsPath: string): string;
+function CopyFileToUserAssets(const SrcFile, SubFolder: string): string;
+function EnsureUserDataInitialized: string;
+
+implementation
+
+function GetFolderCategoryLabel(Index: Integer): string;
+begin
+  if (Index < 0) or (Index > High(FolderCategoryDefs)) then Exit('');
+  Result := I18n.T(FolderCategoryDefs[Index].LabelKey);
+end;
+
+function GetKillBrowserSignalFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_kill_browser.sig';
+end;
+
+function GetVirtualKeyboardSignalFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_vk.sig';
+end;
+
+{$IFDEF WINDOWS}
+const
+  WIN_CSIDL_APPDATA_CREATE = $801A; // CSIDL_APPDATA ($001A) or CSIDL_FLAG_CREATE ($8000)
+
+function WinSHGetFolderPathW(hwndOwner: THandle; nFolder: LongInt; hToken: THandle;
+  dwFlags: LongWord; pszPath: PWideChar): LongInt; stdcall; external 'shell32.dll' name 'SHGetFolderPathW';
+{$ENDIF}
+
+function GetUserDataDir: string;
+var
+  BaseDir: string;
+{$IFDEF WINDOWS}
+  WBuf: array[0..519] of WideChar;
+{$ENDIF}
+begin
+  {$IFDEF WINDOWS}
+  BaseDir := '';
+  FillChar(WBuf, SizeOf(WBuf), 0);
+  if WinSHGetFolderPathW(0, WIN_CSIDL_APPDATA_CREATE, 0, 0, @WBuf[0]) = 0 then
+    BaseDir := Trim(UTF8Encode(WideString(PWideChar(@WBuf[0]))));
+  if BaseDir = '' then
+    BaseDir := Trim(SysUtils.GetEnvironmentVariable('APPDATA'));
+  if BaseDir <> '' then
+    Result := IncludeTrailingPathDelimiter(BaseDir) + 'PlayOnTV' + PathDelim
+  else
+    Result := IncludeTrailingPathDelimiter(GetAppConfigDir(False));
+  {$ELSE}
+  BaseDir := Trim(SysUtils.GetEnvironmentVariable('XDG_CONFIG_HOME'));
+  if BaseDir = '' then
+    BaseDir := IncludeTrailingPathDelimiter(GetUserDir) + '.config';
+  Result := IncludeTrailingPathDelimiter(BaseDir) + 'PlayOnTV' + PathDelim;
+  {$ENDIF}
+end;
+
+function NormalizeRelPath(const RelPath: string): string;
+begin
+  Result := Trim(RelPath);
+  {$IFDEF WINDOWS}
+  Result := StringReplace(Result, '/', PathDelim, [rfReplaceAll]);
+  {$ELSE}
+  Result := StringReplace(Result, '\', PathDelim, [rfReplaceAll]);
+  {$ENDIF}
+  while (Length(Result) > 0) and (Result[1] = PathDelim) do
+    Delete(Result, 1, 1);
+end;
+
+function FindBundledResourcePath(const RelPath: string): string;
+var
+  Clean, ExeDir, ShareDir, CurDir, Cand: string;
+begin
+  Result := '';
+  Clean := NormalizeRelPath(RelPath);
+  if Clean = '' then Exit;
+
+  ExeDir := ExtractFilePath(ParamStr(0));
+  // 1. Installed app directory (Windows Inno Setup {app} or portable layout)
+  Cand := ExeDir + Clean;
+  if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
+
+  // 2. Development layout (binary compiled into bin/, resources in repo root)
+  Cand := ExpandFileName(ExeDir + '..' + PathDelim + Clean);
+  if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
+
+  // 3. Current working directory fallback
+  CurDir := IncludeTrailingPathDelimiter(GetCurrentDir);
+  Cand := CurDir + Clean;
+  if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
+
+  // 4. Linux AppImage layout (usr/bin/../share/playontv/)
+  ShareDir := ExpandFileName(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'playontv' + PathDelim);
+  Cand := IncludeTrailingPathDelimiter(ShareDir) + Clean;
+  if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
+
+  // 5. Linux system package layout (.deb, .rpm, Arch PKGBUILD)
+  {$IFNDEF WINDOWS}
+  Cand := '/usr/share/playontv/' + Clean;
+  if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
+  {$ENDIF}
+end;
+
+function ResolveAssetPath(const RelOrAbsPath: string): string;
+var
+  Clean, UserCandidate: string;
+begin
+  Result := '';
+  Clean := Trim(RelOrAbsPath);
+  if Clean = '' then Exit;
+
+  {$IFDEF WINDOWS}
+  Clean := StringReplace(Clean, '/', PathDelim, [rfReplaceAll]);
+  {$ELSE}
+  if (Length(Clean) >= 2) and (Clean[1] = '~') and (Clean[2] = '/') then
+    Clean := IncludeTrailingPathDelimiter(GetUserDir) + Copy(Clean, 3, Length(Clean));
+  {$ENDIF}
+
+  if FileExists(Clean) then Exit(Clean);
+
+  // Prefer per-user data directory first (%APPDATA%\PlayOnTV or ~/.config/PlayOnTV)
+  UserCandidate := GetUserDataDir + NormalizeRelPath(Clean);
+  if FileExists(UserCandidate) then Exit(UserCandidate);
+
+  // Fallback to bundled read-only application assets
+  Result := FindBundledResourcePath(Clean);
+end;
+
+function CopySingleFileSimple(const SrcFile, DstFile: string): Boolean;
+var
+  Src, Dst: TFileStream;
+  DstDir: string;
+begin
+  Result := False;
+  if not FileExists(SrcFile) then Exit;
+  try
+    DstDir := ExcludeTrailingPathDelimiter(ExtractFileDir(DstFile));
+    if DstDir <> '' then ForceDirectories(DstDir);
+    Src := TFileStream.Create(SrcFile, fmOpenRead or fmShareDenyNone);
+    try
+      Dst := TFileStream.Create(DstFile, fmCreate);
+      try
+        if Src.Size > 0 then
+          Dst.CopyFrom(Src, Src.Size);
+        Result := True;
+      finally
+        Dst.Free;
+      end;
+    finally
+      Src.Free;
+    end;
+  except
+    Result := False;
+  end;
+end;
+
+procedure CopyDirMissingFiles(const SrcDir, DstDir: string);
+var
+  SR: TSearchRec;
+  SrcPath, DstPath: string;
+begin
+  if (SrcDir = '') or (not DirectoryExists(SrcDir)) then Exit;
+  ForceDirectories(ExcludeTrailingPathDelimiter(DstDir));
+  if FindFirst(IncludeTrailingPathDelimiter(SrcDir) + '*', faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Name = '.') or (SR.Name = '..') then Continue;
+      SrcPath := IncludeTrailingPathDelimiter(SrcDir) + SR.Name;
+      DstPath := IncludeTrailingPathDelimiter(DstDir) + SR.Name;
+      if (SR.Attr and faDirectory) <> 0 then
+        CopyDirMissingFiles(SrcPath, DstPath)
+      else if not FileExists(DstPath) then
+        CopySingleFileSimple(SrcPath, DstPath);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+end;
+
+function CopyFileToUserAssets(const SrcFile, SubFolder: string): string;
+var
+  UserDir, CleanSrc, Ext, BaseName, SafeName, TargetDir, TargetPath, RelPrefix: string;
+  I: Integer;
+begin
+  Result := Trim(SrcFile);
+  CleanSrc := Result;
+  if (CleanSrc = '') or (not FileExists(CleanSrc)) then Exit;
+
+  UserDir := GetUserDataDir;
+  if Pos(LowerCase(UserDir), LowerCase(CleanSrc)) = 1 then
+  begin
+    Result := Copy(CleanSrc, Length(UserDir) + 1, Length(CleanSrc));
+    Result := StringReplace(Result, '\', '/', [rfReplaceAll]);
+    Exit;
+  end;
+
+  Ext := LowerCase(ExtractFileExt(CleanSrc));
+  BaseName := ChangeFileExt(ExtractFileName(CleanSrc), '');
+  SafeName := '';
+  for I := 1 to Length(BaseName) do
+    if BaseName[I] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '-'] then
+      SafeName := SafeName + BaseName[I]
+    else if BaseName[I] = ' ' then
+      SafeName := SafeName + '_';
+  if SafeName = '' then SafeName := 'asset_' + IntToStr(GetTickCount64);
+
+  if Trim(SubFolder) <> '' then
+  begin
+    TargetDir := UserDir + 'assets' + PathDelim + Trim(SubFolder) + PathDelim;
+    RelPrefix := 'assets/' + Trim(SubFolder) + '/';
+  end
+  else
+  begin
+    TargetDir := UserDir + 'assets' + PathDelim;
+    RelPrefix := 'assets/';
+  end;
+
+  ForceDirectories(ExcludeTrailingPathDelimiter(TargetDir));
+  TargetPath := TargetDir + SafeName + Ext;
+  if FileExists(TargetPath) and (LowerCase(TargetPath) <> LowerCase(CleanSrc)) then
+    TargetPath := TargetDir + SafeName + '_' + IntToStr(GetTickCount64 mod 100000) + Ext;
+
+  if CopySingleFileSimple(CleanSrc, TargetPath) then
+    Result := RelPrefix + ExtractFileName(TargetPath);
+end;
+
+function EnsureUserDataInitialized: string;
+var
+  UserDir, BundledAssets, TemplateCfg: string;
+begin
+  UserDir := GetUserDataDir;
+  ForceDirectories(ExcludeTrailingPathDelimiter(UserDir));
+  ForceDirectories(UserDir + 'assets');
+  ForceDirectories(UserDir + 'assets' + PathDelim + 'pwa_icons');
+  ForceDirectories(UserDir + 'assets' + PathDelim + 'custom_icons');
+  ForceDirectories(UserDir + 'assets' + PathDelim + 'wallpapers');
+
+  // Seed missing bundled assets (wallpapers, AntiMicroX profile, icons) into user data folder
+  BundledAssets := FindBundledResourcePath('assets');
+  if (BundledAssets <> '') and DirectoryExists(BundledAssets) then
+    CopyDirMissingFiles(BundledAssets, UserDir + 'assets');
+
+  Result := UserDir + 'launcher_config.json';
+  // On first launch, copy template launcher_config.json from install/project directory into %APPDATA%/PlayOnTV (or ~/.config/PlayOnTV)
+  if not FileExists(Result) then
+  begin
+    TemplateCfg := FindBundledResourcePath('launcher_config.json');
+    if (TemplateCfg <> '') and FileExists(TemplateCfg) then
+      CopySingleFileSimple(TemplateCfg, Result);
+  end;
+end;
+
+function HexToColorDef(const HexStr: string; DefaultColor: TColor): TColor;
+var
+  S: string;
+  R, G, B: Byte;
+begin
+  Result := DefaultColor;
+  S := Trim(HexStr);
+  if (Length(S) = 7) and (S[1] = '#') then
+  begin
+    try
+      R := StrToInt('$' + Copy(S, 2, 2));
+      G := StrToInt('$' + Copy(S, 4, 2));
+      B := StrToInt('$' + Copy(S, 6, 2));
+      Result := RGBToColor(R, G, B);
+    except
+      Result := DefaultColor;
+    end;
+  end;
+end;
+
+function KindToStr(AKind: TLauncherItemKind): string;
+begin
+  case AKind of
+    likPWA: Result := 'pwa';
+    likSubmenu: Result := 'submenu';
+    else Result := 'native';
+  end;
+end;
+
+function PolicyToStr(APolicy: TInputPolicy): string;
+begin
+  case APolicy of
+    ipAntiMicroX: Result := 'antimicrox';
+    ipPWA: Result := 'pwa';
+    else Result := 'suspend';
+  end;
+end;
+
+function ParseKind(const S: string): TLauncherItemKind;
+begin
+  if LowerCase(S) = 'pwa' then Result := likPWA
+  else if LowerCase(S) = 'submenu' then Result := likSubmenu
+  else Result := likNative;
+end;
+
+function ParsePolicy(const S: string): TInputPolicy;
+begin
+  if LowerCase(S) = 'antimicrox' then Result := ipAntiMicroX
+  else if LowerCase(S) = 'pwa' then Result := ipPWA
+  else Result := ipSuspendInput;
+end;
+
+function ItemToJSON(Item: TLauncherItem): TJSONObject;
+var
+  ChildArr: TJSONArray;
+  I: Integer;
+begin
+  Result := TJSONObject.Create;
+  Result.Add('id', Item.ID);
+  Result.Add('title', Item.Title);
+  Result.Add('subtitle', Item.Subtitle);
+  Result.Add('kind', KindToStr(Item.Kind));
+  Result.Add('command', Item.Command);
+  Result.Add('args', Item.Args);
+  Result.Add('pwaUrl', Item.PwaURL);
+  Result.Add('pwaBrowser', Item.PwaBrowser);
+  Result.Add('pwaIsolatedProfile', Item.PwaIsolatedProfile);
+  Result.Add('iconPath', Item.IconPath);
+  Result.Add('accentColor', Item.AccentColorHex);
+  Result.Add('inputPolicy', PolicyToStr(Item.InputPolicy));
+  Result.Add('antimicroxProfile', Item.AntiMicroXProfile);
+
+  ChildArr := TJSONArray.Create;
+  for I := 0 to High(Item.Children) do
+    ChildArr.Add(ItemToJSON(Item.Children[I]));
+  Result.Add('children', ChildArr);
+end;
+
+function ItemFromJSON(Obj: TJSONObject): TLauncherItem;
+var
+  Arr: TJSONArray;
+  I: Integer;
+begin
+  Result := TLauncherItem.Create;
+  Result.ID := Obj.Get('id', '');
+  Result.Title := Obj.Get('title', 'App');
+  Result.Subtitle := Obj.Get('subtitle', '');
+  Result.Kind := ParseKind(Obj.Get('kind', 'native'));
+  Result.Command := Obj.Get('command', '');
+  Result.Args := Obj.Get('args', '');
+  Result.PwaURL := Obj.Get('pwaUrl', '');
+  Result.PwaBrowser := Obj.Get('pwaBrowser', 'chromium');
+  Result.PwaIsolatedProfile := Obj.Get('pwaIsolatedProfile', True);
+  Result.IconPath := Obj.Get('iconPath', '');
+  Result.AccentColorHex := Obj.Get('accentColor', '#38bdf8');
+  Result.InputPolicy := ParsePolicy(Obj.Get('inputPolicy', 'suspend'));
+  Result.AntiMicroXProfile := Obj.Get('antimicroxProfile', '');
+
+  Arr := Obj.Find('children') as TJSONArray;
+  if Assigned(Arr) then
+  begin
+    SetLength(Result.Children, Arr.Count);
+    for I := 0 to Arr.Count - 1 do
+      Result.Children[I] := ItemFromJSON(Arr.Objects[I]);
+  end;
+end;
+
+constructor TLauncherItem.Create;
+begin
+  inherited Create;
+  AccentColorHex := '#38bdf8';
+  PwaBrowser := 'chromium';
+  PwaIsolatedProfile := True;
+  InputPolicy := ipSuspendInput;
+end;
+
+destructor TLauncherItem.Destroy;
+var
+  I: Integer;
+begin
+  FreeAndNil(CachedBitmap);
+  for I := 0 to High(Children) do
+    Children[I].Free;
+  inherited Destroy;
+end;
+
+procedure TLauncherItem.AddChild(Child: TLauncherItem);
+begin
+  SetLength(Children, Length(Children) + 1);
+  Children[High(Children)] := Child;
+end;
+
+procedure TLauncherItem.RemoveChild(Index: Integer);
+var
+  I: Integer;
+begin
+  if (Index < 0) or (Index > High(Children)) then Exit;
+  Children[Index].Free;
+  for I := Index to High(Children) - 1 do
+    Children[I] := Children[I + 1];
+  SetLength(Children, Length(Children) - 1);
+end;
+
+destructor TLauncherTab.Destroy;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Items) do
+    Items[I].Free;
+  inherited Destroy;
+end;
+
+procedure TLauncherTab.AddItem(Item: TLauncherItem);
+begin
+  SetLength(Items, Length(Items) + 1);
+  Items[High(Items)] := Item;
+end;
+
+procedure TLauncherTab.RemoveItem(Index: Integer);
+var
+  I: Integer;
+begin
+  if (Index < 0) or (Index > High(Items)) then Exit;
+  Items[Index].Free;
+  for I := Index to High(Items) - 1 do
+    Items[I] := Items[I + 1];
+  SetLength(Items, Length(Items) - 1);
+end;
+
+constructor TLauncherConfig.Create;
+begin
+  inherited Create;
+  Settings.Language := 'auto';
+  Settings.BackdropDimPercent := 48;
+  Settings.AccentColorHex := '#38bdf8';
+  Settings.ClockFormat24h := True;
+  Settings.DefaultPwaBrowser := 'chromium';
+  Settings.AutoSuspendOnFocusLoss := True;
+  Settings.StartOnBoot := False;
+end;
+
+destructor TLauncherConfig.Destroy;
+begin
+  Clear;
+  inherited Destroy;
+end;
+
+procedure TLauncherConfig.Clear;
+var
+  I: Integer;
+begin
+  for I := 0 to High(Tabs) do
+    Tabs[I].Free;
+  SetLength(Tabs, 0);
+end;
+
+function TLauncherConfig.AddTab(const ALabel: string): TLauncherTab;
+begin
+  Result := TLauncherTab.Create;
+  Result.ID := 'tab_' + IntToStr(GetTickCount64) + '_' + IntToStr(Length(Tabs));
+  Result.LabelText := ALabel;
+  SetLength(Tabs, Length(Tabs) + 1);
+  Tabs[High(Tabs)] := Result;
+end;
+
+procedure TLauncherConfig.RemoveTab(Index: Integer);
+var
+  I: Integer;
+begin
+  if (Index < 0) or (Index > High(Tabs)) or (Length(Tabs) <= 1) then Exit;
+  Tabs[Index].Free;
+  for I := Index to High(Tabs) - 1 do
+    Tabs[I] := Tabs[I + 1];
+  SetLength(Tabs, Length(Tabs) - 1);
+end;
+
+procedure TLauncherConfig.EnsureDefaults;
+begin
+  if Settings.Language = '' then
+    Settings.Language := 'auto';
+
+  if Settings.WallpaperPath = '' then
+    Settings.WallpaperPath := 'assets/alpine-dusk.jpg';
+
+  if Length(Tabs) > 0 then Exit;
+
+  AddTab(I18n.T('tabs.streaming'));
+  AddTab(I18n.T('tabs.games'));
+  AddTab(I18n.T('tabs.apps'));
+  AddTab(I18n.T('tabs.social'));
+end;
+
+function TLauncherConfig.LoadFromFile(const FileName: string): Boolean;
+var
+  SL: TStringList;
+  RawText: string;
+  Parsed: TJSONData;
+  Root, SetObj, TabObj: TJSONObject;
+  TabArr, ItemArr: TJSONArray;
+  I, J: Integer;
+begin
+  Result := False;
+  if not FileExists(FileName) then Exit;
+
+  Clear;
+  SL := TStringList.Create;
+  try
+    try
+      SL.LoadFromFile(FileName);
+      RawText := SL.Text;
+      if (Length(RawText) >= 3) and (RawText[1] = #$EF) and (RawText[2] = #$BB) and (RawText[3] = #$BF) then
+        Delete(RawText, 1, 3);
+      Parsed := GetJSON(RawText);
+      if not (Parsed is TJSONObject) then
+      begin
+        Parsed.Free;
+        Exit;
+      end;
+      Root := TJSONObject(Parsed);
+      try
+        SetObj := Root.Find('settings') as TJSONObject;
+        if Assigned(SetObj) then
+        begin
+          Settings.Language := SetObj.Get('language', 'auto');
+          Settings.WallpaperPath := SetObj.Get('wallpaperPath', '');
+          Settings.BackdropDimPercent := SetObj.Get('backdropDimPercent', 48);
+          Settings.AccentColorHex := SetObj.Get('accentColor', '#38bdf8');
+          Settings.ClockFormat24h := SetObj.Get('clockFormat24h', True);
+          Settings.DefaultPwaBrowser := SetObj.Get('defaultPwaBrowser', 'chromium');
+          Settings.AutoSuspendOnFocusLoss := SetObj.Get('autoSuspendInputOnFocusLoss', True);
+          Settings.StartOnBoot := SetObj.Get('startOnBoot', False);
+        end;
+
+        TabArr := Root.Find('tabs') as TJSONArray;
+        if Assigned(TabArr) then
+        begin
+          SetLength(Tabs, TabArr.Count);
+          for I := 0 to TabArr.Count - 1 do
+          begin
+            TabObj := TabArr.Objects[I];
+            Tabs[I] := TLauncherTab.Create;
+            Tabs[I].ID := TabObj.Get('id', 'tab');
+            Tabs[I].LabelText := TabObj.Get('label', I18n.T('main.defaultCategoryName'));
+            ItemArr := TabObj.Find('items') as TJSONArray;
+            if Assigned(ItemArr) then
+            begin
+              SetLength(Tabs[I].Items, ItemArr.Count);
+              for J := 0 to ItemArr.Count - 1 do
+                Tabs[I].Items[J] := ItemFromJSON(ItemArr.Objects[J]);
+            end;
+          end;
+        end;
+        Result := Length(Tabs) > 0;
+      finally
+        Root.Free;
+      end;
+    except
+      Clear;
+      Result := False;
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+function TLauncherConfig.SaveToFile(const FileName: string): Boolean;
+var
+  SL: TStringList;
+  Root, SetObj, TabObj: TJSONObject;
+  TabsArr, ItemsArr: TJSONArray;
+  TargetDir: string;
+  I, J: Integer;
+begin
+  Result := False;
+  Root := TJSONObject.Create;
+  SL := TStringList.Create;
+  try
+    Root.Add('appName', 'PlayOnTV');
+    Root.Add('version', '1.3.0');
+
+    SetObj := TJSONObject.Create;
+    SetObj.Add('language', Settings.Language);
+    SetObj.Add('wallpaperPath', Settings.WallpaperPath);
+    SetObj.Add('backdropDimPercent', Settings.BackdropDimPercent);
+    SetObj.Add('accentColor', Settings.AccentColorHex);
+    SetObj.Add('clockFormat24h', Settings.ClockFormat24h);
+    SetObj.Add('defaultPwaBrowser', Settings.DefaultPwaBrowser);
+    SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
+    SetObj.Add('startOnBoot', Settings.StartOnBoot);
+    Root.Add('settings', SetObj);
+
+    TabsArr := TJSONArray.Create;
+    for I := 0 to High(Tabs) do
+    begin
+      TabObj := TJSONObject.Create;
+      TabObj.Add('id', Tabs[I].ID);
+      TabObj.Add('label', Tabs[I].LabelText);
+      ItemsArr := TJSONArray.Create;
+      for J := 0 to High(Tabs[I].Items) do
+        ItemsArr.Add(ItemToJSON(Tabs[I].Items[J]));
+      TabObj.Add('items', ItemsArr);
+      TabsArr.Add(TabObj);
+    end;
+    Root.Add('tabs', TabsArr);
+
+    TargetDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FileName));
+    if TargetDir <> '' then ForceDirectories(TargetDir);
+    SL.Text := Root.FormatJSON();
+    SL.SaveToFile(FileName);
+    Result := True;
+  finally
+    SL.Free;
+    Root.Free;
+  end;
+end;
+
+end.

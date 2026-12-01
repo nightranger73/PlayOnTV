@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=PlayOnTV
+Comment=Start PlayOnTV automatically at desktop login
+Exec=playontv
+Icon=playontv
+Terminal=false
+Hidden=false
+X-GNOME-Autostart-enabled=true
