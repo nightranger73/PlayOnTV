@@ -5,7 +5,7 @@ unit uConfigDialog;
 interface
 
 uses
-  Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
+  Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType, Clipbrd,
   uTypes, uInputManager, uAppDiscovery, uI18n, uSystemPower;
 
 function ShowVirtualKeyboardDialog(
@@ -75,9 +75,13 @@ type
     FMasked: Boolean;
     FExternalMode: Boolean;
     FSendEnterAfter: Boolean;
+    FPhysicalTypingMode: Boolean;
     FRow, FCol: Integer;
     function GetRawKey(R, C: Integer): string;
     function GetKeyLabel(R, C: Integer): string;
+    procedure DeleteLastChar;
+    procedure EnterPhysicalTypingMode;
+    procedure ExitPhysicalTypingMode;
     procedure ActivateCurrentKey;
     function MaxColForRow(R: Integer): Integer;
     procedure OnShowKB(Sender: TObject);
@@ -193,6 +197,7 @@ begin
   FMasked := False;
   FExternalMode := AExternalMode;
   FSendEnterAfter := False;
+  FPhysicalTypingMode := False;
   FRow := 1;
   FCol := 0;
 
@@ -283,6 +288,36 @@ begin
   else Result := Raw;
 end;
 
+procedure TVirtualKeyboardForm.DeleteLastChar;
+var
+  Idx: Integer;
+begin
+  if Length(FText) = 0 then Exit;
+  Idx := Length(FText);
+  // Step back over UTF-8 continuation bytes (10xxxxxx) so accented characters delete cleanly
+  while (Idx > 1) and ((Byte(FText[Idx]) and $C0) = $80) do
+    Dec(Idx);
+  Delete(FText, Idx, Length(FText) - Idx + 1);
+end;
+
+procedure TVirtualKeyboardForm.EnterPhysicalTypingMode;
+begin
+  if FPhysicalTypingMode then Exit;
+  FPhysicalTypingMode := True;
+  Height := 210;
+  Top := (Screen.Height - Height) div 2;
+  FPaintBox.Invalidate;
+end;
+
+procedure TVirtualKeyboardForm.ExitPhysicalTypingMode;
+begin
+  if not FPhysicalTypingMode then Exit;
+  FPhysicalTypingMode := False;
+  Height := 530;
+  Top := (Screen.Height - Height) div 2;
+  FPaintBox.Invalidate;
+end;
+
 procedure TVirtualKeyboardForm.ActivateCurrentKey;
 var
   RawKey: string;
@@ -290,10 +325,7 @@ begin
   RawKey := GetRawKey(FRow, FCol);
 
   if RawKey = 'DEL' then
-  begin
-    if Length(FText) > 0 then
-      Delete(FText, Length(FText), 1);
-  end
+    DeleteLastChar
   else if RawKey = 'SPACE' then FText := FText + ' '
   else if RawKey = 'CLEAR' then FText := ''
   else if RawKey = 'SHIFT' then FShifted := not FShifted
@@ -317,6 +349,24 @@ end;
 
 procedure TVirtualKeyboardForm.OnNavKB(Sender: TObject; aAction: TNavAction);
 begin
+  if FPhysicalTypingMode then
+  begin
+    // Re-show the on-screen keyboard if the user switches back to a gamepad
+    if FInput.ActiveMode = idmGamepad then
+    begin
+      ExitPhysicalTypingMode;
+      Exit;
+    end;
+    if aAction = naBack then
+      ModalResult := mrCancel
+    else if aAction = naConfirm then
+    begin
+      FSendEnterAfter := FExternalMode;
+      ModalResult := mrOk;
+    end;
+    Exit;
+  end;
+
   case aAction of
     naUp:
       begin
@@ -339,7 +389,7 @@ begin
     naPrevTab, naNextTab:
       FSymbolsMode := not FSymbolsMode;
     naBack:
-      if Length(FText) > 0 then Delete(FText, Length(FText), 1)
+      if Length(FText) > 0 then DeleteLastChar
       else ModalResult := mrCancel;
     naSettings:
       begin
@@ -351,15 +401,51 @@ begin
 end;
 
 procedure TVirtualKeyboardForm.OnKeyDownKB(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  ClipText: string;
 begin
   if Key = VK_BACK then
   begin
-    if Length(FText) > 0 then Delete(FText, Length(FText), 1);
+    DeleteLastChar;
     Key := 0;
     FPaintBox.Invalidate;
     Exit;
   end;
-  if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE] then
+  if Key = VK_ESCAPE then
+  begin
+    Key := 0;
+    ModalResult := mrCancel;
+    Exit;
+  end;
+  if (Key = Ord('V')) and (ssCtrl in Shift) then
+  begin
+    try
+      ClipText := StringReplace(StringReplace(Clipboard.AsText, #13, '', [rfReplaceAll]), #10, '', [rfReplaceAll]);
+      if ClipText <> '' then
+      begin
+        FText := FText + ClipText;
+        EnterPhysicalTypingMode;
+        FPaintBox.Invalidate;
+      end;
+    except
+    end;
+    Key := 0;
+    Exit;
+  end;
+  if FPhysicalTypingMode then
+  begin
+    if Key = VK_RETURN then
+    begin
+      FSendEnterAfter := FExternalMode;
+      ModalResult := mrOk;
+      Key := 0;
+    end
+    else if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT] then
+      Key := 0;
+    Exit;
+  end;
+  // Arrow keys & Enter navigate the on-screen keyboard so remotes and D-pads keep working
+  if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN] then
     FInput.HandleFormKeyDown(Key, Shift);
 end;
 
@@ -368,6 +454,10 @@ begin
   if (Length(UTF8Key) >= 1) and (Ord(UTF8Key[1]) >= 32) then
   begin
     FText := FText + UTF8Key;
+    // Typing any printable non-space character (letters/digits/symbols) clearly indicates
+    // a physical keyboard is in use: collapse the on-screen key grid automatically.
+    if (not FPhysicalTypingMode) and (Ord(UTF8Key[1]) > 32) then
+      EnterPhysicalTypingMode;
     FPaintBox.Invalidate;
   end;
 end;
@@ -376,8 +466,55 @@ procedure TVirtualKeyboardForm.OnMouseKB(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
   R, C, ColsInRow, KeyW, KeyH, StartX, StartY: Integer;
-  KeyRect: TRect;
+  KeyRect, OkR, SendEnterR, CancelR, MaskR, ShowKbR: TRect;
 begin
+  if FPhysicalTypingMode then
+  begin
+    ShowKbR := Rect(28, 144, 210, 188);
+    if PtInRect(ShowKbR, Point(X, Y)) then
+    begin
+      ExitPhysicalTypingMode;
+      Exit;
+    end;
+    if FExternalMode then
+    begin
+      MaskR := Rect(222, 144, 322, 188);
+      CancelR := Rect(Width - 466, 144, Width - 332, 188);
+      OkR := Rect(Width - 320, 144, Width - 186, 188);
+      SendEnterR := Rect(Width - 174, 144, Width - 28, 188);
+      if PtInRect(MaskR, Point(X, Y)) then
+      begin
+        FMasked := not FMasked;
+        FPaintBox.Invalidate;
+      end
+      else if PtInRect(CancelR, Point(X, Y)) then
+        ModalResult := mrCancel
+      else if PtInRect(OkR, Point(X, Y)) then
+      begin
+        FSendEnterAfter := False;
+        ModalResult := mrOk;
+      end
+      else if PtInRect(SendEnterR, Point(X, Y)) then
+      begin
+        FSendEnterAfter := True;
+        ModalResult := mrOk;
+      end;
+    end
+    else
+    begin
+      CancelR := Rect(Width - 316, 144, Width - 178, 188);
+      OkR := Rect(Width - 166, 144, Width - 28, 188);
+      if PtInRect(CancelR, Point(X, Y)) then
+        ModalResult := mrCancel
+      else if PtInRect(OkR, Point(X, Y)) then
+      begin
+        FSendEnterAfter := False;
+        ModalResult := mrOk;
+      end;
+    end;
+    Exit;
+  end;
+
   StartX := 28;
   StartY := 145;
   KeyH := 56;
@@ -408,8 +545,27 @@ procedure TVirtualKeyboardForm.OnPaintKB(Sender: TObject);
 var
   C: TCanvas;
   R, K, ColsInRow, KeyW, KeyH, StartX, StartY: Integer;
-  KeyRect, BoxR: TRect;
+  KeyRect, BoxR, OkR, SendEnterR, CancelR, MaskR, ShowKbR: TRect;
   RawKey, KeyLbl, PreviewText, FooterText: string;
+
+  procedure DrawCompactBtn(const aR: TRect; aFill, aBorder, aTextCol: TColor; const aLbl: string);
+  begin
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := aFill;
+    C.Pen.Color := aBorder;
+    C.Pen.Width := 2;
+    C.RoundRect(aR, 10, 10);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    C.Font.Color := aTextCol;
+    C.TextOut(
+      aR.Left + ((aR.Right - aR.Left) - C.TextWidth(aLbl)) div 2,
+      aR.Top + ((aR.Bottom - aR.Top) - C.TextHeight(aLbl)) div 2,
+      aLbl
+    );
+  end;
+
 begin
   C := FPaintBox.Canvas;
   C.Brush.Color := $141418;
@@ -439,6 +595,36 @@ begin
   else
     PreviewText := FText;
   C.TextOut(42, 76, PreviewText + '_');
+
+  if FPhysicalTypingMode then
+  begin
+    ShowKbR := Rect(28, 144, 210, 188);
+    DrawCompactBtn(ShowKbR, $23232B, $3F3F46, clWhite, 'OSK');
+
+    if FExternalMode then
+    begin
+      MaskR := Rect(222, 144, 322, 188);
+      if FMasked then
+        DrawCompactBtn(MaskR, RGBToColor(37, 99, 235), RGBToColor(96, 165, 250), clWhite, I18n.T('keyboard.keyShow'))
+      else
+        DrawCompactBtn(MaskR, $23232B, $3F3F46, clWhite, '***');
+
+      CancelR := Rect(Width - 466, 144, Width - 332, 188);
+      OkR := Rect(Width - 320, 144, Width - 186, 188);
+      SendEnterR := Rect(Width - 174, 144, Width - 28, 188);
+      DrawCompactBtn(CancelR, RGBToColor(190, 18, 60), $3F3F46, clWhite, I18n.T('keyboard.keyCancel'));
+      DrawCompactBtn(OkR, RGBToColor(22, 163, 74), $3F3F46, clWhite, I18n.T('keyboard.keySend'));
+      DrawCompactBtn(SendEnterR, RGBToColor(22, 163, 74), clWhite, clWhite, I18n.T('keyboard.keySendEnter'));
+    end
+    else
+    begin
+      CancelR := Rect(Width - 316, 144, Width - 178, 188);
+      OkR := Rect(Width - 166, 144, Width - 28, 188);
+      DrawCompactBtn(CancelR, RGBToColor(190, 18, 60), $3F3F46, clWhite, I18n.T('keyboard.keyCancel'));
+      DrawCompactBtn(OkR, RGBToColor(22, 163, 74), clWhite, clWhite, I18n.T('keyboard.keyOk') + ' [Enter]');
+    end;
+    Exit;
+  end;
 
   StartX := 28;
   StartY := 145;
