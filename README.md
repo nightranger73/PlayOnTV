@@ -73,4 +73,35 @@ PlayOnTV is built with **Lazarus / Free Pascal**:
 - **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (no external runtime DLLs required; optional Pulse-Eight `libCEC` for HDMI-CEC).
 - **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`).
 - **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`).
+
+- ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
+PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.
+
+### Dependencies & Compilation
+- **Raspberry Pi OS (64-bit) / Debian / Armbian (Qt5)**:
+  ```bash
+  sudo apt update
+  sudo apt install lazarus fpc lcl-qt5 lcl-units libqt5pas-dev qtbase5-dev libx11-dev
+  lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi
+  ```
+- **Arch Linux ARM / Manjaro ARM (Qt6 — Raspberry Pi, Pinebook Pro, Pine64 SBCs)**:
+  Build via `packaging/arch/PKGBUILD` (`makepkg -si`, already supports `aarch64`) or directly with:
+  ```bash
+  sudo pacman -S lazarus fpc qt6pas qt6-base libx11
+  lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+  ```
+  *(If `qt6pas` is not pre-built in your ARM mirror, either build it from Lazarus `lcl/interfaces/qt6/cbindings` or compile PlayOnTV with `--widgetset=qt5` using `qt5pas`.)*
+
+### Streaming DRM (Widevine) on ARM64
+- **Raspberry Pi OS (64-bit)**: Install Widevine directly from the official repository:
+  ```bash
+  sudo apt install chromium-browser libwidevinecdm0
+  ```
+- **Arch Linux ARM / Manjaro ARM (Pinebook / Raspberry Pi)**: Install `widevine-aarch64` from AUR and run its browser registration helper (`register_widevine_chromium` / `register_widevine_firefox`).
+- *Note*: Linux ARM64 uses Widevine L3 (software decoding — Raspberry Pi 4/5 or RK3399/RK3566+ recommended; some streaming portals may also require a desktop/ChromeOS User-Agent).
+
+### AntiMicroX, Wayland & HDMI-CEC on ARM64
+- **AntiMicroX**: Available natively for `aarch64` (`sudo pacman -S antimicrox` on Arch/Manjaro ARM; `apt` or Pi-Apps on Raspberry Pi OS). On Wayland desktops (default on recent Raspberry Pi OS and many Pine64 images), use an X11 session or enable `uinput` in AntiMicroX for reliable cursor/key injection inside PWAs.
+- **HDMI-CEC**: Raspberry Pi HDMI ports support HDMI-CEC directly with `cec-utils` (`libcec`) — no external USB-CEC adapter required.
+- 
 - **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `antimicrox` (PWA gamepad mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input.
