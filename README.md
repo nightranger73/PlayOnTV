@@ -70,7 +70,7 @@ Each Web App / PWA entry can use either:
 - **Localization**: Language files live in `locales/` (`en`, `it`, `fr`, `de`, `es`). Defaults to automatic OS language detection with English fallback; override anytime in **Settings [S]**.
 
 ## Disclosure
-- This app has been developed with large use of AI. The code has been reviewed and tested becaus I use this app daily on my main TV to watch IPTV Channels, movies streaming, Gaming and web apps for guitar playing (backtracks, chordify, etc).
+- This app has been developed with large use of AI. The code has been reviewed and tested because I use this app daily on my main TV to watch IPTV Channels, movies streaming, Gaming and web apps for guitar playing (backtracks, chordify, etc).
 
 ## Building from Source
 PlayOnTV is built with **Lazarus / Free Pascal**:
