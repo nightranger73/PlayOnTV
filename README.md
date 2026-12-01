@@ -69,7 +69,7 @@ Each Web App / PWA entry can use either:
 - **Autostart**: Toggle **Start automatically at system boot** anytime in **Settings [S]** (manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and `~/.config/autostart/playontv.desktop` on Linux).
 - **Localization**: Language files live in `locales/` (`en`, `it`, `fr`, `de`, `es`). Defaults to automatic OS language detection with English fallback; override anytime in **Settings [S]**.
 
-### Disclosure
+## Disclosure
 - This app has been developed with large use of AI. The code has been reviewed and tested becaus I use this app daily on my main TV to watch IPTV Channels, movies streaming, Gaming and web apps for guitar playing (backtracks, chordify, etc).
 
 ## Building from Source
