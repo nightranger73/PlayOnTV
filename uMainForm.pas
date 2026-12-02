@@ -45,6 +45,7 @@ type
     FRunningCommandLine: string;
     FRunningSharedPwa: Boolean;
     FRunningShellApp: Boolean;
+    FPendingMinimize: Boolean;
     FExternalAppEverShown: Boolean;
     FLauncherLeftForeground: Boolean;
     FPreLaunchWnds: TPtrUIntArray;
@@ -82,6 +83,7 @@ type
     procedure OpenSettingsDialog;
     procedure CreateNewCategoryPrompt;
     procedure LaunchSelected;
+    procedure CompleteDeferredMinimize(aFocusExternalWnd: PtrUInt);
     procedure RestoreLauncherToForeground;
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
@@ -245,6 +247,7 @@ begin
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FPendingMinimize := False;
   FExternalAppEverShown := False;
   FLauncherLeftForeground := False;
   SetLength(FPreLaunchWnds, 0);
@@ -286,15 +289,46 @@ begin
 end;
 
 procedure TMainForm.FormDeactivate(Sender: TObject);
+{$IFDEF WINDOWS}
+var
+  FgExtWnd: PtrUInt;
+{$ENDIF}
 begin
+  if FVirtualKeyboardOpen then Exit;
   if FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
      Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa then
-    FLauncherLeftForeground := True;
+  begin
+    if FPendingMinimize then
+    begin
+      {$IFDEF WINDOWS}
+      if HandleAllocated then
+        FgExtWnd := GetActiveExternalWindowIfTrackable(PtrUInt(Handle), FAntiMicroXPid)
+      else
+        FgExtWnd := 0;
+      if FgExtWnd <> 0 then
+      begin
+        if (FTrackedExternalWnd = 0) and (not IsWindowInSnapshot(FgExtWnd, FPreLaunchWnds)) then
+        begin
+          FTrackedExternalWnd := FgExtWnd;
+          FTrackedExternalPid := GetWindowPid(FgExtWnd);
+          FExternalAppEverShown := True;
+          FShellWndLostTick := 0;
+        end;
+        CompleteDeferredMinimize(FgExtWnd);
+      end;
+      {$ELSE}
+      CompleteDeferredMinimize(0);
+      {$ENDIF}
+    end
+    else
+      FLauncherLeftForeground := True;
+  end;
 end;
 
 procedure TMainForm.FormActivate(Sender: TObject);
 begin
   if (not FVirtualKeyboardOpen) and
+     (not FPendingMinimize) and
      FLauncherLeftForeground and
      (WindowState <> wsMinimized) and
      (not (HandleAllocated and IsLauncherWindowMinimized(PtrUInt(Handle)))) and
@@ -314,11 +348,15 @@ begin
   begin
     if FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
        Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa then
+    begin
+      FPendingMinimize := False;
       FLauncherLeftForeground := True;
+    end;
     Exit;
   end;
 
-  if FLauncherLeftForeground and
+  if (not FPendingMinimize) and
+     FLauncherLeftForeground and
      (not FVirtualKeyboardOpen) and
      (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
      (GetTickCount64 - FLaunchTick >= 1500) then
@@ -806,6 +844,7 @@ begin
 
   FRunningSharedPwa := (Item.Kind = likPWA) and (not Item.PwaIsolatedProfile);
   FRunningShellApp := (Item.Kind = likNative) and (Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1);
+  FPendingMinimize := True;
   FExternalAppEverShown := False;
   FLauncherLeftForeground := False;
   FTrackedExternalWnd := 0;
@@ -823,18 +862,9 @@ begin
 
   FInputMgr.SetExternalAppRunning(True, Item.Kind = likPWA);
   {$IFDEF WINDOWS}
+  // Allow the newly launched app to take foreground focus without flashing the desktop first.
   if HandleAllocated then
     YieldLauncherWindowToBackground(PtrUInt(Handle));
-  FLauncherLeftForeground := True;
-  WindowState := wsMinimized;
-  {$ELSE}
-  if not IsWaylandSession then
-  begin
-    FLauncherLeftForeground := True;
-    WindowState := wsMinimized;
-  end
-  else
-    SendToBack;
   {$ENDIF}
   try
     FRunningProcess := LaunchItemAndWaitGuard(
@@ -844,10 +874,38 @@ begin
     );
     if Assigned(FRunningProcess) then
       FRunningProcessPid := FRunningProcess.ProcessID;
+    ProcessMonitorTimer.Interval := 150;
     ProcessMonitorTimer.Enabled := True;
   except
     FinishExternalAppSession(True);
   end;
+end;
+
+procedure TMainForm.CompleteDeferredMinimize(aFocusExternalWnd: PtrUInt);
+begin
+  if not FPendingMinimize then Exit;
+  FPendingMinimize := False;
+  FLauncherLeftForeground := True;
+  ProcessMonitorTimer.Interval := 350;
+  {$IFDEF WINDOWS}
+  if aFocusExternalWnd <> 0 then
+    BringExternalWindowToForeground(aFocusExternalWnd);
+  if HandleAllocated then
+    MinimizeLauncherWindowNoActivate(PtrUInt(Handle));
+  if WindowState <> wsMinimized then
+    WindowState := wsMinimized;
+  if aFocusExternalWnd <> 0 then
+    BringExternalWindowToForeground(aFocusExternalWnd);
+  {$ELSE}
+  if aFocusExternalWnd = 0 then ;
+  if not IsWaylandSession then
+  begin
+    if WindowState <> wsMinimized then
+      WindowState := wsMinimized;
+  end
+  else
+    SendToBack;
+  {$ENDIF}
 end;
 
 procedure TMainForm.RestoreLauncherToForeground;
@@ -945,11 +1003,13 @@ end;
 procedure TMainForm.FinishExternalAppSession(aRestoreWindow: Boolean);
 begin
   ProcessMonitorTimer.Enabled := False;
+  ProcessMonitorTimer.Interval := 350;
   FreeAndNil(FRunningProcess);
   FRunningProcessPid := 0;
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FPendingMinimize := False;
   FExternalAppEverShown := False;
   FLauncherLeftForeground := False;
   SetLength(FPreLaunchWnds, 0);
@@ -1076,18 +1136,61 @@ begin
 
   NowTick := GetTickCount64;
 
+  // Keep PlayOnTV fullscreen covering the desktop until the newly launched app actually appears
+  // or takes foreground focus, avoiding an abrupt desktop flash while games/apps load.
+  if FPendingMinimize then
+  begin
+    {$IFDEF WINDOWS}
+    NextWnd := 0;
+    if FRunningProcessPid > 0 then
+      NextWnd := FindProcessWindowHandle(FRunningProcessPid);
+    if (NextWnd = 0) and HandleAllocated then
+      NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+    if NextWnd <> 0 then
+    begin
+      FTrackedExternalWnd := NextWnd;
+      FTrackedExternalPid := GetWindowPid(NextWnd);
+      FExternalAppEverShown := True;
+      FShellWndLostTick := 0;
+      CompleteDeferredMinimize(NextWnd);
+    end
+    else if HandleAllocated and (not IsLauncherWindowForeground(PtrUInt(Handle))) then
+    begin
+      NextWnd := GetActiveExternalWindowIfTrackable(PtrUInt(Handle), FAntiMicroXPid);
+      if NextWnd <> 0 then
+      begin
+        if not IsWindowInSnapshot(NextWnd, FPreLaunchWnds) then
+        begin
+          FTrackedExternalWnd := NextWnd;
+          FTrackedExternalPid := GetWindowPid(NextWnd);
+          FExternalAppEverShown := True;
+          FShellWndLostTick := 0;
+        end;
+        CompleteDeferredMinimize(NextWnd);
+      end;
+    end;
+    {$ELSE}
+    if not Active then
+      CompleteDeferredMinimize(0);
+    {$ENDIF}
+  end;
+
   // Record once PlayOnTV has left the foreground (especially important on Wayland where we use SendToBack)
-  {$IFDEF WINDOWS}
-  if HandleAllocated and (IsLauncherWindowMinimized(PtrUInt(Handle)) or (not IsLauncherWindowForeground(PtrUInt(Handle)))) then
-    FLauncherLeftForeground := True;
-  {$ELSE}
-  if (WindowState = wsMinimized) or (not Active) then
-    FLauncherLeftForeground := True;
-  {$ENDIF}
+  if not FPendingMinimize then
+  begin
+    {$IFDEF WINDOWS}
+    if HandleAllocated and (IsLauncherWindowMinimized(PtrUInt(Handle)) or (not IsLauncherWindowForeground(PtrUInt(Handle)))) then
+      FLauncherLeftForeground := True;
+    {$ELSE}
+    if (WindowState = wsMinimized) or (not Active) then
+      FLauncherLeftForeground := True;
+    {$ENDIF}
+  end;
 
   // If the user manually brought PlayOnTV back to the foreground (e.g. via Taskbar / Alt+Tab),
   // immediately restore fullscreen layout and re-enable gamepad/remote control.
   if (not FVirtualKeyboardOpen) and
+     (not FPendingMinimize) and
      FLauncherLeftForeground and
      (NowTick - FLaunchTick >= 2000) and
      (WindowState <> wsMinimized) and

@@ -34,11 +34,15 @@ function IsWaylandSession: Boolean;
 function IsExternalProcessAlive(Pid: Integer): Boolean;
 function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
+procedure MinimizeLauncherWindowNoActivate(aWinHandle: PtrUInt);
+procedure BringExternalWindowToForeground(aWnd: PtrUInt);
 procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
 procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
 procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
+function IsWindowInSnapshot(aWnd: PtrUInt; const aWnds: TPtrUIntArray): Boolean;
 function FindProcessWindowHandle(aPid: Integer): PtrUInt;
 function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
+function GetActiveExternalWindowIfTrackable(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer): PtrUInt;
 function GetWindowPid(aWnd: PtrUInt): Integer;
 function FindLiveChildProcessId(aParentPid, aExcludePid: Integer): Integer;
 function CaptureActiveExternalWindowHandle(aLauncherHandle: PtrUInt): PtrUInt;
@@ -949,8 +953,9 @@ begin
   Result.Execute;
 
   {$IFDEF WINDOWS}
-  if not IsShellAppsFolder then
-    FocusLaunchedProcessWindow(Result.ProcessID, 2500);
+  if Result.ProcessID > 0 then
+    WinAllowSetForegroundWindow(DWORD(Result.ProcessID));
+  WinAllowSetForegroundWindow(WIN_ASFW_ANY);
   {$ENDIF}
 end;
 
@@ -1104,6 +1109,38 @@ begin
   StopAntiMicroXIfRunning(AntiMicroXPid);
 end;
 
+procedure MinimizeLauncherWindowNoActivate(aWinHandle: PtrUInt);
+begin
+  {$IFDEF WINDOWS}
+  if (aWinHandle <> 0) and IsWindow(Windows.HWND(aWinHandle)) and (not IsIconic(Windows.HWND(aWinHandle))) then
+    ShowWindow(Windows.HWND(aWinHandle), SW_SHOWMINNOACTIVE);
+  {$ELSE}
+  if aWinHandle = 0 then ;
+  {$ENDIF}
+end;
+
+procedure BringExternalWindowToForeground(aWnd: PtrUInt);
+{$IFDEF WINDOWS}
+var
+  TargetWnd: Windows.HWND;
+begin
+  if aWnd = 0 then Exit;
+  TargetWnd := Windows.HWND(aWnd);
+  if not IsWindow(TargetWnd) then Exit;
+  WinAllowSetForegroundWindow(WIN_ASFW_ANY);
+  if IsIconic(TargetWnd) then
+    ShowWindow(TargetWnd, SW_RESTORE)
+  else
+    ShowWindow(TargetWnd, SW_SHOW);
+  BringWindowToTop(TargetWnd);
+  SetForegroundWindow(TargetWnd);
+end;
+{$ELSE}
+begin
+  if aWnd = 0 then ;
+end;
+{$ENDIF}
+
 procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
 {$IFDEF WINDOWS}
 var
@@ -1123,6 +1160,17 @@ begin
   SetLength(aWnds, 0);
 end;
 {$ENDIF}
+
+function IsWindowInSnapshot(aWnd: PtrUInt; const aWnds: TPtrUIntArray): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  if aWnd = 0 then Exit;
+  for I := 0 to High(aWnds) do
+    if aWnds[I] = aWnd then
+      Exit(True);
+end;
 
 function FindProcessWindowHandle(aPid: Integer): PtrUInt;
 {$IFDEF WINDOWS}
@@ -1166,6 +1214,23 @@ end;
 {$ELSE}
 begin
   if (aLauncherHandle = 0) and (aAntiMicroXPid = 0) and (Length(aPreLaunchWnds) = 0) then ;
+  Result := 0;
+end;
+{$ENDIF}
+
+function GetActiveExternalWindowIfTrackable(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer): PtrUInt;
+{$IFDEF WINDOWS}
+var
+  FgWnd: Windows.HWND;
+begin
+  Result := 0;
+  FgWnd := GetForegroundWindow;
+  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, aAntiMicroXPid, False) then
+    Result := PtrUInt(FgWnd);
+end;
+{$ELSE}
+begin
+  if (aLauncherHandle = 0) and (aAntiMicroXPid = 0) then ;
   Result := 0;
 end;
 {$ENDIF}
