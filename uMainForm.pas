@@ -1056,10 +1056,8 @@ procedure TMainForm.ProcessMonitorTimerTimer(Sender: TObject);
 var
   SigFile, VkSigFile: string;
   NowTick: QWord;
-  {$IFDEF WINDOWS}
   NextWnd: PtrUInt;
   ChildPid: Integer;
-  {$ENDIF}
   ShouldRestore, ProcRunning: Boolean;
 begin
   SigFile := GetKillBrowserSignalFile;
