@@ -13,6 +13,7 @@ uses
 
 type
   TPowerAction = (paCloseApp, paReboot, paShutdown);
+  TPtrUIntArray = array of PtrUInt;
 
 function LaunchAntiMicroXByProfile(const RequestedProfile: string): Integer;
 
@@ -29,13 +30,20 @@ procedure TerminateExternalProcessTree(
 );
 
 procedure StopAntiMicroXIfRunning(Pid: Integer);
+function IsWaylandSession: Boolean;
 function IsExternalProcessAlive(Pid: Integer): Boolean;
 function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
 procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
 procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
+procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
+function FindProcessWindowHandle(aPid: Integer): PtrUInt;
+function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
+function GetWindowPid(aWnd: PtrUInt): Integer;
+function FindLiveChildProcessId(aParentPid, aExcludePid: Integer): Integer;
 function CaptureActiveExternalWindowHandle(aLauncherHandle: PtrUInt): PtrUInt;
 function IsExternalWindowHandleAlive(aWnd: PtrUInt): Boolean;
+function IsExternalWindowMinimized(aWnd: PtrUInt): Boolean;
 function IsLauncherWindowMinimized(aWinHandle: PtrUInt): Boolean;
 function IsLauncherWindowForeground(aWinHandle: PtrUInt): Boolean;
 procedure CloseExternalWindowHandle(aWnd: PtrUInt);
@@ -154,13 +162,65 @@ const
   WIN_STILL_ACTIVE            = 259;
   WIN_WM_CLOSE                = $0010;
 
+{$PUSH}
+{$PACKRECORDS C}
+type
+  TWinMouseInput = record
+    dx, dy: LongInt;
+    mouseData, dwFlags, time: DWORD;
+    dwExtraInfo: PtrUInt;
+  end;
+  TWinKeybdInput = record
+    wVk, wScan: WORD;
+    dwFlags, time: DWORD;
+    dwExtraInfo: PtrUInt;
+  end;
+  TWinInput = record
+    dwType: DWORD;
+    case Integer of
+      0: (mi: TWinMouseInput);
+      1: (ki: TWinKeybdInput);
+  end;
+  TWinProcessEntry32W = record
+    dwSize: DWORD;
+    cntUsage: DWORD;
+    th32ProcessID: DWORD;
+    th32DefaultHeapID: PtrUInt;
+    th32ModuleID: DWORD;
+    cntThreads: DWORD;
+    th32ParentProcessID: DWORD;
+    pcPriClassBase: LongInt;
+    dwFlags: DWORD;
+    szExeFile: array[0..259] of WideChar;
+  end;
+{$POP}
+
 type
   TWinEnumWindowsProc = function(hWnd: Windows.HWND; lParam: LPARAM): BOOL; stdcall;
+  TDwmGetWindowAttributeFunc = function(hWnd: Windows.HWND; dwAttribute: DWORD; pvAttribute: Pointer; cbAttribute: DWORD): LongInt; stdcall;
   TEnumProcWinState = record
     TargetPid: DWORD;
     FoundWnd: Windows.HWND;
   end;
   PEnumProcWinState = ^TEnumProcWinState;
+  TEnumSnapshotState = record
+    LauncherHandle: PtrUInt;
+    CurPid: DWORD;
+    Wnds: TPtrUIntArray;
+    Count: Integer;
+  end;
+  PEnumSnapshotState = ^TEnumSnapshotState;
+  TEnumNewWinState = record
+    LauncherHandle: PtrUInt;
+    AntiMicroXPid: Integer;
+    PreLaunchWnds: TPtrUIntArray;
+    FoundWnd: Windows.HWND;
+  end;
+  PEnumNewWinState = ^TEnumNewWinState;
+
+var
+  GDwmChecked: Boolean = False;
+  GDwmGetWindowAttribute: TDwmGetWindowAttributeFunc = nil;
 
 function WinCreateProcessW(
   lpApplicationName, lpCommandLine: PWideChar;
@@ -182,17 +242,125 @@ function WinGetEnvironmentVariableW(lpName, lpBuffer: PWideChar; nSize: DWORD): 
 function WinSetEnvironmentVariableW(lpName, lpValue: PWideChar): BOOL; stdcall; external 'kernel32.dll' name 'SetEnvironmentVariableW';
 function WinGetClassNameW(hWnd: Windows.HWND; lpClassName: PWideChar; nMaxCount: LongInt): LongInt; stdcall; external 'user32.dll' name 'GetClassNameW';
 function WinPostMessageW(hWnd: Windows.HWND; Msg: UINT; wParam: WPARAM; lParam: LPARAM): BOOL; stdcall; external 'user32.dll' name 'PostMessageW';
+function WinSendInput(cInputs: UINT; pInputs: Pointer; cbSize: Integer): UINT; stdcall; external 'user32.dll' name 'SendInput';
+procedure WinSwitchToThisWindow(hWnd: Windows.HWND; fAltTab: BOOL); stdcall; external 'user32.dll' name 'SwitchToThisWindow';
+function WinCreateToolhelp32Snapshot(dwFlags, th32ProcessID: DWORD): THandle; stdcall; external 'kernel32.dll' name 'CreateToolhelp32Snapshot';
+function WinProcess32FirstW(hSnapshot: THandle; var lppe: TWinProcessEntry32W): BOOL; stdcall; external 'kernel32.dll' name 'Process32FirstW';
+function WinProcess32NextW(hSnapshot: THandle; var lppe: TWinProcessEntry32W): BOOL; stdcall; external 'kernel32.dll' name 'Process32NextW';
+
+function IsWindowCloaked(hWnd: Windows.HWND): Boolean;
+const
+  DWMWA_CLOAKED = 14;
+var
+  ModHandle: THandle;
+  Cloaked: DWORD;
+begin
+  Result := False;
+  if not GDwmChecked then
+  begin
+    GDwmChecked := True;
+    ModHandle := GetModuleHandle('dwmapi.dll');
+    if ModHandle = 0 then
+      ModHandle := LoadLibrary('dwmapi.dll');
+    if ModHandle <> 0 then
+      Pointer(GDwmGetWindowAttribute) := GetProcAddress(ModHandle, 'DwmGetWindowAttribute');
+  end;
+  if Assigned(GDwmGetWindowAttribute) then
+  begin
+    Cloaked := 0;
+    if GDwmGetWindowAttribute(hWnd, DWMWA_CLOAKED, @Cloaked, SizeOf(Cloaked)) = 0 then
+      Result := (Cloaked <> 0);
+  end;
+end;
+
+function IsWndInArray(aWnd: PtrUInt; const aArr: TPtrUIntArray): Boolean;
+var
+  I: Integer;
+begin
+  Result := False;
+  for I := 0 to High(aArr) do
+    if aArr[I] = aWnd then
+      Exit(True);
+end;
+
+function IsTrackableExternalWindow(
+  hWnd: Windows.HWND;
+  aLauncherHandle: PtrUInt;
+  aAntiMicroXPid: Integer;
+  aStrictSizeAndStyle: Boolean
+): Boolean;
+var
+  Pid: DWORD;
+  OwnerWnd: Windows.HWND;
+  ExStyle: LongInt;
+  R: Windows.TRect;
+  ClsBuf: array[0..255] of WideChar;
+  ClsLen: LongInt;
+  ClsName: string;
+begin
+  Result := False;
+  if (hWnd = 0) or (PtrUInt(hWnd) = aLauncherHandle) then Exit;
+  if (not IsWindow(hWnd)) or (not IsWindowVisible(hWnd)) or IsIconic(hWnd) then Exit;
+  if IsWindowCloaked(hWnd) then Exit;
+
+  Pid := 0;
+  GetWindowThreadProcessId(hWnd, @Pid);
+  if (Pid = 0) or (Pid = GetCurrentProcessId) then Exit;
+  if (aAntiMicroXPid > 0) and (Pid = DWORD(aAntiMicroXPid)) then Exit;
+
+  if aStrictSizeAndStyle then
+  begin
+    OwnerWnd := GetWindow(hWnd, GW_OWNER);
+    if (OwnerWnd <> 0) and IsWindowVisible(OwnerWnd) then Exit;
+    ExStyle := GetWindowLong(hWnd, GWL_EXSTYLE);
+    if (ExStyle and WS_EX_TOOLWINDOW) <> 0 then Exit;
+    FillChar(R, SizeOf(R), 0);
+    if (not GetWindowRect(hWnd, R)) or ((R.Right - R.Left) < 80) or ((R.Bottom - R.Top) < 50) then
+      Exit;
+  end;
+
+  FillChar(ClsBuf, SizeOf(ClsBuf), 0);
+  ClsLen := WinGetClassNameW(hWnd, @ClsBuf[0], 255);
+  if ClsLen > 0 then
+    ClsName := LowerCase(UTF8Encode(WideString(PWideChar(@ClsBuf[0]))))
+  else
+    ClsName := '';
+
+  if (ClsName = 'progman') or (ClsName = 'workerw') or
+     (ClsName = 'shell_traywnd') or (ClsName = 'shell_secondarytraywnd') or
+     (ClsName = 'notifyiconoverflowwindow') or
+     (ClsName = 'multitaskingviewframe') or (ClsName = 'taskswitcherwnd') or
+     (ClsName = 'foregroundstaging') or
+     (ClsName = 'windows.ui.core.corewindow') or
+     (ClsName = 'shell_inputswitchtopmost') or
+     (ClsName = 'xaml_windowedpopupclass') or
+     (ClsName = 'popupshadow') or
+     (ClsName = 'tooltips_class32') or
+     (ClsName = '#32768') or
+     (ClsName = 'ime') or (ClsName = 'msctfime ui') then
+    Exit;
+
+  Result := True;
+end;
 
 function EnumProcWindowCallback(hWnd: Windows.HWND; lParam: LPARAM): BOOL; stdcall;
 var
   State: PEnumProcWinState;
   Pid: DWORD;
+  OwnerWnd: Windows.HWND;
+  ExStyle: LongInt;
+  R: Windows.TRect;
 begin
   Result := True;
   State := PEnumProcWinState(PtrUInt(lParam));
   if State = nil then Exit;
-  if not IsWindowVisible(hWnd) then Exit;
-  if GetWindow(hWnd, GW_OWNER) <> 0 then Exit;
+  if (not IsWindowVisible(hWnd)) or IsIconic(hWnd) or IsWindowCloaked(hWnd) then Exit;
+  OwnerWnd := GetWindow(hWnd, GW_OWNER);
+  if (OwnerWnd <> 0) and IsWindowVisible(OwnerWnd) then Exit;
+  ExStyle := GetWindowLong(hWnd, GWL_EXSTYLE);
+  if (ExStyle and WS_EX_TOOLWINDOW) <> 0 then Exit;
+  FillChar(R, SizeOf(R), 0);
+  if (not GetWindowRect(hWnd, R)) or ((R.Right - R.Left) < 60) or ((R.Bottom - R.Top) < 40) then Exit;
   Pid := 0;
   GetWindowThreadProcessId(hWnd, @Pid);
   if Pid = State^.TargetPid then
@@ -200,6 +368,38 @@ begin
     State^.FoundWnd := hWnd;
     Result := False;
   end;
+end;
+
+function EnumSnapshotWindowsCallback(hWnd: Windows.HWND; lParam: LPARAM): BOOL; stdcall;
+var
+  State: PEnumSnapshotState;
+  Pid: DWORD;
+begin
+  Result := True;
+  State := PEnumSnapshotState(PtrUInt(lParam));
+  if State = nil then Exit;
+  if (hWnd = 0) or (PtrUInt(hWnd) = State^.LauncherHandle) then Exit;
+  if (not IsWindowVisible(hWnd)) or IsIconic(hWnd) or IsWindowCloaked(hWnd) then Exit;
+  Pid := 0;
+  GetWindowThreadProcessId(hWnd, @Pid);
+  if (Pid = 0) or (Pid = State^.CurPid) then Exit;
+  if State^.Count >= Length(State^.Wnds) then
+    SetLength(State^.Wnds, State^.Count + 32);
+  State^.Wnds[State^.Count] := PtrUInt(hWnd);
+  Inc(State^.Count);
+end;
+
+function EnumNewExternalWindowCallback(hWnd: Windows.HWND; lParam: LPARAM): BOOL; stdcall;
+var
+  State: PEnumNewWinState;
+begin
+  Result := True;
+  State := PEnumNewWinState(PtrUInt(lParam));
+  if State = nil then Exit;
+  if not IsTrackableExternalWindow(hWnd, State^.LauncherHandle, State^.AntiMicroXPid, True) then Exit;
+  if IsWndInArray(PtrUInt(hWnd), State^.PreLaunchWnds) then Exit;
+  State^.FoundWnd := hWnd;
+  Result := False;
 end;
 
 function LaunchAntiMicroXWindowsWithParams(const AMXExe, RawParams: string; AllowElevatedFallback: Boolean; ForceShellExecute: Boolean = False): Integer;
@@ -411,6 +611,16 @@ begin
   end;
 end;
 
+function IsWaylandSession: Boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := False;
+  {$ELSE}
+  Result := (Trim(SysUtils.GetEnvironmentVariable('WAYLAND_DISPLAY')) <> '') or
+            (LowerCase(Trim(SysUtils.GetEnvironmentVariable('XDG_SESSION_TYPE'))) = 'wayland');
+  {$ENDIF}
+end;
+
 function IsExternalProcessAlive(Pid: Integer): Boolean;
 {$IFDEF WINDOWS}
 var
@@ -493,9 +703,16 @@ end;
 
 procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
 {$IFDEF WINDOWS}
+const
+  WIN_INPUT_KEYBOARD = 1;
+  WIN_KEYEVENTF_EXTENDEDKEY = $0001;
+  WIN_KEYEVENTF_KEYUP = $0002;
+  WIN_VK_MENU = $12;
 var
   TargetWnd, FgWnd: Windows.HWND;
   CurTid, FgTid: DWORD;
+  Attached: BOOL;
+  Inputs: array[0..1] of TWinInput;
 begin
   if aWinHandle = 0 then Exit;
   TargetWnd := Windows.HWND(aWinHandle);
@@ -506,6 +723,9 @@ begin
   else
     ShowWindow(TargetWnd, SW_SHOW);
 
+  // Elevate to TOPMOST first so we rise cleanly above windowed apps & taskbar before acquiring focus
+  SetWindowPos(TargetWnd, HWND_TOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
+
   FgWnd := GetForegroundWindow;
   CurTid := GetCurrentThreadId;
   if FgWnd <> 0 then
@@ -513,22 +733,88 @@ begin
   else
     FgTid := 0;
 
+  Attached := False;
   if (FgTid <> 0) and (FgTid <> CurTid) then
-    AttachThreadInput(CurTid, FgTid, True);
+    Attached := AttachThreadInput(CurTid, FgTid, True);
   try
-    SetWindowPos(TargetWnd, HWND_TOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
-    SetWindowPos(TargetWnd, HWND_NOTOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
     BringWindowToTop(TargetWnd);
     SetForegroundWindow(TargetWnd);
+    Windows.SetActiveWindow(TargetWnd);
     Windows.SetFocus(TargetWnd);
   finally
-    if (FgTid <> 0) and (FgTid <> CurTid) then
+    if Attached then
       AttachThreadInput(CurTid, FgTid, False);
   end;
+
+  // Fallback 1: SwitchToThisWindow un-minimizes and bypasses Windows foreground lock cleanly
+  if GetForegroundWindow <> TargetWnd then
+  begin
+    WinSwitchToThisWindow(TargetWnd, True);
+    SetForegroundWindow(TargetWnd);
+  end;
+
+  // Fallback 2: Unlock Windows foreground lock with a zero-effect Alt tap (PlayOnTV has no menu bar)
+  if GetForegroundWindow <> TargetWnd then
+  begin
+    FillChar(Inputs, SizeOf(Inputs), 0);
+    Inputs[0].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[0].ki.wVk := WIN_VK_MENU;
+    Inputs[0].ki.dwFlags := WIN_KEYEVENTF_EXTENDEDKEY;
+    Inputs[1].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[1].ki.wVk := WIN_VK_MENU;
+    Inputs[1].ki.dwFlags := WIN_KEYEVENTF_EXTENDEDKEY or WIN_KEYEVENTF_KEYUP;
+    WinSendInput(2, @Inputs[0], SizeOf(TWinInput));
+    BringWindowToTop(TargetWnd);
+    SetForegroundWindow(TargetWnd);
+    Windows.SetActiveWindow(TargetWnd);
+    Windows.SetFocus(TargetWnd);
+  end;
+
+  // Drop TOPMOST only AFTER focus is acquired so PlayOnTV covers taskbar without blocking future apps
+  SetWindowPos(TargetWnd, HWND_NOTOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
 end;
 {$ELSE}
+var
+  XdoExe, WmctrlExe, OutStr, PidStr, LineStr, WidHex: string;
+  SL, Tokens: TStringList;
+  I: Integer;
 begin
   if (aWinHandle = 0) and (aLeft = 0) and (aTop = 0) and (aWidth = 0) and (aHeight = 0) then ;
+  if IsWaylandSession then Exit;
+  PidStr := IntToStr(Int64(GetProcessID));
+  XdoExe := FindDefaultExecutablePath('xdotool');
+  if XdoExe <> '' then
+  begin
+    RunCommand(XdoExe, ['search', '--pid', PidStr, 'windowactivate'], OutStr, [poNoConsole]);
+    Exit;
+  end;
+  WmctrlExe := FindDefaultExecutablePath('wmctrl');
+  if WmctrlExe <> '' then
+  begin
+    if RunCommand(WmctrlExe, ['-lp'], OutStr, [poNoConsole]) then
+    begin
+      SL := TStringList.Create;
+      Tokens := TStringList.Create;
+      try
+        SL.Text := OutStr;
+        for I := 0 to SL.Count - 1 do
+        begin
+          LineStr := Trim(SL[I]);
+          if LineStr = '' then Continue;
+          Tokens.Clear;
+          WidHex := SplitCmdLineTokens(LineStr, Tokens);
+          if (Tokens.Count >= 2) and (Tokens[1] = PidStr) and (WidHex <> '') then
+          begin
+            RunCommand(WmctrlExe, ['-i', '-a', WidHex], OutStr, [poNoConsole]);
+            Break;
+          end;
+        end;
+      finally
+        Tokens.Free;
+        SL.Free;
+      end;
+    end;
+  end;
 end;
 {$ENDIF}
 
@@ -544,6 +830,7 @@ begin
   Elapsed := 0;
   while Elapsed < aMaxWaitMs do
   begin
+    if not IsExternalProcessAlive(aPid) then Exit;
     State.TargetPid := DWORD(aPid);
     State.FoundWnd := 0;
     WinEnumWindows(@EnumProcWindowCallback, LPARAM(PtrUInt(@State)));
@@ -561,6 +848,7 @@ begin
 end;
 {$ELSE}
 begin
+  if (aPid = 0) and (aMaxWaitMs = 0) then ;
   // Linux window managers focus newly launched windows natively
 end;
 {$ENDIF}
@@ -816,59 +1104,150 @@ begin
   StopAntiMicroXIfRunning(AntiMicroXPid);
 end;
 
+procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
 {$IFDEF WINDOWS}
-{$PUSH}
-{$PACKRECORDS C}
-type
-  TWinMouseInput = record
-    dx, dy: LongInt;
-    mouseData, dwFlags, time: DWORD;
-    dwExtraInfo: PtrUInt;
-  end;
-  TWinKeybdInput = record
-    wVk, wScan: WORD;
-    dwFlags, time: DWORD;
-    dwExtraInfo: PtrUInt;
-  end;
-  TWinInput = record
-    dwType: DWORD;
-    case Integer of
-      0: (mi: TWinMouseInput);
-      1: (ki: TWinKeybdInput);
-  end;
-{$POP}
+var
+  State: TEnumSnapshotState;
+begin
+  SetLength(aWnds, 0);
+  State := Default(TEnumSnapshotState);
+  State.LauncherHandle := aLauncherHandle;
+  State.CurPid := GetCurrentProcessId;
+  WinEnumWindows(@EnumSnapshotWindowsCallback, LPARAM(PtrUInt(@State)));
+  SetLength(State.Wnds, State.Count);
+  aWnds := State.Wnds;
+end;
+{$ELSE}
+begin
+  if aLauncherHandle = 0 then ;
+  SetLength(aWnds, 0);
+end;
+{$ENDIF}
 
-function WinSendInput(cInputs: UINT; pInputs: Pointer; cbSize: Integer): UINT; stdcall; external 'user32.dll' name 'SendInput';
+function FindProcessWindowHandle(aPid: Integer): PtrUInt;
+{$IFDEF WINDOWS}
+var
+  State: TEnumProcWinState;
+begin
+  Result := 0;
+  if aPid <= 0 then Exit;
+  State.TargetPid := DWORD(aPid);
+  State.FoundWnd := 0;
+  WinEnumWindows(@EnumProcWindowCallback, LPARAM(PtrUInt(@State)));
+  Result := PtrUInt(State.FoundWnd);
+end;
+{$ELSE}
+begin
+  if aPid = 0 then ;
+  Result := 0;
+end;
+{$ENDIF}
+
+function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
+{$IFDEF WINDOWS}
+var
+  FgWnd: Windows.HWND;
+  State: TEnumNewWinState;
+begin
+  Result := 0;
+  FgWnd := GetForegroundWindow;
+  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, aAntiMicroXPid, False) and
+     (not IsWndInArray(PtrUInt(FgWnd), aPreLaunchWnds)) then
+    Exit(PtrUInt(FgWnd));
+
+  State := Default(TEnumNewWinState);
+  State.LauncherHandle := aLauncherHandle;
+  State.AntiMicroXPid := aAntiMicroXPid;
+  State.PreLaunchWnds := aPreLaunchWnds;
+  State.FoundWnd := 0;
+  WinEnumWindows(@EnumNewExternalWindowCallback, LPARAM(PtrUInt(@State)));
+  Result := PtrUInt(State.FoundWnd);
+end;
+{$ELSE}
+begin
+  if (aLauncherHandle = 0) and (aAntiMicroXPid = 0) and (Length(aPreLaunchWnds) = 0) then ;
+  Result := 0;
+end;
+{$ENDIF}
+
+function GetWindowPid(aWnd: PtrUInt): Integer;
+{$IFDEF WINDOWS}
+var
+  Pid: DWORD;
+begin
+  Result := 0;
+  if (aWnd = 0) or (not IsWindow(Windows.HWND(aWnd))) then Exit;
+  Pid := 0;
+  GetWindowThreadProcessId(Windows.HWND(aWnd), @Pid);
+  Result := Integer(Pid);
+end;
+{$ELSE}
+begin
+  if aWnd = 0 then ;
+  Result := 0;
+end;
+{$ENDIF}
+
+function FindLiveChildProcessId(aParentPid, aExcludePid: Integer): Integer;
+{$IFDEF WINDOWS}
+const
+  TH32CS_SNAPPROCESS = $00000002;
+var
+  Snap: THandle;
+  PE: TWinProcessEntry32W;
+  CurPid: DWORD;
+  ExeLow: string;
+begin
+  Result := 0;
+  if aParentPid <= 0 then Exit;
+  CurPid := GetCurrentProcessId;
+  Snap := WinCreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (Snap = 0) or (Snap = INVALID_HANDLE_VALUE) then Exit;
+  try
+    FillChar(PE, SizeOf(PE), 0);
+    PE.dwSize := SizeOf(PE);
+    if WinProcess32FirstW(Snap, PE) then
+    begin
+      repeat
+        if (PE.th32ParentProcessID = DWORD(aParentPid)) and
+           (PE.th32ProcessID <> 0) and
+           (PE.th32ProcessID <> CurPid) and
+           (PE.th32ProcessID <> DWORD(aParentPid)) and
+           ((aExcludePid <= 0) or (PE.th32ProcessID <> DWORD(aExcludePid))) then
+        begin
+          ExeLow := LowerCase(UTF8Encode(WideString(PWideChar(@PE.szExeFile[0]))));
+          if (ExeLow <> 'conhost.exe') and
+             (ExeLow <> 'werfault.exe') and
+             (ExeLow <> 'crashpad_handler.exe') and
+             (ExeLow <> 'antimicrox.exe') and
+             IsExternalProcessAlive(Integer(PE.th32ProcessID)) then
+          begin
+            Result := Integer(PE.th32ProcessID);
+            Break;
+          end;
+        end;
+      until not WinProcess32NextW(Snap, PE);
+    end;
+  finally
+    CloseHandle(Snap);
+  end;
+end;
+{$ELSE}
+begin
+  if (aParentPid = 0) and (aExcludePid = 0) then ;
+  Result := 0;
+end;
 {$ENDIF}
 
 function CaptureActiveExternalWindowHandle(aLauncherHandle: PtrUInt): PtrUInt;
 {$IFDEF WINDOWS}
 var
   FgWnd: Windows.HWND;
-  FgPid: DWORD;
-  ClsBuf: array[0..255] of WideChar;
-  ClsLen: LongInt;
-  ClsName: string;
 begin
   Result := 0;
   FgWnd := GetForegroundWindow;
-  if (FgWnd = 0) or (PtrUInt(FgWnd) = aLauncherHandle) then Exit;
-  if (not IsWindowVisible(FgWnd)) or IsIconic(FgWnd) then Exit;
-  FgPid := 0;
-  GetWindowThreadProcessId(FgWnd, @FgPid);
-  if (FgPid = 0) or (FgPid = GetCurrentProcessId) then Exit;
-  FillChar(ClsBuf, SizeOf(ClsBuf), 0);
-  ClsLen := WinGetClassNameW(FgWnd, @ClsBuf[0], 255);
-  if ClsLen > 0 then
-    ClsName := LowerCase(UTF8Encode(WideString(PWideChar(@ClsBuf[0]))))
-  else
-    ClsName := '';
-  if (ClsName = 'progman') or (ClsName = 'workerw') or
-     (ClsName = 'shell_traywnd') or (ClsName = 'shell_secondarytraywnd') or
-     (ClsName = 'notifyiconoverflowwindow') or
-     (ClsName = 'multitaskingviewframe') or (ClsName = 'taskswitcherwnd') then
-    Exit;
-  Result := PtrUInt(FgWnd);
+  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, 0, False) then
+    Result := PtrUInt(FgWnd);
 end;
 {$ELSE}
 begin
@@ -884,7 +1263,26 @@ var
 begin
   if aWnd = 0 then Exit(False);
   TargetWnd := Windows.HWND(aWnd);
-  Result := IsWindow(TargetWnd) and IsWindowVisible(TargetWnd) and (not IsIconic(TargetWnd));
+  Result := IsWindow(TargetWnd) and
+            IsWindowVisible(TargetWnd) and
+            (not IsIconic(TargetWnd)) and
+            (not IsWindowCloaked(TargetWnd));
+end;
+{$ELSE}
+begin
+  if aWnd = 0 then ;
+  Result := False;
+end;
+{$ENDIF}
+
+function IsExternalWindowMinimized(aWnd: PtrUInt): Boolean;
+{$IFDEF WINDOWS}
+var
+  TargetWnd: Windows.HWND;
+begin
+  if aWnd = 0 then Exit(False);
+  TargetWnd := Windows.HWND(aWnd);
+  Result := IsWindow(TargetWnd) and IsIconic(TargetWnd);
 end;
 {$ELSE}
 begin

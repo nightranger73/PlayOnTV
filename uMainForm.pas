@@ -18,6 +18,7 @@ type
     procedure FormCreate(Sender: TObject);
     procedure FormShow(Sender: TObject);
     procedure FormActivate(Sender: TObject);
+    procedure FormDeactivate(Sender: TObject);
     procedure FormWindowStateChange(Sender: TObject);
     procedure FormDestroy(Sender: TObject);
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -25,6 +26,7 @@ type
       Shift: TShiftState; X, Y: Integer);
     procedure PaintBoxUIPaint(Sender: TObject);
     procedure ProcessMonitorTimerTimer(Sender: TObject);
+    procedure RestoreTimerTimer(Sender: TObject);
   private
     FConfig: TLauncherConfig;
     FConfigFile: string;
@@ -39,13 +41,21 @@ type
     FFocusOnTabs: Boolean;
     FSubmenuStack: array of TLauncherItem;
     FRunningProcess: TProcess;
+    FRunningProcessPid: Integer;
     FRunningCommandLine: string;
     FRunningSharedPwa: Boolean;
     FRunningShellApp: Boolean;
+    FExternalAppEverShown: Boolean;
+    FLauncherLeftForeground: Boolean;
+    FPreLaunchWnds: TPtrUIntArray;
     FTrackedExternalWnd: PtrUInt;
+    FTrackedExternalPid: Integer;
     FShellWndLostTick: QWord;
     FLaunchTick: QWord;
     FLastSharedCheckTick: QWord;
+    FLastMonL, FLastMonT, FLastMonW, FLastMonH: Integer;
+    FRestoreTimer: TTimer;
+    FRestoreReinforceCount: Integer;
     FActiveAntiMicroXProfile: string;
     FAntiMicroXPid: Integer;
     FVirtualKeyboardOpen: Boolean;
@@ -231,17 +241,32 @@ begin
   FSelectedTileIndex := 0;
   FScrollRow := 0;
   FFocusOnTabs := False;
+  FRunningProcessPid := 0;
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FExternalAppEverShown := False;
+  FLauncherLeftForeground := False;
+  SetLength(FPreLaunchWnds, 0);
   FTrackedExternalWnd := 0;
+  FTrackedExternalPid := 0;
   FShellWndLostTick := 0;
   FLaunchTick := 0;
   FLastSharedCheckTick := 0;
+  FLastMonL := 0;
+  FLastMonT := 0;
+  FLastMonW := 0;
+  FLastMonH := 0;
+  FRestoreReinforceCount := 0;
   FAntiMicroXPid := -1;
   FShowPowerOverlay := False;
   FPowerSelection := 0;
   FClockText := FormatDateTime('hh:nn', Now);
+
+  FRestoreTimer := TTimer.Create(Self);
+  FRestoreTimer.Enabled := False;
+  FRestoreTimer.Interval := 220;
+  FRestoreTimer.OnTimer := @RestoreTimerTimer;
 
   FInputMgr := TInputManager.Create(Self);
   FInputMgr.OnNavAction := @HandleNavAction;
@@ -250,6 +275,7 @@ begin
 
   OnShow := @FormShow;
   OnActivate := @FormActivate;
+  OnDeactivate := @FormDeactivate;
   OnWindowStateChange := @FormWindowStateChange;
 end;
 
@@ -259,9 +285,17 @@ begin
   FInputMgr.PausePolling(False);
 end;
 
+procedure TMainForm.FormDeactivate(Sender: TObject);
+begin
+  if FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
+     Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa then
+    FLauncherLeftForeground := True;
+end;
+
 procedure TMainForm.FormActivate(Sender: TObject);
 begin
   if (not FVirtualKeyboardOpen) and
+     FLauncherLeftForeground and
      (WindowState <> wsMinimized) and
      (not (HandleAllocated and IsLauncherWindowMinimized(PtrUInt(Handle)))) and
      (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
@@ -276,7 +310,15 @@ end;
 
 procedure TMainForm.FormWindowStateChange(Sender: TObject);
 begin
-  if (WindowState <> wsMinimized) and
+  if WindowState = wsMinimized then
+  begin
+    if FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
+       Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa then
+      FLauncherLeftForeground := True;
+    Exit;
+  end;
+
+  if FLauncherLeftForeground and
      (not FVirtualKeyboardOpen) and
      (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
      (GetTickCount64 - FLaunchTick >= 1500) then
@@ -725,7 +767,35 @@ begin
   VkSigFile := GetVirtualKeyboardSignalFile;
   if FileExists(VkSigFile) then DeleteFile(VkSigFile);
 
+  FRestoreTimer.Enabled := False;
+  FRestoreReinforceCount := 0;
+
+  // Remember the TV monitor bounds BEFORE minimizing (minimized windows sit at -32000,-32000 on Win32)
+  if Assigned(Monitor) then
+  begin
+    FLastMonL := Monitor.Left;
+    FLastMonT := Monitor.Top;
+    FLastMonW := Monitor.Width;
+    FLastMonH := Monitor.Height;
+  end
+  else
+  begin
+    FLastMonL := 0;
+    FLastMonT := 0;
+    FLastMonW := Screen.Width;
+    FLastMonH := Screen.Height;
+  end;
+
+  // Snapshot already-open desktop windows BEFORE launch so closing a windowed app never
+  // latches onto an unrelated pre-existing window in the background.
+  SetLength(FPreLaunchWnds, 0);
+  {$IFDEF WINDOWS}
+  if HandleAllocated then
+    SnapshotVisibleTopLevelWindows(PtrUInt(Handle), FPreLaunchWnds);
+  {$ENDIF}
+
   if Assigned(FRunningProcess) then FreeAndNil(FRunningProcess);
+  FRunningProcessPid := 0;
   if Item.Kind = likPWA then
   begin
     FRunningCommandLine := Trim(Item.PwaBrowser);
@@ -736,7 +806,10 @@ begin
 
   FRunningSharedPwa := (Item.Kind = likPWA) and (not Item.PwaIsolatedProfile);
   FRunningShellApp := (Item.Kind = likNative) and (Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1);
+  FExternalAppEverShown := False;
+  FLauncherLeftForeground := False;
   FTrackedExternalWnd := 0;
+  FTrackedExternalPid := 0;
   FShellWndLostTick := 0;
   FLaunchTick := GetTickCount64;
   FLastSharedCheckTick := FLaunchTick;
@@ -752,9 +825,16 @@ begin
   {$IFDEF WINDOWS}
   if HandleAllocated then
     YieldLauncherWindowToBackground(PtrUInt(Handle));
+  FLauncherLeftForeground := True;
   WindowState := wsMinimized;
   {$ELSE}
-  SendToBack;
+  if not IsWaylandSession then
+  begin
+    FLauncherLeftForeground := True;
+    WindowState := wsMinimized;
+  end
+  else
+    SendToBack;
   {$ENDIF}
   try
     FRunningProcess := LaunchItemAndWaitGuard(
@@ -762,6 +842,8 @@ begin
       FConfig.Settings.DefaultPwaBrowser,
       FAntiMicroXPid
     );
+    if Assigned(FRunningProcess) then
+      FRunningProcessPid := FRunningProcess.ProcessID;
     ProcessMonitorTimer.Enabled := True;
   except
     FinishExternalAppSession(True);
@@ -770,14 +852,31 @@ end;
 
 procedure TMainForm.RestoreLauncherToForeground;
 var
+  Mon: TMonitor;
   MonL, MonT, MonW, MonH: Integer;
 begin
-  if Assigned(Monitor) then
+  if WindowState = wsMinimized then
+    WindowState := wsNormal;
+
+  Mon := nil;
+  if (FLastMonW > 0) and (FLastMonH > 0) then
+    Mon := Screen.MonitorFromPoint(Point(FLastMonL + 16, FLastMonT + 16));
+  if Mon = nil then
+    Mon := Monitor;
+
+  if Assigned(Mon) then
   begin
-    MonL := Monitor.Left;
-    MonT := Monitor.Top;
-    MonW := Monitor.Width;
-    MonH := Monitor.Height;
+    MonL := Mon.Left;
+    MonT := Mon.Top;
+    MonW := Mon.Width;
+    MonH := Mon.Height;
+  end
+  else if (FLastMonW > 0) and (FLastMonH > 0) then
+  begin
+    MonL := FLastMonL;
+    MonT := FLastMonT;
+    MonW := FLastMonW;
+    MonH := FLastMonH;
   end
   else
   begin
@@ -786,27 +885,76 @@ begin
     MonW := Screen.Width;
     MonH := Screen.Height;
   end;
-  if WindowState = wsMinimized then
-    WindowState := wsNormal;
-  WindowState := wsFullScreen;
+
+  if not Visible then Show;
+  if WindowState <> wsFullScreen then
+    WindowState := wsFullScreen;
   SetBounds(MonL, MonT, MonW, MonH);
   {$IFDEF WINDOWS}
   if HandleAllocated then
     RestoreLauncherWindowToForeground(PtrUInt(Handle), MonL, MonT, MonW, MonH);
+  {$ELSE}
+  RestoreLauncherWindowToForeground(0, MonL, MonT, MonW, MonH);
   {$ENDIF}
+  Application.BringToFront;
   BringToFront;
   if CanFocus then SetFocus;
   PaintBoxUI.Invalidate;
+end;
+
+procedure TMainForm.RestoreTimerTimer(Sender: TObject);
+var
+  NeedReinforce: Boolean;
+begin
+  if (FRestoreReinforceCount <= 0) or
+     FVirtualKeyboardOpen or
+     FInputMgr.ExternalAppRunning or
+     ProcessMonitorTimer.Enabled or
+     Assigned(FRunningProcess) or
+     FRunningShellApp or
+     FRunningSharedPwa or
+     ((Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Self)) then
+  begin
+    FRestoreTimer.Enabled := False;
+    FRestoreReinforceCount := 0;
+    Exit;
+  end;
+
+  Dec(FRestoreReinforceCount);
+
+  {$IFDEF WINDOWS}
+  NeedReinforce := (WindowState = wsMinimized) or
+                   (not Visible) or
+                   (HandleAllocated and (IsLauncherWindowMinimized(PtrUInt(Handle)) or (not IsLauncherWindowForeground(PtrUInt(Handle)))));
+  {$ELSE}
+  NeedReinforce := (WindowState = wsMinimized) or (not Visible) or (not Active);
+  {$ENDIF}
+
+  if NeedReinforce then
+  begin
+    RestoreLauncherToForeground;
+    FInputMgr.SetExternalAppRunning(False, False);
+    if not FVirtualKeyboardOpen then
+      FInputMgr.PausePolling(False);
+  end;
+
+  if FRestoreReinforceCount <= 0 then
+    FRestoreTimer.Enabled := False;
 end;
 
 procedure TMainForm.FinishExternalAppSession(aRestoreWindow: Boolean);
 begin
   ProcessMonitorTimer.Enabled := False;
   FreeAndNil(FRunningProcess);
+  FRunningProcessPid := 0;
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FExternalAppEverShown := False;
+  FLauncherLeftForeground := False;
+  SetLength(FPreLaunchWnds, 0);
   FTrackedExternalWnd := 0;
+  FTrackedExternalPid := 0;
   FShellWndLostTick := 0;
   FActiveAntiMicroXProfile := '';
   StopAntiMicroXIfRunning(FAntiMicroXPid);
@@ -815,7 +963,16 @@ begin
   // cannot re-enter FinishExternalAppSession recursively during restore.
   FInputMgr.SetExternalAppRunning(False, False);
   if aRestoreWindow then
+  begin
     RestoreLauncherToForeground;
+    FRestoreReinforceCount := 4;
+    FRestoreTimer.Enabled := True;
+  end
+  else
+  begin
+    FRestoreReinforceCount := 0;
+    FRestoreTimer.Enabled := False;
+  end;
   // Re-sync focus guard now that the launcher window is back in the foreground.
   FInputMgr.SetExternalAppRunning(False, False);
   if not FVirtualKeyboardOpen then
@@ -852,7 +1009,7 @@ begin
   finally
     if FileExists(VkSigFile) then DeleteFile(VkSigFile);
     {$IFNDEF WINDOWS}
-    SendToBack;
+    if IsWaylandSession then SendToBack;
     {$ENDIF}
     if Accepted and ((TypedText <> '') or SendEnter) then
       SendTextToExternalWindow(PrevWinRef, TypedText, SendEnter)
@@ -882,6 +1039,8 @@ begin
   if FRunningShellApp then
   begin
     if (FTrackedExternalWnd = 0) and HandleAllocated then
+      FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+    if (FTrackedExternalWnd = 0) and HandleAllocated then
       FTrackedExternalWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
     if FTrackedExternalWnd <> 0 then
       CloseExternalWindowHandle(FTrackedExternalWnd);
@@ -897,8 +1056,11 @@ procedure TMainForm.ProcessMonitorTimerTimer(Sender: TObject);
 var
   SigFile, VkSigFile: string;
   NowTick: QWord;
+  {$IFDEF WINDOWS}
   NextWnd: PtrUInt;
-  ShouldRestore: Boolean;
+  ChildPid: Integer;
+  {$ENDIF}
+  ShouldRestore, ProcRunning: Boolean;
 begin
   SigFile := GetKillBrowserSignalFile;
   if FileExists(SigFile) then
@@ -914,61 +1076,174 @@ begin
     Exit;
   end;
 
+  NowTick := GetTickCount64;
+
+  // Record once PlayOnTV has left the foreground (especially important on Wayland where we use SendToBack)
+  {$IFDEF WINDOWS}
+  if HandleAllocated and (IsLauncherWindowMinimized(PtrUInt(Handle)) or (not IsLauncherWindowForeground(PtrUInt(Handle)))) then
+    FLauncherLeftForeground := True;
+  {$ELSE}
+  if (WindowState = wsMinimized) or (not Active) then
+    FLauncherLeftForeground := True;
+  {$ENDIF}
+
   // If the user manually brought PlayOnTV back to the foreground (e.g. via Taskbar / Alt+Tab),
   // immediately restore fullscreen layout and re-enable gamepad/remote control.
   if (not FVirtualKeyboardOpen) and
-     (GetTickCount64 - FLaunchTick >= 2000) and
+     FLauncherLeftForeground and
+     (NowTick - FLaunchTick >= 2000) and
+     (WindowState <> wsMinimized) and
+     {$IFDEF WINDOWS}
      HandleAllocated and
      (not IsLauncherWindowMinimized(PtrUInt(Handle))) and
-     IsLauncherWindowForeground(PtrUInt(Handle)) then
+     IsLauncherWindowForeground(PtrUInt(Handle))
+     {$ELSE}
+     Active
+     {$ENDIF} then
   begin
     FinishExternalAppSession(True);
     Exit;
   end;
 
   ShouldRestore := False;
-  if Assigned(FRunningProcess) and (not FRunningProcess.Running) then
+  ProcRunning := Assigned(FRunningProcess) and FRunningProcess.Running;
+
+  {$IFDEF WINDOWS}
+  // While the launched process is still running on Windows, observe its window so we know:
+  // 1) whether it actually displayed a real window (not a headless bootstrapper), and
+  // 2) whether a windowed app minimized/closed to system tray while keeping its process alive.
+  if ProcRunning and (not FRunningShellApp) and (not FRunningSharedPwa) then
+  begin
+    if (FTrackedExternalWnd = 0) or (not IsExternalWindowHandleAlive(FTrackedExternalWnd)) then
+    begin
+      NextWnd := 0;
+      if FRunningProcessPid > 0 then
+        NextWnd := FindProcessWindowHandle(FRunningProcessPid);
+      if (NextWnd = 0) and HandleAllocated then
+        NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+
+      if NextWnd <> 0 then
+      begin
+        FTrackedExternalWnd := NextWnd;
+        FTrackedExternalPid := GetWindowPid(NextWnd);
+        FExternalAppEverShown := True;
+        FShellWndLostTick := 0;
+      end
+      else if FExternalAppEverShown then
+      begin
+        // The windowed app's window disappeared while its process stayed alive (e.g. closed/minimized to tray)
+        if FShellWndLostTick = 0 then
+          FShellWndLostTick := NowTick
+        else if ((FTrackedExternalWnd <> 0) and IsExternalWindowMinimized(FTrackedExternalWnd) and (NowTick - FShellWndLostTick >= 1200)) or
+                ((NowTick - FLaunchTick >= 15000) and (NowTick - FShellWndLostTick >= 1800)) or
+                (NowTick - FShellWndLostTick >= 6000) then
+          ShouldRestore := True;
+      end;
+    end
+    else
+      FShellWndLostTick := 0;
+  end;
+  {$ENDIF}
+
+  if (not ShouldRestore) and Assigned(FRunningProcess) and (not ProcRunning) then
   begin
     if FRunningShellApp then
     begin
       // Windows Store / UWP / Xbox / Game Pass apps & launcher-spawned games delegate startup
-      // and the initial process exits early; track the active external foreground window.
-      NowTick := GetTickCount64;
-      if NowTick - FLaunchTick >= 1500 then
+      // and the initial process exits early; track only NEW windows (not pre-launch desktop windows)
+      // and any spawned child process.
+      if NowTick - FLaunchTick >= 1200 then
       begin
-        if FTrackedExternalWnd = 0 then
-        begin
-          if HandleAllocated then
-            FTrackedExternalWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
-          FShellWndLostTick := 0;
-          if (FTrackedExternalWnd = 0) and (NowTick - FLaunchTick >= 35000) then
-            ShouldRestore := True;
-        end
-        else if not IsExternalWindowHandleAlive(FTrackedExternalWnd) then
+        if (FTrackedExternalWnd <> 0) and IsExternalWindowHandleAlive(FTrackedExternalWnd) then
+          FShellWndLostTick := 0
+        else
         begin
           NextWnd := 0;
-          if HandleAllocated then
-            NextWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
+          if (FTrackedExternalPid > 0) and IsExternalProcessAlive(FTrackedExternalPid) then
+            NextWnd := FindProcessWindowHandle(FTrackedExternalPid);
+          if (NextWnd = 0) and HandleAllocated then
+            NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+
           if NextWnd <> 0 then
           begin
             FTrackedExternalWnd := NextWnd;
+            FTrackedExternalPid := GetWindowPid(NextWnd);
+            FExternalAppEverShown := True;
             FShellWndLostTick := 0;
           end
-          else if FShellWndLostTick = 0 then
-            FShellWndLostTick := NowTick
-          else if NowTick - FShellWndLostTick >= 3000 then
-            ShouldRestore := True;
-        end
-        else
-          FShellWndLostTick := 0;
+          else if not FExternalAppEverShown then
+          begin
+            // Still waiting for slow launcher/game/UWP window to appear (up to 35s, or while child PID is alive)
+            if (FTrackedExternalPid > 0) and IsExternalProcessAlive(FTrackedExternalPid) then
+              FShellWndLostTick := 0
+            else if NowTick - FLaunchTick >= 35000 then
+              ShouldRestore := True;
+          end
+          else
+          begin
+            // Tracked window closed: check if its process spawned a live child (e.g. game launcher -> game)
+            ChildPid := 0;
+            if FTrackedExternalPid > 0 then
+              ChildPid := FindLiveChildProcessId(FTrackedExternalPid, FAntiMicroXPid);
+            if ChildPid > 0 then
+            begin
+              FTrackedExternalPid := ChildPid;
+              FTrackedExternalWnd := 0;
+              FExternalAppEverShown := False;
+              FShellWndLostTick := 0;
+            end
+            else if (FTrackedExternalPid > 0) and IsExternalProcessAlive(FTrackedExternalPid) and (NowTick - FLaunchTick < 30000) then
+            begin
+              // Launcher/game process still alive during startup transition
+              if FShellWndLostTick = 0 then
+                FShellWndLostTick := NowTick
+              else if NowTick - FShellWndLostTick >= 6000 then
+                ShouldRestore := True;
+            end
+            else
+            begin
+              // App genuinely closed (short grace period in case a sibling window appears)
+              if FShellWndLostTick = 0 then
+                FShellWndLostTick := NowTick
+              else if NowTick - FShellWndLostTick >= 1500 then
+                ShouldRestore := True;
+            end;
+          end;
+        end;
       end;
     end
     else if FRunningSharedPwa then
     begin
-      // Shared browser profiles delegate the new window to an already-open browser process (e.g. with VPN active)
-      // and the launcher child exits immediately; keep AntiMicroX & Focus Guard active until the browser closes
-      NowTick := GetTickCount64;
-      if (NowTick - FLaunchTick >= 2000) and (NowTick - FLastSharedCheckTick >= 1500) then
+      // Shared browser profiles delegate the new window to an already-open browser process;
+      // prefer tracking the newly opened PWA window (not in PreLaunchWnds), falling back to process name check.
+      {$IFDEF WINDOWS}
+      if FTrackedExternalWnd = 0 then
+      begin
+        if HandleAllocated then
+          FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+        if FTrackedExternalWnd <> 0 then
+        begin
+          FExternalAppEverShown := True;
+          FShellWndLostTick := 0;
+        end;
+      end
+      else if not IsExternalWindowHandleAlive(FTrackedExternalWnd) then
+      begin
+        NextWnd := 0;
+        if HandleAllocated then
+          NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+        if NextWnd <> 0 then
+        begin
+          FTrackedExternalWnd := NextWnd;
+          FShellWndLostTick := 0;
+        end
+        else
+          ShouldRestore := True;
+      end;
+      {$ENDIF}
+
+      if (not ShouldRestore) and (FTrackedExternalWnd = 0) and
+         (NowTick - FLaunchTick >= 2000) and (NowTick - FLastSharedCheckTick >= 1500) then
       begin
         FLastSharedCheckTick := NowTick;
         if not IsCommandExecutableRunning(FRunningCommandLine) then
@@ -978,19 +1253,43 @@ begin
     else
     begin
       {$IFDEF WINDOWS}
-      NowTick := GetTickCount64;
-      if NowTick - FLaunchTick < 30000 then
+      // Check whether the exited process handed off to a NEW window or a live child process.
+      NextWnd := 0;
+      if HandleAllocated then
+        NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+      ChildPid := 0;
+      if FRunningProcessPid > 0 then
+        ChildPid := FindLiveChildProcessId(FRunningProcessPid, FAntiMicroXPid);
+
+      if NextWnd <> 0 then
       begin
-        // Bootstrapper / game launcher process exited within 30s after handing off
-        // to the real game or launcher window: switch to foreground window tracking.
-        NextWnd := 0;
-        if HandleAllocated then
-          NextWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
+        // Handoff to a newly created window (e.g. launcher -> game, or single-instance app)
         FRunningShellApp := True;
         FTrackedExternalWnd := NextWnd;
+        FTrackedExternalPid := GetWindowPid(NextWnd);
+        FExternalAppEverShown := True;
+        FShellWndLostTick := 0;
+      end
+      else if ChildPid > 0 then
+      begin
+        // Launcher exited after spawning a live child process (e.g. Borderlands 3 / game launcher)
+        FRunningShellApp := True;
+        FTrackedExternalWnd := 0;
+        FTrackedExternalPid := ChildPid;
+        FExternalAppEverShown := False;
+        FShellWndLostTick := 0;
+      end
+      else if (not FExternalAppEverShown) and (NowTick - FLaunchTick < 30000) then
+      begin
+        // Headless bootstrapper exited quickly without ever displaying a window of its own
+        // (e.g. Steam/Epic/UWP stub): wait up to 35s for a new window to appear.
+        FRunningShellApp := True;
+        FTrackedExternalWnd := 0;
+        FTrackedExternalPid := 0;
         FShellWndLostTick := 0;
       end
       else
+        // Normal windowed or fullscreen app that showed its window and exited: restore immediately!
         ShouldRestore := True;
       {$ELSE}
       ShouldRestore := True;
