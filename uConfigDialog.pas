@@ -34,6 +34,10 @@ function ShowSettingsAndTabsDialog(
 
 implementation
 
+{$IFDEF WINDOWS}
+function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'user32.dll' name 'SetForegroundWindow';
+{$ENDIF}
+
 const
   KB_ROWS = 5;
   KB_COLS = 11;
