@@ -45,6 +45,7 @@ begin
         CloseFile(SigF);
       except
       end;
+      YieldLauncherWindowToBackground(0);
       Exit;
     end;
     if (LowerCase(ParamStr(I)) = '--virtual-keyboard') or
@@ -59,6 +60,7 @@ begin
         CloseFile(SigF);
       except
       end;
+      YieldLauncherWindowToBackground(0);
       Exit;
     end;
   end;

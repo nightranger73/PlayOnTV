@@ -37,6 +37,7 @@ procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
 procedure MinimizeLauncherWindowNoActivate(aWinHandle: PtrUInt);
 procedure BringExternalWindowToForeground(aWnd: PtrUInt);
 procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
+procedure ForceOverlayWindowToForeground(aWinHandle: PtrUInt; aKeepTopMost: Boolean = True; const aWindowTitle: string = '');
 procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
 procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
 function IsWindowInSnapshot(aWnd: PtrUInt; const aWnds: TPtrUIntArray): Boolean;
@@ -50,6 +51,7 @@ function IsExternalWindowHandleAlive(aWnd: PtrUInt): Boolean;
 function IsExternalWindowMinimized(aWnd: PtrUInt): Boolean;
 function IsLauncherWindowMinimized(aWinHandle: PtrUInt): Boolean;
 function IsLauncherWindowForeground(aWinHandle: PtrUInt): Boolean;
+function IsWindowHandleForeground(aWinHandle: PtrUInt): Boolean;
 procedure CloseExternalWindowHandle(aWnd: PtrUInt);
 function CaptureExternalForegroundWindow: string;
 procedure RestoreExternalForegroundWindow(const WinRef: string);
@@ -819,6 +821,184 @@ begin
       end;
     end;
   end;
+end;
+{$ENDIF}
+
+procedure ForceOverlayWindowToForeground(aWinHandle: PtrUInt; aKeepTopMost: Boolean = True; const aWindowTitle: string = '');
+{$IFDEF WINDOWS}
+const
+  WIN_INPUT_KEYBOARD = 1;
+  WIN_KEYEVENTF_EXTENDEDKEY = $0001;
+  WIN_KEYEVENTF_KEYUP = $0002;
+  WIN_VK_MENU = $12;
+var
+  TargetWnd, FgWnd: Windows.HWND;
+  CurTid, FgTid: DWORD;
+  Attached: BOOL;
+  Inputs: array[0..1] of TWinInput;
+begin
+  if aWindowTitle = '' then ;
+  if aWinHandle = 0 then Exit;
+  TargetWnd := Windows.HWND(aWinHandle);
+  if not IsWindow(TargetWnd) then Exit;
+
+  if IsIconic(TargetWnd) then
+    ShowWindow(TargetWnd, SW_RESTORE)
+  else
+    ShowWindow(TargetWnd, SW_SHOW);
+
+  // Raise above fullscreen browsers/apps without altering centered overlay bounds
+  SetWindowPos(TargetWnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
+
+  FgWnd := GetForegroundWindow;
+  CurTid := GetCurrentThreadId;
+  if FgWnd <> 0 then
+    FgTid := GetWindowThreadProcessId(FgWnd, nil)
+  else
+    FgTid := 0;
+
+  Attached := False;
+  if (FgTid <> 0) and (FgTid <> CurTid) then
+    Attached := AttachThreadInput(CurTid, FgTid, True);
+  try
+    BringWindowToTop(TargetWnd);
+    SetForegroundWindow(TargetWnd);
+    Windows.SetActiveWindow(TargetWnd);
+    Windows.SetFocus(TargetWnd);
+  finally
+    if Attached then
+      AttachThreadInput(CurTid, FgTid, False);
+  end;
+
+  // Fallback 1: SwitchToThisWindow bypasses Windows foreground lock cleanly
+  if GetForegroundWindow <> TargetWnd then
+  begin
+    WinSwitchToThisWindow(TargetWnd, True);
+    SetForegroundWindow(TargetWnd);
+    Windows.SetActiveWindow(TargetWnd);
+    Windows.SetFocus(TargetWnd);
+  end;
+
+  // Fallback 2: Hold Alt briefly while acquiring foreground so key-up lands on our borderless overlay
+  if GetForegroundWindow <> TargetWnd then
+  begin
+    FillChar(Inputs, SizeOf(Inputs), 0);
+    Inputs[0].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[0].ki.wVk := WIN_VK_MENU;
+    Inputs[0].ki.dwFlags := WIN_KEYEVENTF_EXTENDEDKEY;
+    Inputs[1].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[1].ki.wVk := WIN_VK_MENU;
+    Inputs[1].ki.dwFlags := WIN_KEYEVENTF_EXTENDEDKEY or WIN_KEYEVENTF_KEYUP;
+    WinSendInput(1, @Inputs[0], SizeOf(TWinInput));
+    BringWindowToTop(TargetWnd);
+    SetForegroundWindow(TargetWnd);
+    Windows.SetActiveWindow(TargetWnd);
+    Windows.SetFocus(TargetWnd);
+    WinSendInput(1, @Inputs[1], SizeOf(TWinInput));
+  end;
+
+  if not aKeepTopMost then
+    SetWindowPos(TargetWnd, HWND_NOTOPMOST, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
+end;
+{$ELSE}
+var
+  XdoExe, WmctrlExe, OutStr, PidStr, LineStr, WidHex, TargetWid: string;
+  SL, Tokens: TStringList;
+  I: Integer;
+
+  function LastNonEmptyLine(const S: string): string;
+  var
+    Lines: TStringList;
+    K: Integer;
+  begin
+    Result := '';
+    Lines := TStringList.Create;
+    try
+      Lines.Text := S;
+      for K := Lines.Count - 1 downto 0 do
+      begin
+        if Trim(Lines[K]) <> '' then
+          Exit(Trim(Lines[K]));
+      end;
+    finally
+      Lines.Free;
+    end;
+  end;
+
+begin
+  if (aWinHandle = 0) and (not aKeepTopMost) then ;
+  if IsWaylandSession then Exit;
+  PidStr := IntToStr(Int64(GetProcessID));
+
+  XdoExe := FindDefaultExecutablePath('xdotool');
+  if XdoExe <> '' then
+  begin
+    TargetWid := '';
+    if Trim(aWindowTitle) <> '' then
+    begin
+      if RunCommand(XdoExe, ['search', '--onlyvisible', '--name', Trim(aWindowTitle)], OutStr, [poNoConsole]) then
+        TargetWid := LastNonEmptyLine(OutStr);
+    end;
+    if TargetWid = '' then
+    begin
+      if RunCommand(XdoExe, ['search', '--onlyvisible', '--pid', PidStr], OutStr, [poNoConsole]) then
+        TargetWid := LastNonEmptyLine(OutStr);
+    end;
+    if TargetWid <> '' then
+    begin
+      RunCommand(XdoExe, ['windowraise', TargetWid, 'windowactivate', TargetWid, 'windowfocus', TargetWid], OutStr, [poNoConsole]);
+      Exit;
+    end;
+  end;
+
+  WmctrlExe := FindDefaultExecutablePath('wmctrl');
+  if WmctrlExe <> '' then
+  begin
+    if RunCommand(WmctrlExe, ['-lp'], OutStr, [poNoConsole]) then
+    begin
+      TargetWid := '';
+      SL := TStringList.Create;
+      Tokens := TStringList.Create;
+      try
+        SL.Text := OutStr;
+        for I := 0 to SL.Count - 1 do
+        begin
+          LineStr := Trim(SL[I]);
+          if LineStr = '' then Continue;
+          Tokens.Clear;
+          WidHex := SplitCmdLineTokens(LineStr, Tokens);
+          if (Tokens.Count >= 2) and (Tokens[1] = PidStr) and (WidHex <> '') then
+          begin
+            TargetWid := WidHex;
+            if (Trim(aWindowTitle) <> '') and (Pos(LowerCase(Trim(aWindowTitle)), LowerCase(LineStr)) > 0) then
+              Break;
+          end;
+        end;
+      finally
+        Tokens.Free;
+        SL.Free;
+      end;
+      if TargetWid <> '' then
+        RunCommand(WmctrlExe, ['-i', '-a', TargetWid], OutStr, [poNoConsole]);
+    end;
+  end;
+end;
+{$ENDIF}
+
+function IsWindowHandleForeground(aWinHandle: PtrUInt): Boolean;
+{$IFDEF WINDOWS}
+var
+  FgWnd: Windows.HWND;
+begin
+  Result := False;
+  if aWinHandle = 0 then Exit;
+  FgWnd := GetForegroundWindow;
+  Result := (FgWnd <> 0) and (PtrUInt(FgWnd) = aWinHandle);
+end;
+{$ELSE}
+begin
+  if aWinHandle = 0 then ;
+  Result := False;
 end;
 {$ENDIF}
 

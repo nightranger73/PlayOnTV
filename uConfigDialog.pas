@@ -34,10 +34,6 @@ function ShowSettingsAndTabsDialog(
 
 implementation
 
-{$IFDEF WINDOWS}
-function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'user32.dll' name 'SetForegroundWindow';
-{$ENDIF}
-
 const
   KB_ROWS = 5;
   KB_COLS = 11;
@@ -68,6 +64,8 @@ type
   private
     FPaintBox: TPaintBox;
     FInput: TInputManager;
+    FFocusTimer: TTimer;
+    FFocusAttempts: Integer;
     FTitle: string;
     FText: string;
     FShifted: Boolean;
@@ -85,6 +83,7 @@ type
     procedure ActivateCurrentKey;
     function MaxColForRow(R: Integer): Integer;
     procedure OnShowKB(Sender: TObject);
+    procedure OnFocusTimerKB(Sender: TObject);
     procedure OnPaintKB(Sender: TObject);
     procedure OnMouseKB(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure OnKeyDownKB(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -204,7 +203,14 @@ begin
   BorderStyle := bsNone;
   if not Application.Icon.Empty then Icon.Assign(Application.Icon);
   if FExternalMode then
+  begin
+    Caption := 'PlayOnTV-OSK';
     FormStyle := fsStayOnTop;
+    PopupMode := pmExplicit;
+    PopupParent := nil;
+  end
+  else
+    Caption := ATitle;
   Width := 1020;
   Height := 530;
   Position := poScreenCenter;
@@ -218,6 +224,12 @@ begin
   FPaintBox.OnPaint := @OnPaintKB;
   FPaintBox.OnMouseDown := @OnMouseKB;
 
+  FFocusAttempts := 0;
+  FFocusTimer := TTimer.Create(Self);
+  FFocusTimer.Enabled := False;
+  FFocusTimer.Interval := 120;
+  FFocusTimer.OnTimer := @OnFocusTimerKB;
+
   OnShow := @OnShowKB;
   OnKeyDown := @OnKeyDownKB;
   OnUTF8KeyPress := @OnUTF8KeyKB;
@@ -229,6 +241,7 @@ end;
 
 destructor TVirtualKeyboardForm.Destroy;
 begin
+  if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
   FInput.Free;
   inherited Destroy;
 end;
@@ -236,11 +249,55 @@ end;
 procedure TVirtualKeyboardForm.OnShowKB(Sender: TObject);
 begin
   BringToFront;
-  {$IFDEF WINDOWS}
-  if HandleAllocated then WinSetForegroundWindow(Handle);
-  {$ENDIF}
+  if FExternalMode then
+  begin
+    if HandleAllocated then
+      ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
+    else
+      ForceOverlayWindowToForeground(0, True, Caption);
+    FFocusAttempts := 5;
+    FFocusTimer.Enabled := True;
+  end;
   if CanFocus then SetFocus;
   FInput.PausePolling(False);
+end;
+
+procedure TVirtualKeyboardForm.OnFocusTimerKB(Sender: TObject);
+var
+  HasFocus: Boolean;
+begin
+  if (not FExternalMode) or (not Visible) or (FFocusAttempts <= 0) then
+  begin
+    FFocusTimer.Enabled := False;
+    FFocusAttempts := 0;
+    Exit;
+  end;
+
+  {$IFDEF WINDOWS}
+  HasFocus := HandleAllocated and IsWindowHandleForeground(PtrUInt(Handle));
+  {$ELSE}
+  HasFocus := Active;
+  {$ENDIF}
+
+  if HasFocus then
+  begin
+    FFocusTimer.Enabled := False;
+    FFocusAttempts := 0;
+    if CanFocus then SetFocus;
+    Exit;
+  end;
+
+  Dec(FFocusAttempts);
+  if HandleAllocated then
+    ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
+  else
+    ForceOverlayWindowToForeground(0, True, Caption);
+  BringToFront;
+  if CanFocus then SetFocus;
+  FInput.PausePolling(False);
+
+  if FFocusAttempts <= 0 then
+    FFocusTimer.Enabled := False;
 end;
 
 function TVirtualKeyboardForm.MaxColForRow(R: Integer): Integer;
