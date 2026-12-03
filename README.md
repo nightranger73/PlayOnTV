@@ -5,7 +5,7 @@
 A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
 
 ## Features
-- **10-Foot TV Interface**: Fullscreen tile grid with customizable categories, submenus, icons, and wallpapers.
+- **10-Foot TV Interface**: Fullscreen tile grid with customizable categories, submenus, icons, wallpapers, tile size scale, accent color, target TV monitor, and discreet header status indicators (date, network, gamepad).
 - **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles).
 - **Web Apps (PWA) with Gamepad Mouse**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and automatic [**AntiMicroX**](https://github.com/AntiMicroX/antimicrox) gamepad-to-mouse control.
 - **10-Foot Virtual Keyboard**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch.
@@ -29,9 +29,10 @@ Download the latest package for your system from the **Releases** page:
 ## Controls & Shortcuts
 - **Arrows / D-Pad + Enter / A**: Navigate tiles (press **Up** from the first row to focus category tabs) and launch apps, open submenus, or trigger **Add App**.
 - **Q / E**, **Tab**, **LB / RB**, or **CH- / CH+**: Switch category tabs.
+- **R** / **L3** (Gamepad) / **F5**: Toggle **Reorder Mode** (move tiles with Arrows/D-Pad, move a tile to another category with **Q / E** or **LB / RB**, or reorder category tabs when focused).
 - **M**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**).
 - **Delete**: Remove selected item · **C**: New Category · **S**: Settings.
-- **P**: Power Menu (**0** Exit App, **1** Reboot, **2** Power Off, **3 / Esc** Cancel).
+- **P**: Power Menu (**0** Exit App, **1** Sleep / Standby, **2** Reboot, **3** Power Off, **4 / Esc** Cancel).
 - **Hold Back + Start (1s)** (Gamepad): Emergency shortcut from any running game or background state to bring PlayOnTV back to fullscreen and reclaim gamepad control (without closing the game).
 - **CLI Utilities**:
   - `PlayOnTV --kill-browser` (or `-k`): Closes the active PWA/external app and returns focus to PlayOnTV.

@@ -6,7 +6,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
-  IntfGraphics, GraphType, FPImage,
+  LCLType, IntfGraphics, GraphType, FPImage,
   uTypes, uInputManager, uAppDiscovery, uSystemPower, uConfigDialog, uI18n;
 
 type
@@ -33,12 +33,15 @@ type
     FInputMgr: TInputManager;
     FWallpaper: TPicture;
     FTileGlass: TBitmap;
+    FTileGlassSize: Integer;
     FTopBtnGlass: TBitmap;
     FOverlayGlass: TBitmap;
+    FLaunchGlass: TBitmap;
     FActiveTabIndex: Integer;
     FSelectedTileIndex: Integer;
     FScrollRow: Integer;
     FFocusOnTabs: Boolean;
+    FReorderMode: Boolean;
     FSubmenuStack: array of TLauncherItem;
     FRunningProcess: TProcess;
     FRunningProcessPid: Integer;
@@ -46,6 +49,8 @@ type
     FRunningSharedPwa: Boolean;
     FRunningShellApp: Boolean;
     FPendingMinimize: Boolean;
+    FLaunchingTitle: string;
+    FLaunchAnimStep: Integer;
     FExternalAppEverShown: Boolean;
     FLauncherLeftForeground: Boolean;
     FPreLaunchWnds: TPtrUIntArray;
@@ -63,9 +68,18 @@ type
     FShowPowerOverlay: Boolean;
     FPowerSelection: Integer;
     FClockText: string;
+    FDateText: string;
+    FNetConnected: Boolean;
+    FLastNetCheckTick: QWord;
+    FLastGamepadConnected: Boolean;
     FTabRects: array of TRect;
     FAddCatRect, FSettingsRect, FExitRect: TRect;
     function CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
+    function GetTileSize: Integer;
+    function GetTileGap: Integer;
+    function GetTileIconSize: Integer;
+    procedure RebuildTileGlassIfNeeded;
+    procedure ApplyTargetMonitorBounds;
     procedure DrawOutlinedText(aCanvas: TCanvas; aX, aY: Integer; const aText: string; aTextColor: TColor = clWhite);
     procedure DrawFolderCategoryIcon(aCanvas: TCanvas; const aIconR: TRect; const aIconKey: string; aAccentCol: TColor);
     procedure HandleNavAction(Sender: TObject; aAction: TNavAction);
@@ -91,6 +105,7 @@ type
     procedure ExecutePowerChoice(aIdx: Integer);
     procedure DrawBottomHints(aCanvas: TCanvas; aW, aH: Integer);
     procedure DrawPowerOverlay(aCanvas: TCanvas; aW, aH: Integer);
+    procedure DrawLaunchingOverlay(aCanvas: TCanvas; aW, aH: Integer);
   end;
 
 var
@@ -100,10 +115,70 @@ implementation
 
 {$R *.lfm}
 
-const
-  TILE_SIZE = 232;
-  TILE_GAP = 28;
-  TILE_ICON_SIZE = 116;
+function TMainForm.GetTileSize: Integer;
+begin
+  if Assigned(FConfig) then
+  begin
+    if FConfig.Settings.TileScale = 'small' then Exit(192);
+    if FConfig.Settings.TileScale = 'large' then Exit(276);
+  end;
+  Result := 232;
+end;
+
+function TMainForm.GetTileGap: Integer;
+begin
+  if Assigned(FConfig) then
+  begin
+    if FConfig.Settings.TileScale = 'small' then Exit(22);
+    if FConfig.Settings.TileScale = 'large' then Exit(32);
+  end;
+  Result := 28;
+end;
+
+function TMainForm.GetTileIconSize: Integer;
+begin
+  if Assigned(FConfig) then
+  begin
+    if FConfig.Settings.TileScale = 'small' then Exit(96);
+    if FConfig.Settings.TileScale = 'large' then Exit(140);
+  end;
+  Result := 116;
+end;
+
+procedure TMainForm.RebuildTileGlassIfNeeded;
+var
+  WantSz: Integer;
+begin
+  WantSz := GetTileSize;
+  if (FTileGlass = nil) or (FTileGlassSize <> WantSz) then
+  begin
+    FreeAndNil(FTileGlass);
+    FTileGlass := CreateTranslucentRoundedBitmap(WantSz, WantSz, 22, RGBToColor(18, 18, 22), 60);
+    FTileGlassSize := WantSz;
+  end;
+end;
+
+procedure TMainForm.ApplyTargetMonitorBounds;
+var
+  MonIdx: Integer;
+  Mon: TMonitor;
+begin
+  if not Assigned(FConfig) then Exit;
+  MonIdx := FConfig.Settings.TargetMonitorIndex;
+  if (MonIdx >= 0) and (MonIdx < Screen.MonitorCount) then
+  begin
+    Mon := Screen.Monitors[MonIdx];
+    FLastMonL := Mon.Left;
+    FLastMonT := Mon.Top;
+    FLastMonW := Mon.Width;
+    FLastMonH := Mon.Height;
+    if WindowState = wsFullScreen then
+      WindowState := wsNormal;
+    SetBounds(Mon.Left, Mon.Top, Mon.Width, Mon.Height);
+    WindowState := wsFullScreen;
+    SetBounds(Mon.Left, Mon.Top, Mon.Width, Mon.Height);
+  end;
+end;
 
 function TMainForm.CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
 var
@@ -234,20 +309,26 @@ begin
   FWallpaper := TPicture.Create;
   ReloadWallpaper;
 
-  // 60% opacity bitmaps for large 232x232 square tiles (7 per row at 1920x1080) and header buttons
-  FTileGlass := CreateTranslucentRoundedBitmap(TILE_SIZE, TILE_SIZE, 22, RGBToColor(18, 18, 22), 60);
+  // 60% opacity bitmaps for scalable square tiles, header buttons, and overlays
+  FTileGlass := nil;
+  FTileGlassSize := 0;
+  RebuildTileGlassIfNeeded;
   FTopBtnGlass := CreateTranslucentRoundedBitmap(128, 40, 10, RGBToColor(24, 24, 30), 60);
-  FOverlayGlass := CreateTranslucentRoundedBitmap(560, 390, 20, RGBToColor(16, 16, 20), 82);
+  FOverlayGlass := CreateTranslucentRoundedBitmap(560, 458, 20, RGBToColor(16, 16, 20), 84);
+  FLaunchGlass := CreateTranslucentRoundedBitmap(560, 176, 20, RGBToColor(16, 16, 22), 88);
 
   FActiveTabIndex := 0;
   FSelectedTileIndex := 0;
   FScrollRow := 0;
   FFocusOnTabs := False;
+  FReorderMode := False;
   FRunningProcessPid := 0;
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
   FPendingMinimize := False;
+  FLaunchingTitle := '';
+  FLaunchAnimStep := 0;
   FExternalAppEverShown := False;
   FLauncherLeftForeground := False;
   SetLength(FPreLaunchWnds, 0);
@@ -264,7 +345,14 @@ begin
   FAntiMicroXPid := -1;
   FShowPowerOverlay := False;
   FPowerSelection := 0;
-  FClockText := FormatDateTime('hh:nn', Now);
+  if FConfig.Settings.ClockFormat24h then
+    FClockText := FormatDateTime('hh:nn', Now)
+  else
+    FClockText := FormatDateTime('hh:nn am/pm', Now);
+  FDateText := FormatDateTime('ddd dd mmm', Now);
+  FNetConnected := IsNetworkConnected;
+  FLastNetCheckTick := GetTickCount64;
+  FLastGamepadConnected := False;
 
   FRestoreTimer := TTimer.Create(Self);
   FRestoreTimer.Enabled := False;
@@ -275,6 +363,7 @@ begin
   FInputMgr.OnNavAction := @HandleNavAction;
   FInputMgr.OnDeviceChanged := @HandleDeviceChanged;
   FInputMgr.OnFocusGuardChanged := @HandleFocusGuardChanged;
+  FLastGamepadConnected := FInputMgr.GamepadConnected;
 
   OnShow := @FormShow;
   OnActivate := @FormActivate;
@@ -284,6 +373,7 @@ end;
 
 procedure TMainForm.FormShow(Sender: TObject);
 begin
+  ApplyTargetMonitorBounds;
   if CanFocus then SetFocus;
   FInputMgr.PausePolling(False);
 end;
@@ -374,6 +464,7 @@ begin
   FTileGlass.Free;
   FTopBtnGlass.Free;
   FOverlayGlass.Free;
+  FLaunchGlass.Free;
   FConfig.Free;
 end;
 
@@ -450,18 +541,62 @@ end;
 
 procedure TMainForm.ClockTimerTimer(Sender: TObject);
 var
-  NowStr: string;
+  NowStr, DateStr: string;
+  NowTick: QWord;
+  NeedPaint, NewNet, NewPad: Boolean;
 begin
-  NowStr := FormatDateTime('hh:nn', Now);
+  NeedPaint := False;
+  if FConfig.Settings.ClockFormat24h then
+    NowStr := FormatDateTime('hh:nn', Now)
+  else
+    NowStr := FormatDateTime('hh:nn am/pm', Now);
   if NowStr <> FClockText then
   begin
     FClockText := NowStr;
-    PaintBoxUI.Invalidate;
+    NeedPaint := True;
   end;
+
+  DateStr := FormatDateTime('ddd dd mmm', Now);
+  if DateStr <> FDateText then
+  begin
+    FDateText := DateStr;
+    NeedPaint := True;
+  end;
+
+  if FConfig.Settings.ShowHeaderStatus then
+  begin
+    NowTick := GetTickCount64;
+    if NowTick - FLastNetCheckTick >= 15000 then
+    begin
+      FLastNetCheckTick := NowTick;
+      NewNet := IsNetworkConnected;
+      if NewNet <> FNetConnected then
+      begin
+        FNetConnected := NewNet;
+        NeedPaint := True;
+      end;
+    end;
+
+    NewPad := FInputMgr.GamepadConnected;
+    if NewPad <> FLastGamepadConnected then
+    begin
+      FLastGamepadConnected := NewPad;
+      NeedPaint := True;
+    end;
+  end;
+
+  if NeedPaint then
+    PaintBoxUI.Invalidate;
 end;
 
 procedure TMainForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if FPendingMinimize and ((Key = VK_ESCAPE) or (Key = VK_BACK)) then
+  begin
+    Key := 0;
+    KillRunningExternalApp;
+    Exit;
+  end;
   FInputMgr.HandleFormKeyDown(Key, Shift);
 end;
 
@@ -494,18 +629,24 @@ begin
 end;
 
 function TMainForm.GetGridCols: Integer;
+var
+  TileSz, TileGp: Integer;
 begin
-  Result := (PaintBoxUI.Width - 128 + TILE_GAP) div (TILE_SIZE + TILE_GAP);
+  TileSz := GetTileSize;
+  TileGp := GetTileGap;
+  Result := (PaintBoxUI.Width - 128 + TileGp) div (TileSz + TileGp);
   if Result < 1 then Result := 1;
 end;
 
 function TMainForm.GetGridVisibleRows: Integer;
 var
-  StartY, AvailH: Integer;
+  StartY, AvailH, TileSz, TileGp: Integer;
 begin
+  TileSz := GetTileSize;
+  TileGp := GetTileGap;
   if Length(FSubmenuStack) > 0 then StartY := 184 else StartY := 158;
   AvailH := PaintBoxUI.Height - StartY - 62;
-  Result := (AvailH + TILE_GAP) div (TILE_SIZE + TILE_GAP);
+  Result := (AvailH + TileGp) div (TileSz + TileGp);
   if Result < 1 then Result := 1;
 end;
 
@@ -527,8 +668,14 @@ procedure TMainForm.ExecutePowerChoice(aIdx: Integer);
 begin
   case aIdx of
     0: Close;
-    1: ExecuteSystemPower(paReboot);
-    2: ExecuteSystemPower(paShutdown);
+    1:
+      begin
+        FShowPowerOverlay := False;
+        PaintBoxUI.Invalidate;
+        ExecuteSystemPower(paSleep);
+      end;
+    2: ExecuteSystemPower(paReboot);
+    3: ExecuteSystemPower(paShutdown);
     else FShowPowerOverlay := False;
   end;
 end;
@@ -605,12 +752,15 @@ end;
 
 procedure TMainForm.OpenSettingsDialog;
 begin
+  FReorderMode := False;
   FInputMgr.PausePolling(True);
   try
     if ShowSettingsAndTabsDialog(Self, FConfig) then
     begin
       I18n.LoadLanguage(FConfig.Settings.Language);
       ReloadWallpaper;
+      RebuildTileGlassIfNeeded;
+      ApplyTargetMonitorBounds;
       if FActiveTabIndex >= Length(FConfig.Tabs) then
         FActiveTabIndex := High(FConfig.Tabs);
       FConfig.SaveToFile(FConfigFile);
@@ -650,7 +800,8 @@ end;
 
 procedure TMainForm.HandleNavAction(Sender: TObject; aAction: TNavAction);
 var
-  Cols, TotalWithAdd: Integer;
+  Cols, TotalItems, TotalWithAdd, NewIdx, TargetTabIdx: Integer;
+  MovedItem: TLauncherItem;
 begin
   if aAction = naKillExternalApp then
   begin
@@ -674,23 +825,49 @@ begin
   if FShowPowerOverlay then
   begin
     case aAction of
-      naUp, naLeft: FPowerSelection := (FPowerSelection + 3) mod 4;
-      naDown, naRight: FPowerSelection := (FPowerSelection + 1) mod 4;
-      naBack, naPowerOpt3: FShowPowerOverlay := False;
+      naUp, naLeft: FPowerSelection := (FPowerSelection + 4) mod 5;
+      naDown, naRight: FPowerSelection := (FPowerSelection + 1) mod 5;
+      naBack, naPowerOpt4: FShowPowerOverlay := False;
       naConfirm: ExecutePowerChoice(FPowerSelection);
       naPowerOpt0: ExecutePowerChoice(0);
       naPowerOpt1: ExecutePowerChoice(1);
       naPowerOpt2: ExecutePowerChoice(2);
+      naPowerOpt3: ExecutePowerChoice(3);
     end;
     PaintBoxUI.Invalidate;
     Exit;
   end;
 
   Cols := GetGridCols;
-  TotalWithAdd := GetCurrentItemsCount + 1;
+  TotalItems := GetCurrentItemsCount;
+  TotalWithAdd := TotalItems + 1;
 
   if FFocusOnTabs then
   begin
+    if FReorderMode then
+    begin
+      case aAction of
+        naLeft, naPrevTab:
+          if FActiveTabIndex > 0 then
+          begin
+            FConfig.MoveTab(FActiveTabIndex, FActiveTabIndex - 1);
+            Dec(FActiveTabIndex);
+            FConfig.SaveToFile(FConfigFile);
+          end;
+        naRight, naNextTab:
+          if FActiveTabIndex < High(FConfig.Tabs) then
+          begin
+            FConfig.MoveTab(FActiveTabIndex, FActiveTabIndex + 1);
+            Inc(FActiveTabIndex);
+            FConfig.SaveToFile(FConfigFile);
+          end;
+        naConfirm, naBack, naReorder, naDown:
+          FReorderMode := False;
+      end;
+      PaintBoxUI.Invalidate;
+      Exit;
+    end;
+
     case aAction of
       naLeft, naPrevTab:
         if Length(FConfig.Tabs) > 0 then
@@ -708,6 +885,9 @@ begin
           FSelectedTileIndex := 0;
           FScrollRow := 0;
         end;
+      naReorder:
+        if Length(FConfig.Tabs) > 1 then
+          FReorderMode := True;
       naDown, naConfirm:
         FFocusOnTabs := False;
       naBack:
@@ -722,6 +902,60 @@ begin
           FPowerSelection := 0;
         end;
     end;
+    PaintBoxUI.Invalidate;
+    Exit;
+  end;
+
+  if FReorderMode then
+  begin
+    if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= TotalItems) then
+    begin
+      FReorderMode := False;
+      PaintBoxUI.Invalidate;
+      Exit;
+    end;
+
+    case aAction of
+      naLeft, naRight, naUp, naDown:
+        begin
+          NewIdx := FSelectedTileIndex;
+          case aAction of
+            naLeft:  if FSelectedTileIndex > 0 then NewIdx := FSelectedTileIndex - 1;
+            naRight: if FSelectedTileIndex < TotalItems - 1 then NewIdx := FSelectedTileIndex + 1;
+            naUp:    if FSelectedTileIndex - Cols >= 0 then NewIdx := FSelectedTileIndex - Cols;
+            naDown:  if FSelectedTileIndex + Cols < TotalItems then NewIdx := FSelectedTileIndex + Cols;
+          end;
+          if NewIdx <> FSelectedTileIndex then
+          begin
+            if Length(FSubmenuStack) > 0 then
+              FSubmenuStack[High(FSubmenuStack)].MoveChild(FSelectedTileIndex, NewIdx)
+            else
+              FConfig.Tabs[FActiveTabIndex].MoveItem(FSelectedTileIndex, NewIdx);
+            FSelectedTileIndex := NewIdx;
+            FConfig.SaveToFile(FConfigFile);
+          end;
+        end;
+      naPrevTab, naNextTab:
+        if (Length(FSubmenuStack) = 0) and (Length(FConfig.Tabs) > 1) then
+        begin
+          if aAction = naPrevTab then
+            TargetTabIdx := (FActiveTabIndex - 1 + Length(FConfig.Tabs)) mod Length(FConfig.Tabs)
+          else
+            TargetTabIdx := (FActiveTabIndex + 1) mod Length(FConfig.Tabs);
+          MovedItem := FConfig.Tabs[FActiveTabIndex].ExtractItem(FSelectedTileIndex);
+          if Assigned(MovedItem) then
+          begin
+            FConfig.Tabs[TargetTabIdx].AddItem(MovedItem);
+            FActiveTabIndex := TargetTabIdx;
+            FSelectedTileIndex := High(FConfig.Tabs[TargetTabIdx].Items);
+            FScrollRow := 0;
+            FConfig.SaveToFile(FConfigFile);
+          end;
+        end;
+      naConfirm, naBack, naReorder:
+        FReorderMode := False;
+    end;
+    EnsureSelectedRowVisible;
     PaintBoxUI.Invalidate;
     Exit;
   end;
@@ -754,12 +988,15 @@ begin
         FScrollRow := 0;
       end;
     naConfirm:
-      if FSelectedTileIndex = GetCurrentItemsCount then
+      if FSelectedTileIndex = TotalItems then
         OpenAddOrEditDialog(False)
       else
         LaunchSelected;
     naOptions:
-      OpenAddOrEditDialog(FSelectedTileIndex < GetCurrentItemsCount);
+      OpenAddOrEditDialog(FSelectedTileIndex < TotalItems);
+    naReorder:
+      if FSelectedTileIndex < TotalItems then
+        FReorderMode := True;
     naDelete:
       DeleteSelectedWithConfirm;
     naNewCategory:
@@ -845,6 +1082,8 @@ begin
   FRunningSharedPwa := (Item.Kind = likPWA) and (not Item.PwaIsolatedProfile);
   FRunningShellApp := (Item.Kind = likNative) and (Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1);
   FPendingMinimize := True;
+  FLaunchingTitle := Item.Title;
+  FLaunchAnimStep := 0;
   FExternalAppEverShown := False;
   FLauncherLeftForeground := False;
   FTrackedExternalWnd := 0;
@@ -859,6 +1098,9 @@ begin
     FActiveAntiMicroXProfile := 'assets/antimicrox_pwa.gamecontroller.amgp'
   else
     FActiveAntiMicroXProfile := '';
+
+  PaintBoxUI.Invalidate;
+  Application.ProcessMessages;
 
   FInputMgr.SetExternalAppRunning(True, Item.Kind = likPWA);
   {$IFDEF WINDOWS}
@@ -885,6 +1127,7 @@ procedure TMainForm.CompleteDeferredMinimize(aFocusExternalWnd: PtrUInt);
 begin
   if not FPendingMinimize then Exit;
   FPendingMinimize := False;
+  FLaunchingTitle := '';
   FLauncherLeftForeground := True;
   ProcessMonitorTimer.Interval := 350;
   {$IFDEF WINDOWS}
@@ -911,13 +1154,16 @@ end;
 procedure TMainForm.RestoreLauncherToForeground;
 var
   Mon: TMonitor;
-  MonL, MonT, MonW, MonH: Integer;
+  MonL, MonT, MonW, MonH, TargetIdx: Integer;
 begin
   if WindowState = wsMinimized then
     WindowState := wsNormal;
 
   Mon := nil;
-  if (FLastMonW > 0) and (FLastMonH > 0) then
+  TargetIdx := FConfig.Settings.TargetMonitorIndex;
+  if (TargetIdx >= 0) and (TargetIdx < Screen.MonitorCount) then
+    Mon := Screen.Monitors[TargetIdx];
+  if (Mon = nil) and (FLastMonW > 0) and (FLastMonH > 0) then
     Mon := Screen.MonitorFromPoint(Point(FLastMonL + 16, FLastMonT + 16));
   if Mon = nil then
     Mon := Monitor;
@@ -1010,6 +1256,8 @@ begin
   FRunningSharedPwa := False;
   FRunningShellApp := False;
   FPendingMinimize := False;
+  FLaunchingTitle := '';
+  FLaunchAnimStep := 0;
   FExternalAppEverShown := False;
   FLauncherLeftForeground := False;
   SetLength(FPreLaunchWnds, 0);
@@ -1173,6 +1421,11 @@ begin
     if not Active then
       CompleteDeferredMinimize(0);
     {$ENDIF}
+    if FPendingMinimize then
+    begin
+      FLaunchAnimStep := (FLaunchAnimStep + 1) mod 4;
+      PaintBoxUI.Invalidate;
+    end;
   end;
 
   // Record once PlayOnTV has left the foreground (especially important on Wayland where we use SendToBack)
@@ -1405,16 +1658,22 @@ end;
 procedure TMainForm.PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
-  W, H, I, Col, Row, VisRow, Cols, VisRows, StartX, StartY, TotalWithAdd: Integer;
+  W, H, I, Col, Row, VisRow, Cols, VisRows, StartX, StartY, TotalWithAdd, TileSz, TileGp: Integer;
   R, BoxR: TRect;
 begin
   W := PaintBoxUI.Width;
   H := PaintBoxUI.Height;
 
+  if FPendingMinimize then
+  begin
+    KillRunningExternalApp;
+    Exit;
+  end;
+
   if FShowPowerOverlay then
   begin
-    BoxR := Rect(W div 2 - 280, H div 2 - 195, W div 2 + 280, H div 2 + 195);
-    for I := 0 to 3 do
+    BoxR := Rect(W div 2 - 280, H div 2 - 229, W div 2 + 280, H div 2 + 229);
+    for I := 0 to 4 do
     begin
       R := Rect(BoxR.Left + 32, BoxR.Top + 88 + I * 68, BoxR.Right - 32, BoxR.Top + 144 + I * 68);
       if PtInRect(R, Point(X, Y)) then
@@ -1424,6 +1683,13 @@ begin
         Exit;
       end;
     end;
+    Exit;
+  end;
+
+  if FReorderMode then
+  begin
+    FReorderMode := False;
+    PaintBoxUI.Invalidate;
     Exit;
   end;
 
@@ -1463,6 +1729,8 @@ begin
     Exit;
   end;
 
+  TileSz := GetTileSize;
+  TileGp := GetTileGap;
   Cols := GetGridCols;
   VisRows := GetGridVisibleRows;
   StartX := 64;
@@ -1476,10 +1744,10 @@ begin
     VisRow := Row - FScrollRow;
     if (VisRow < 0) or (VisRow >= VisRows) then Continue;
     R := Rect(
-      StartX + Col * (TILE_SIZE + TILE_GAP),
-      StartY + VisRow * (TILE_SIZE + TILE_GAP),
-      StartX + Col * (TILE_SIZE + TILE_GAP) + TILE_SIZE,
-      StartY + VisRow * (TILE_SIZE + TILE_GAP) + TILE_SIZE
+      StartX + Col * (TileSz + TileGp),
+      StartY + VisRow * (TileSz + TileGp),
+      StartX + Col * (TileSz + TileGp) + TileSz,
+      StartY + VisRow * (TileSz + TileGp) + TileSz
     );
     if PtInRect(R, Point(X, Y)) then
     begin
@@ -1500,18 +1768,43 @@ procedure TMainForm.PaintBoxUIPaint(Sender: TObject);
 var
   C: TCanvas;
   W, H, I, Col, Row, VisRow, Cols, VisRows, TotalRows, StartX, StartY, TotalItems, IconX, IconY, TextX: Integer;
-  CurX, TabW, ClockW, ClockX, ExitW, SetW, AddCatW: Integer;
+  TileSz, TileGp, IconSz, TitleFontSz, IconTopPad, TitleBottomOff: Integer;
+  CurX, TabW, ClockW, ClockX, ClockY, DateW, ExitW, SetW, AddCatW, StatusX, NetTxtW, PadTxtW: Integer;
   AvailTabsW, UsedTabsW, FirstVisTab, LastVisTab, TabCount: Integer;
   TabWidths: array of Integer;
   R, IconR: TRect;
   Item: TLauncherItem;
-  HeaderHint, DisplayTitle, GlyphStr, AddCatStr, SettingsStr, ExitStr: string;
-  FocusCol: TColor;
+  HeaderHint, DisplayTitle, GlyphStr, AddCatStr, SettingsStr, ExitStr, NetStr, PadStr: string;
+  FocusCol, ReorderCol: TColor;
 begin
+  RebuildTileGlassIfNeeded;
   C := PaintBoxUI.Canvas;
   W := PaintBoxUI.Width;
   H := PaintBoxUI.Height;
+  TileSz := GetTileSize;
+  TileGp := GetTileGap;
+  IconSz := GetTileIconSize;
+  if FConfig.Settings.TileScale = 'small' then
+  begin
+    TitleFontSz := 14;
+    IconTopPad := 20;
+    TitleBottomOff := 40;
+  end
+  else if FConfig.Settings.TileScale = 'large' then
+  begin
+    TitleFontSz := 18;
+    IconTopPad := 32;
+    TitleBottomOff := 56;
+  end
+  else
+  begin
+    TitleFontSz := 16;
+    IconTopPad := 26;
+    TitleBottomOff := 48;
+  end;
+
   FocusCol := HexToColorDef(FConfig.Settings.AccentColorHex, RGBToColor(56, 189, 248));
+  ReorderCol := RGBToColor(245, 158, 11);
 
   // 1. Customizable fullscreen wallpaper
   C.Brush.Style := bsSolid;
@@ -1520,14 +1813,24 @@ begin
   if (FWallpaper.Width > 0) and (FWallpaper.Height > 0) then
     C.StretchDraw(Rect(0, 0, W, H), FWallpaper.Graphic);
 
-  // 2. Top Header Row 1: App Title on left, Settings / Exit / Clock on right
+  // 2. Top Header Row 1: App Title on left, Status / Settings / Exit / Clock on right
   C.Font.Name := 'Outfit';
   C.Font.Size := 24;
   C.Font.Style := [fsBold];
   DrawOutlinedText(C, 64, 28, 'PlayOnTV', clWhite);
+
   ClockW := C.TextWidth(FClockText);
   ClockX := W - 64 - ClockW;
-  DrawOutlinedText(C, ClockX, 28, FClockText, clWhite);
+  if FConfig.Settings.ShowHeaderStatus then ClockY := 20 else ClockY := 28;
+  DrawOutlinedText(C, ClockX, ClockY, FClockText, clWhite);
+
+  if FConfig.Settings.ShowHeaderStatus and (FDateText <> '') then
+  begin
+    C.Font.Size := 10;
+    C.Font.Style := [fsBold];
+    DateW := C.TextWidth(FDateText);
+    DrawOutlinedText(C, W - 64 - DateW, 56, FDateText, $D4D4D8);
+  end;
 
   C.Font.Size := 13;
   C.Font.Style := [fsBold];
@@ -1552,6 +1855,45 @@ begin
   C.StretchDraw(FExitRect, FTopBtnGlass);
   C.RoundRect(FExitRect, 10, 10);
   DrawOutlinedText(C, FExitRect.Left + (ExitW - C.TextWidth(ExitStr)) div 2, 38, ExitStr, clWhite);
+
+  // Discreet optional status indicators (Network + Connected Gamepad) to the left of Settings
+  if FConfig.Settings.ShowHeaderStatus and (FSettingsRect.Left > 320) then
+  begin
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    if FNetConnected then
+      NetStr := I18n.T('main.statusOnline')
+    else
+      NetStr := I18n.T('main.statusOffline');
+    NetTxtW := C.TextWidth(NetStr);
+    StatusX := FSettingsRect.Left - 18 - NetTxtW;
+    DrawOutlinedText(C, StatusX, 40, NetStr, $E4E4E7);
+
+    // Subtle colored dot left of network text
+    C.Brush.Style := bsSolid;
+    if FNetConnected then C.Brush.Color := RGBToColor(74, 222, 128)
+    else C.Brush.Color := RGBToColor(248, 113, 113);
+    C.Pen.Color := clBlack;
+    C.Pen.Width := 1;
+    C.Ellipse(StatusX - 15, 44, StatusX - 5, 54);
+    StatusX := StatusX - 28;
+
+    if FInputMgr.GamepadConnected and (StatusX > 280) then
+    begin
+      PadStr := I18n.T('main.statusGamepad');
+      PadTxtW := C.TextWidth(PadStr);
+      StatusX := StatusX - PadTxtW;
+      DrawOutlinedText(C, StatusX, 40, PadStr, FocusCol);
+      // Tiny clean gamepad glyph
+      C.Brush.Style := bsSolid;
+      C.Brush.Color := FocusCol;
+      C.Pen.Color := clBlack;
+      C.RoundRect(StatusX - 22, 43, StatusX - 6, 54, 4, 4);
+      C.Brush.Color := clBlack;
+      C.Pixels[StatusX - 18, 48] := clBlack;
+      C.Pixels[StatusX - 10, 48] := clBlack;
+    end;
+  end;
 
   // 3. Dedicated Header Row 2: Full-width Category Tabs strip below the title + "+ Category" button
   C.Font.Size := 13;
@@ -1630,8 +1972,16 @@ begin
       begin
         C.StretchDraw(R, FTopBtnGlass);
         C.Brush.Style := bsClear;
-        C.Pen.Color := FocusCol;
-        C.Pen.Width := 3;
+        if FReorderMode then
+        begin
+          C.Pen.Color := ReorderCol;
+          C.Pen.Width := 4;
+        end
+        else
+        begin
+          C.Pen.Color := FocusCol;
+          C.Pen.Width := 3;
+        end;
         C.RoundRect(R, 12, 12);
       end
       else
@@ -1677,7 +2027,7 @@ begin
     DrawOutlinedText(C, 64, 148, HeaderHint, clWhite);
   end;
 
-  // 4. Large 10-foot tile grid (7 per row at 1920x1080) with vertical row scrolling
+  // 4. Scalable 10-foot tile grid with vertical row scrolling
   Cols := GetGridCols;
   VisRows := GetGridVisibleRows;
   EnsureSelectedRowVisible;
@@ -1694,30 +2044,52 @@ begin
     VisRow := Row - FScrollRow;
     if (VisRow < 0) or (VisRow >= VisRows) then Continue;
     R := Rect(
-      StartX + Col * (TILE_SIZE + TILE_GAP),
-      StartY + VisRow * (TILE_SIZE + TILE_GAP),
-      StartX + Col * (TILE_SIZE + TILE_GAP) + TILE_SIZE,
-      StartY + VisRow * (TILE_SIZE + TILE_GAP) + TILE_SIZE
+      StartX + Col * (TileSz + TileGp),
+      StartY + VisRow * (TileSz + TileGp),
+      StartX + Col * (TileSz + TileGp) + TileSz,
+      StartY + VisRow * (TileSz + TileGp) + TileSz
     );
 
     // 60% opacity tile fill + transparent RoundRect border
     C.Draw(R.Left, R.Top, FTileGlass);
     C.Brush.Style := bsClear;
-    if (not FFocusOnTabs) and (I = FSelectedTileIndex) then C.Pen.Color := FocusCol
-    else C.Pen.Color := $52525B;
-    C.Pen.Width := 3;
+    if (not FFocusOnTabs) and (I = FSelectedTileIndex) then
+    begin
+      if FReorderMode then
+      begin
+        C.Pen.Color := ReorderCol;
+        C.Pen.Width := 4;
+      end
+      else
+      begin
+        C.Pen.Color := FocusCol;
+        C.Pen.Width := 3;
+      end;
+    end
+    else
+    begin
+      C.Pen.Color := $52525B;
+      C.Pen.Width := 3;
+    end;
     C.RoundRect(R, 22, 22);
 
-    IconX := R.Left + (TILE_SIZE - TILE_ICON_SIZE) div 2;
-    IconY := R.Top + 26;
-    IconR := Rect(IconX, IconY, IconX + TILE_ICON_SIZE, IconY + TILE_ICON_SIZE);
+    IconX := R.Left + (TileSz - IconSz) div 2;
+    IconY := R.Top + IconTopPad;
+    IconR := Rect(IconX, IconY, IconX + IconSz, IconY + IconSz);
 
     if (Item.IconPath <> '') and (Pos('builtin:', Item.IconPath) = 1) then
       DrawFolderCategoryIcon(C, IconR, Item.IconPath, HexToColorDef(Item.AccentColorHex, FocusCol))
     else
     begin
-      if (Item.IconPath <> '') and (not Assigned(Item.CachedBitmap)) then
-        Item.CachedBitmap := LoadAppIconToBitmap(Item.IconPath, TILE_ICON_SIZE);
+      if (Item.IconPath <> '') and
+         ((not Item.IconLoadTried) or (Item.CachedIconPath <> Item.IconPath) or (Item.CachedIconSize <> IconSz)) then
+      begin
+        FreeAndNil(Item.CachedBitmap);
+        Item.CachedIconPath := Item.IconPath;
+        Item.CachedIconSize := IconSz;
+        Item.IconLoadTried := True;
+        Item.CachedBitmap := LoadAppIconToBitmap(Item.IconPath, IconSz);
+      end;
 
       if Assigned(Item.CachedBitmap) then
         C.Draw(IconX, IconY, Item.CachedBitmap)
@@ -1730,31 +2102,31 @@ begin
         C.Pen.Style := psClear;
         C.RoundRect(IconR, 20, 20);
         C.Pen.Style := psSolid;
-        C.Font.Size := 34;
+        C.Font.Size := 32;
         C.Font.Style := [fsBold];
         if Length(Item.Title) > 0 then GlyphStr := UpperCase(Copy(Item.Title, 1, 1))
         else GlyphStr := 'A';
         DrawOutlinedText(
           C,
-          IconR.Left + (TILE_ICON_SIZE - C.TextWidth(GlyphStr)) div 2,
-          IconR.Top + (TILE_ICON_SIZE - C.TextHeight(GlyphStr)) div 2,
+          IconR.Left + (IconSz - C.TextWidth(GlyphStr)) div 2,
+          IconR.Top + (IconSz - C.TextHeight(GlyphStr)) div 2,
           GlyphStr,
           clWhite
         );
       end;
     end;
 
-    C.Font.Size := 16;
+    C.Font.Size := TitleFontSz;
     C.Font.Style := [fsBold];
     DisplayTitle := Item.Title;
-    if C.TextWidth(DisplayTitle) > TILE_SIZE - 22 then
+    if C.TextWidth(DisplayTitle) > TileSz - 22 then
     begin
-      while (Length(DisplayTitle) > 3) and (C.TextWidth(DisplayTitle + '...') > TILE_SIZE - 22) do
+      while (Length(DisplayTitle) > 3) and (C.TextWidth(DisplayTitle + '...') > TileSz - 22) do
         Delete(DisplayTitle, Length(DisplayTitle), 1);
       DisplayTitle := DisplayTitle + '...';
     end;
-    TextX := R.Left + (TILE_SIZE - C.TextWidth(DisplayTitle)) div 2;
-    DrawOutlinedText(C, TextX, R.Bottom - 48, DisplayTitle, clWhite);
+    TextX := R.Left + (TileSz - C.TextWidth(DisplayTitle)) div 2;
+    DrawOutlinedText(C, TextX, R.Bottom - TitleBottomOff, DisplayTitle, clWhite);
   end;
 
   // Square "Add App" tile at 60% opacity (drawn only if its row is visible)
@@ -1764,10 +2136,10 @@ begin
   if (VisRow >= 0) and (VisRow < VisRows) then
   begin
     R := Rect(
-      StartX + Col * (TILE_SIZE + TILE_GAP),
-      StartY + VisRow * (TILE_SIZE + TILE_GAP),
-      StartX + Col * (TILE_SIZE + TILE_GAP) + TILE_SIZE,
-      StartY + VisRow * (TILE_SIZE + TILE_GAP) + TILE_SIZE
+      StartX + Col * (TileSz + TileGp),
+      StartY + VisRow * (TileSz + TileGp),
+      StartX + Col * (TileSz + TileGp) + TileSz,
+      StartY + VisRow * (TileSz + TileGp) + TileSz
     );
     C.Draw(R.Left, R.Top, FTileGlass);
     C.Brush.Style := bsClear;
@@ -1776,27 +2148,27 @@ begin
     C.Pen.Width := 3;
     C.RoundRect(R, 22, 22);
 
-    IconX := R.Left + (TILE_SIZE - TILE_ICON_SIZE) div 2;
-    IconY := R.Top + 26;
-    IconR := Rect(IconX, IconY, IconX + TILE_ICON_SIZE, IconY + TILE_ICON_SIZE);
+    IconX := R.Left + (TileSz - IconSz) div 2;
+    IconY := R.Top + IconTopPad;
+    IconR := Rect(IconX, IconY, IconX + IconSz, IconY + IconSz);
     C.Pen.Color := $52525B;
     C.Pen.Width := 1;
     C.RoundRect(IconR, 20, 20);
 
-    C.Font.Size := 40;
+    C.Font.Size := 38;
     C.Font.Style := [fsBold];
     DrawOutlinedText(
       C,
-      IconR.Left + (TILE_ICON_SIZE - C.TextWidth('+')) div 2,
-      IconR.Top + (TILE_ICON_SIZE - C.TextHeight('+')) div 2 - 2,
+      IconR.Left + (IconSz - C.TextWidth('+')) div 2,
+      IconR.Top + (IconSz - C.TextHeight('+')) div 2 - 2,
       '+',
       clWhite
     );
 
-    C.Font.Size := 16;
+    C.Font.Size := TitleFontSz;
     C.Font.Style := [fsBold];
     DisplayTitle := I18n.T('main.addApp');
-    DrawOutlinedText(C, R.Left + (TILE_SIZE - C.TextWidth(DisplayTitle)) div 2, R.Bottom - 48, DisplayTitle, clWhite);
+    DrawOutlinedText(C, R.Left + (TileSz - C.TextWidth(DisplayTitle)) div 2, R.Bottom - TitleBottomOff, DisplayTitle, clWhite);
   end;
 
   // Subtle vertical scroll indicators if grid has more rows than fit on screen
@@ -1805,10 +2177,11 @@ begin
   if FScrollRow > 0 then
     DrawOutlinedText(C, W - 40, StartY + 6, '^', FocusCol);
   if FScrollRow + VisRows < TotalRows then
-    DrawOutlinedText(C, W - 40, StartY + VisRows * (TILE_SIZE + TILE_GAP) - TILE_GAP - 28, 'v', FocusCol);
+    DrawOutlinedText(C, W - 40, StartY + VisRows * (TileSz + TileGp) - TileGp - 28, 'v', FocusCol);
 
   DrawBottomHints(C, W, H);
   if FShowPowerOverlay then DrawPowerOverlay(C, W, H);
+  if FPendingMinimize and (FLaunchingTitle <> '') then DrawLaunchingOverlay(C, W, H);
 end;
 
 procedure TMainForm.DrawBottomHints(aCanvas: TCanvas; aW, aH: Integer);
@@ -1817,6 +2190,16 @@ var
 begin
   aCanvas.Font.Size := 13;
   aCanvas.Font.Style := [fsBold];
+  if FReorderMode then
+  begin
+    if FFocusOnTabs then
+      HintLine := I18n.T('main.reorderTabBanner')
+    else
+      HintLine := I18n.T('main.reorderTileBanner');
+    DrawOutlinedText(aCanvas, 64, aH - 48, HintLine, RGBToColor(251, 191, 36));
+    Exit;
+  end;
+
   case FInputMgr.ActiveMode of
     idmKeyboard:
       HintLine := I18n.T('main.hintKeyboard');
@@ -1830,7 +2213,7 @@ end;
 
 procedure TMainForm.DrawPowerOverlay(aCanvas: TCanvas; aW, aH: Integer);
 var
-  Labels: array[0..3] of string;
+  Labels: array[0..4] of string;
   BoxR, RowR: TRect;
   I: Integer;
   FocusCol: TColor;
@@ -1839,9 +2222,10 @@ begin
   Labels[1] := I18n.T('main.powerOpt1');
   Labels[2] := I18n.T('main.powerOpt2');
   Labels[3] := I18n.T('main.powerOpt3');
+  Labels[4] := I18n.T('main.powerOpt4');
 
   FocusCol := HexToColorDef(FConfig.Settings.AccentColorHex, RGBToColor(56, 189, 248));
-  BoxR := Rect(aW div 2 - 280, aH div 2 - 195, aW div 2 + 280, aH div 2 + 195);
+  BoxR := Rect(aW div 2 - 280, aH div 2 - 229, aW div 2 + 280, aH div 2 + 229);
   aCanvas.Draw(BoxR.Left, BoxR.Top, FOverlayGlass);
   aCanvas.Brush.Style := bsClear;
   aCanvas.Pen.Color := $71717A;
@@ -1854,7 +2238,7 @@ begin
 
   aCanvas.Font.Size := 15;
   aCanvas.Font.Style := [fsBold];
-  for I := 0 to 3 do
+  for I := 0 to 4 do
   begin
     RowR := Rect(BoxR.Left + 32, BoxR.Top + 88 + I * 68, BoxR.Right - 32, BoxR.Top + 144 + I * 68);
     aCanvas.Brush.Style := bsSolid;
@@ -1872,6 +2256,65 @@ begin
     aCanvas.RoundRect(RowR, 12, 12);
     DrawOutlinedText(aCanvas, RowR.Left + 20, RowR.Top + 15, Labels[I], clWhite);
   end;
+end;
+
+procedure TMainForm.DrawLaunchingOverlay(aCanvas: TCanvas; aW, aH: Integer);
+var
+  BoxR, DotR: TRect;
+  TitleTxt, HintTxt: string;
+  FocusCol: TColor;
+  I, DotsStartX: Integer;
+begin
+  FocusCol := HexToColorDef(FConfig.Settings.AccentColorHex, RGBToColor(56, 189, 248));
+  BoxR := Rect(aW div 2 - 280, aH div 2 - 88, aW div 2 + 280, aH div 2 + 88);
+  aCanvas.Draw(BoxR.Left, BoxR.Top, FLaunchGlass);
+  aCanvas.Brush.Style := bsClear;
+  aCanvas.Pen.Color := FocusCol;
+  aCanvas.Pen.Width := 2;
+  aCanvas.RoundRect(BoxR, 20, 20);
+
+  aCanvas.Font.Size := 20;
+  aCanvas.Font.Style := [fsBold];
+  TitleTxt := I18n.Fmt('main.launchingTitle', ['title', FLaunchingTitle]);
+  if aCanvas.TextWidth(TitleTxt) > (BoxR.Right - BoxR.Left - 48) then
+  begin
+    while (Length(TitleTxt) > 6) and (aCanvas.TextWidth(TitleTxt + '...') > (BoxR.Right - BoxR.Left - 48)) do
+      Delete(TitleTxt, Length(TitleTxt), 1);
+    TitleTxt := TitleTxt + '...';
+  end;
+  DrawOutlinedText(
+    aCanvas,
+    BoxR.Left + ((BoxR.Right - BoxR.Left) - aCanvas.TextWidth(TitleTxt)) div 2,
+    BoxR.Top + 34,
+    TitleTxt,
+    clWhite
+  );
+
+  // Subtle animated 4-dot progress indicator
+  DotsStartX := BoxR.Left + ((BoxR.Right - BoxR.Left) - (4 * 14 + 3 * 16)) div 2;
+  for I := 0 to 3 do
+  begin
+    DotR := Rect(DotsStartX + I * 30, BoxR.Top + 88, DotsStartX + I * 30 + 14, BoxR.Top + 102);
+    aCanvas.Brush.Style := bsSolid;
+    if I = FLaunchAnimStep then
+      aCanvas.Brush.Color := FocusCol
+    else
+      aCanvas.Brush.Color := $3F3F46;
+    aCanvas.Pen.Style := psClear;
+    aCanvas.Ellipse(DotR);
+    aCanvas.Pen.Style := psSolid;
+  end;
+
+  aCanvas.Font.Size := 12;
+  aCanvas.Font.Style := [fsBold];
+  HintTxt := I18n.T('main.launchingHint');
+  DrawOutlinedText(
+    aCanvas,
+    BoxR.Left + ((BoxR.Right - BoxR.Left) - aCanvas.TextWidth(HintTxt)) div 2,
+    BoxR.Bottom - 40,
+    HintTxt,
+    $D4D4D8
+  );
 end;
 
 end.

@@ -20,8 +20,8 @@ type
     naUp, naDown, naLeft, naRight,
     naConfirm, naBack,
     naPrevTab, naNextTab,
-    naOptions, naDelete, naNewCategory, naSettings, naPowerMenu,
-    naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3,
+    naOptions, naReorder, naDelete, naNewCategory, naSettings, naPowerMenu,
+    naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4,
     naKillExternalApp, naReturnToLauncher, naVirtualKeyboard
   );
 
@@ -40,6 +40,7 @@ type
     FInPollTick: Boolean;
     FIsLauncherFocused: Boolean;
     FInputsSuspended: Boolean;
+    FGamepadConnected: Boolean;
     FLastGamepadButtons: DWord;
     FSyncInitialButtons: Boolean;
     FLastNavTick: QWord;
@@ -82,6 +83,7 @@ type
     property ActiveMode: TInputDeviceMode read FActiveMode;
     property InputsSuspended: Boolean read FInputsSuspended;
     property ExternalAppRunning: Boolean read FExternalAppRunning;
+    property GamepadConnected: Boolean read FGamepadConnected;
     property HasCECRemote: Boolean read GetHasCECRemote;
     property OnNavAction: TOnNavActionEvent read FOnNavAction write FOnNavAction;
     property OnDeviceChanged: TOnDeviceChangedEvent read FOnDeviceChanged write FOnDeviceChanged;
@@ -221,6 +223,7 @@ begin
   FInPollTick := False;
   FIsLauncherFocused := True;
   FInputsSuspended := False;
+  FGamepadConnected := False;
   FLastGamepadButtons := 0;
   FSyncInitialButtons := True;
   FLastNavTick := 0;
@@ -250,6 +253,7 @@ begin
   {$IFDEF UNIX}
   FLinuxJoyBtns := 0;
   FJoyFD := OpenFirstLinuxJoystick;
+  FGamepadConnected := (FJoyFD >= 0);
   {$ENDIF}
 
   StartCECIfAvailable;
@@ -633,6 +637,7 @@ begin
     end;
   end;
 
+  FGamepadConnected := GotJoy;
   if GotJoy then
   begin
     if FSyncInitialButtons then
@@ -762,6 +767,9 @@ begin
     if FModalPaused then begin FLastGamepadButtons := NormButtons; Exit; end;
     if ((NormButtons and 128) <> 0) and ((FLastGamepadButtons and 128) = 0) then
       if Assigned(FOnNavAction) then FOnNavAction(Self, naPowerMenu);
+    if FModalPaused then begin FLastGamepadButtons := NormButtons; Exit; end;
+    if ((NormButtons and 256) <> 0) and ((FLastGamepadButtons and 256) = 0) then
+      if Assigned(FOnNavAction) then FOnNavAction(Self, naReorder);
 
     FLastGamepadButtons := NormButtons;
   end;
@@ -770,6 +778,7 @@ begin
   {$IFDEF UNIX}
   if FJoyFD < 0 then
     FJoyFD := OpenFirstLinuxJoystick;
+  FGamepadConnected := (FJoyFD >= 0);
   if FJoyFD >= 0 then
   begin
     if FSyncInitialButtons then
@@ -817,6 +826,7 @@ begin
               5: lAction := naNextTab;
               6: lAction := naSettings;
               7: lAction := naPowerMenu;
+              9: lAction := naReorder;
             end;
             if (lAction <> naNone) and Assigned(FOnNavAction) then
               FOnNavAction(Self, lAction);
@@ -851,6 +861,7 @@ begin
       begin
         FpClose(FJoyFD);
         FJoyFD := -1;
+        FGamepadConnected := False;
         FLinuxJoyBtns := 0;
         FPrevLinuxJoyBtns := 0;
       end;
@@ -959,6 +970,7 @@ begin
     Ord('Q'): begin SetActiveMode(idmKeyboard); lAction := naPrevTab; end;
     Ord('E'): begin SetActiveMode(idmKeyboard); lAction := naNextTab; end;
     Ord('M'): begin SetActiveMode(idmKeyboard); lAction := naOptions; end;
+    Ord('R'): begin SetActiveMode(idmKeyboard); lAction := naReorder; end;
     VK_DELETE: begin SetActiveMode(idmKeyboard); lAction := naDelete; end;
     Ord('C'): begin SetActiveMode(idmKeyboard); lAction := naNewCategory; end;
     Ord('S'): begin SetActiveMode(idmKeyboard); lAction := naSettings; end;
@@ -967,6 +979,7 @@ begin
     Ord('1'), VK_NUMPAD1: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt1; end;
     Ord('2'), VK_NUMPAD2: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt2; end;
     Ord('3'), VK_NUMPAD3: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt3; end;
+    Ord('4'), VK_NUMPAD4: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt4; end;
 
     VK_MEDIA_PLAY_PAUSE, VK_SELECT:
       begin SetActiveMode(idmRemote); lAction := naConfirm; end;
@@ -986,6 +999,8 @@ begin
       begin SetActiveMode(idmRemote); lAction := naSettings; end;
     VK_F4, VK_SLEEP:
       begin SetActiveMode(idmRemote); lAction := naPowerMenu; end;
+    VK_F5:
+      begin SetActiveMode(idmRemote); lAction := naReorder; end;
   end;
 
   if lAction <> naNone then

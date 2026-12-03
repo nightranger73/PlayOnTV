@@ -56,11 +56,16 @@ type
     InputPolicy: TInputPolicy;
     AntiMicroXProfile: string;
     CachedBitmap: TBitmap;
+    CachedIconPath: string;
+    CachedIconSize: Integer;
+    IconLoadTried: Boolean;
     Children: array of TLauncherItem;
     constructor Create;
     destructor Destroy; override;
+    procedure InvalidateCachedIcon;
     procedure AddChild(Child: TLauncherItem);
     procedure RemoveChild(Index: Integer);
+    procedure MoveChild(FromIdx, ToIdx: Integer);
   end;
 
   TLauncherTab = class
@@ -71,6 +76,8 @@ type
     destructor Destroy; override;
     procedure AddItem(Item: TLauncherItem);
     procedure RemoveItem(Index: Integer);
+    function ExtractItem(Index: Integer): TLauncherItem;
+    procedure MoveItem(FromIdx, ToIdx: Integer);
   end;
 
   TLauncherSettings = record
@@ -82,6 +89,9 @@ type
     DefaultPwaBrowser: string;
     AutoSuspendOnFocusLoss: Boolean;
     StartOnBoot: Boolean;
+    TileScale: string;
+    TargetMonitorIndex: Integer;
+    ShowHeaderStatus: Boolean;
   end;
 
   TLauncherConfig = class
@@ -94,6 +104,7 @@ type
     procedure EnsureDefaults;
     function AddTab(const ALabel: string): TLauncherTab;
     procedure RemoveTab(Index: Integer);
+    procedure MoveTab(FromIdx, ToIdx: Integer);
     function LoadFromFile(const FileName: string): Boolean;
     function SaveToFile(const FileName: string): Boolean;
   end;
@@ -468,6 +479,9 @@ begin
   PwaBrowser := 'chromium';
   PwaIsolatedProfile := True;
   InputPolicy := ipSuspendInput;
+  CachedIconPath := '';
+  CachedIconSize := 0;
+  IconLoadTried := False;
 end;
 
 destructor TLauncherItem.Destroy;
@@ -478,6 +492,14 @@ begin
   for I := 0 to High(Children) do
     Children[I].Free;
   inherited Destroy;
+end;
+
+procedure TLauncherItem.InvalidateCachedIcon;
+begin
+  FreeAndNil(CachedBitmap);
+  CachedIconPath := '';
+  CachedIconSize := 0;
+  IconLoadTried := False;
 end;
 
 procedure TLauncherItem.AddChild(Child: TLauncherItem);
@@ -495,6 +517,23 @@ begin
   for I := Index to High(Children) - 1 do
     Children[I] := Children[I + 1];
   SetLength(Children, Length(Children) - 1);
+end;
+
+procedure TLauncherItem.MoveChild(FromIdx, ToIdx: Integer);
+var
+  Tmp: TLauncherItem;
+  I: Integer;
+begin
+  if (FromIdx < 0) or (FromIdx > High(Children)) or
+     (ToIdx < 0) or (ToIdx > High(Children)) or (FromIdx = ToIdx) then Exit;
+  Tmp := Children[FromIdx];
+  if FromIdx < ToIdx then
+    for I := FromIdx to ToIdx - 1 do
+      Children[I] := Children[I + 1]
+  else
+    for I := FromIdx downto ToIdx + 1 do
+      Children[I] := Children[I - 1];
+  Children[ToIdx] := Tmp;
 end;
 
 destructor TLauncherTab.Destroy;
@@ -523,6 +562,35 @@ begin
   SetLength(Items, Length(Items) - 1);
 end;
 
+function TLauncherTab.ExtractItem(Index: Integer): TLauncherItem;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if (Index < 0) or (Index > High(Items)) then Exit;
+  Result := Items[Index];
+  for I := Index to High(Items) - 1 do
+    Items[I] := Items[I + 1];
+  SetLength(Items, Length(Items) - 1);
+end;
+
+procedure TLauncherTab.MoveItem(FromIdx, ToIdx: Integer);
+var
+  Tmp: TLauncherItem;
+  I: Integer;
+begin
+  if (FromIdx < 0) or (FromIdx > High(Items)) or
+     (ToIdx < 0) or (ToIdx > High(Items)) or (FromIdx = ToIdx) then Exit;
+  Tmp := Items[FromIdx];
+  if FromIdx < ToIdx then
+    for I := FromIdx to ToIdx - 1 do
+      Items[I] := Items[I + 1]
+  else
+    for I := FromIdx downto ToIdx + 1 do
+      Items[I] := Items[I - 1];
+  Items[ToIdx] := Tmp;
+end;
+
 constructor TLauncherConfig.Create;
 begin
   inherited Create;
@@ -533,6 +601,9 @@ begin
   Settings.DefaultPwaBrowser := 'chromium';
   Settings.AutoSuspendOnFocusLoss := True;
   Settings.StartOnBoot := False;
+  Settings.TileScale := 'medium';
+  Settings.TargetMonitorIndex := -1;
+  Settings.ShowHeaderStatus := True;
 end;
 
 destructor TLauncherConfig.Destroy;
@@ -570,10 +641,30 @@ begin
   SetLength(Tabs, Length(Tabs) - 1);
 end;
 
+procedure TLauncherConfig.MoveTab(FromIdx, ToIdx: Integer);
+var
+  Tmp: TLauncherTab;
+  I: Integer;
+begin
+  if (FromIdx < 0) or (FromIdx > High(Tabs)) or
+     (ToIdx < 0) or (ToIdx > High(Tabs)) or (FromIdx = ToIdx) then Exit;
+  Tmp := Tabs[FromIdx];
+  if FromIdx < ToIdx then
+    for I := FromIdx to ToIdx - 1 do
+      Tabs[I] := Tabs[I + 1]
+  else
+    for I := FromIdx downto ToIdx + 1 do
+      Tabs[I] := Tabs[I - 1];
+  Tabs[ToIdx] := Tmp;
+end;
+
 procedure TLauncherConfig.EnsureDefaults;
 begin
   if Settings.Language = '' then
     Settings.Language := 'auto';
+
+  if (Settings.TileScale <> 'small') and (Settings.TileScale <> 'large') then
+    Settings.TileScale := 'medium';
 
   if Settings.WallpaperPath = '' then
     Settings.WallpaperPath := 'assets/alpine-dusk.jpg';
@@ -625,6 +716,11 @@ begin
           Settings.DefaultPwaBrowser := SetObj.Get('defaultPwaBrowser', 'chromium');
           Settings.AutoSuspendOnFocusLoss := SetObj.Get('autoSuspendInputOnFocusLoss', True);
           Settings.StartOnBoot := SetObj.Get('startOnBoot', False);
+          Settings.TileScale := LowerCase(Trim(SetObj.Get('tileScale', 'medium')));
+          if (Settings.TileScale <> 'small') and (Settings.TileScale <> 'large') then
+            Settings.TileScale := 'medium';
+          Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
+          Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
         end;
 
         TabArr := Root.Find('tabs') as TJSONArray;
@@ -683,6 +779,9 @@ begin
     SetObj.Add('defaultPwaBrowser', Settings.DefaultPwaBrowser);
     SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
     SetObj.Add('startOnBoot', Settings.StartOnBoot);
+    SetObj.Add('tileScale', Settings.TileScale);
+    SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
+    SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
     Root.Add('settings', SetObj);
 
     TabsArr := TJSONArray.Create;

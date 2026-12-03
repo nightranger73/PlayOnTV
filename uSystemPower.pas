@@ -12,7 +12,7 @@ uses
   uTypes;
 
 type
-  TPowerAction = (paCloseApp, paReboot, paShutdown);
+  TPowerAction = (paCloseApp, paSleep, paReboot, paShutdown);
   TPtrUIntArray = array of PtrUInt;
 
 function LaunchAntiMicroXByProfile(const RequestedProfile: string): Integer;
@@ -58,6 +58,7 @@ procedure RestoreExternalForegroundWindow(const WinRef: string);
 function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean): Boolean;
 function IsAutostartEnabled: Boolean;
 function SetAutostartEnabled(aEnable: Boolean): Boolean;
+function IsNetworkConnected: Boolean;
 function ExecuteSystemPower(aAction: TPowerAction): Boolean;
 
 implementation
@@ -1998,16 +1999,99 @@ begin
 end;
 {$ENDIF}
 
+function IsNetworkConnected: Boolean;
+{$IFDEF WINDOWS}
+type
+  TInternetGetConnectedStateFunc = function(lpdwFlags: PDWORD; dwReserved: DWORD): LongBool; stdcall;
+var
+  Lib: Windows.HMODULE;
+  Fn: TInternetGetConnectedStateFunc;
+  Flags: DWORD;
+begin
+  Result := False;
+  Lib := LoadLibrary('wininet.dll');
+  if Lib = 0 then Exit;
+  try
+    Pointer(Fn) := GetProcAddress(Lib, 'InternetGetConnectedState');
+    if Assigned(Fn) then
+    begin
+      Flags := 0;
+      Result := Fn(@Flags, 0);
+    end;
+  finally
+    FreeLibrary(Lib);
+  end;
+end;
+{$ELSE}
+var
+  SR: TSearchRec;
+  SL: TStringList;
+  StatePath, CarrierPath, ValStr: string;
+begin
+  Result := False;
+  if FindFirst('/sys/class/net/*', faAnyFile, SR) = 0 then
+  try
+    SL := TStringList.Create;
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') or (SR.Name = 'lo') then Continue;
+        StatePath := '/sys/class/net/' + SR.Name + '/operstate';
+        if FileExists(StatePath) then
+        begin
+          try
+            SL.LoadFromFile(StatePath);
+            ValStr := LowerCase(Trim(SL.Text));
+            if ValStr = 'up' then Exit(True);
+          except
+          end;
+        end;
+        CarrierPath := '/sys/class/net/' + SR.Name + '/carrier';
+        if FileExists(CarrierPath) then
+        begin
+          try
+            SL.LoadFromFile(CarrierPath);
+            if Trim(SL.Text) = '1' then Exit(True);
+          except
+          end;
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      SL.Free;
+    end;
+  finally
+    FindClose(SR);
+  end;
+end;
+{$ENDIF}
+
 function ExecuteSystemPower(aAction: TPowerAction): Boolean;
 {$IFDEF WINDOWS}
+type
+  TSetSuspendStateFunc = function(Hibernate, ForceCritical, DisableWakeEvent: LongBool): LongBool; stdcall;
 var
   hToken: THandle;
   tkp: TTokenPrivileges;
   ReturnLength: DWORD;
   Flags: UINT;
+  PowrLib: Windows.HMODULE;
+  SetSuspendFn: TSetSuspendStateFunc;
 begin
   Result := False;
   if aAction = paCloseApp then Exit(True);
+
+  if aAction = paSleep then
+  begin
+    PowrLib := LoadLibrary('powrprof.dll');
+    if PowrLib <> 0 then
+    try
+      Pointer(SetSuspendFn) := GetProcAddress(PowrLib, 'SetSuspendState');
+      if Assigned(SetSuspendFn) then
+        Result := SetSuspendFn(False, False, False);
+    finally
+      FreeLibrary(PowrLib);
+    end;
+    Exit;
+  end;
 
   ReturnLength := 0;
   FillChar(tkp, SizeOf(tkp), 0);
@@ -2042,7 +2126,8 @@ begin
   Proc := TProcess.Create(nil);
   try
     Proc.Executable := 'systemctl';
-    if aAction = paReboot then Proc.Parameters.Add('reboot')
+    if aAction = paSleep then Proc.Parameters.Add('suspend')
+    else if aAction = paReboot then Proc.Parameters.Add('reboot')
     else Proc.Parameters.Add('poweroff');
     Proc.Options := [poNoConsole];
     Proc.Execute;

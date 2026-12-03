@@ -11,7 +11,10 @@
     "clockFormat24h": true,
     "defaultPwaBrowser": "google-chrome",
     "autoSuspendInputOnFocusLoss": true,
-    "startOnBoot": false
+    "startOnBoot": false,
+    "tileScale": "medium",
+    "targetMonitorIndex": -1,
+    "showHeaderStatus": true
   },
   "tabs": [
     {
