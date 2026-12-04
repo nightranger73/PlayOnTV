@@ -667,7 +667,7 @@ begin
     Settings.TileScale := 'medium';
 
   if Settings.WallpaperPath = '' then
-    Settings.WallpaperPath := 'assets/alpine-dusk.jpg';
+    Settings.WallpaperPath := 'assets/gamepad-dark.jpg';
 
   if Length(Tabs) > 0 then Exit;
 
