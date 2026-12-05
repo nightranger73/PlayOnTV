@@ -15,7 +15,7 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - **Multi-Language UI**: Automatic system language detection with support for English, Italian, French, German, and Spanish.
 
 <img width="430" height="300" alt="screenshot_20261201_163853" src="https://github.com/user-attachments/assets/94774d8a-bd1f-4a7a-a05b-400aa2ca8075" />
-<img width="430" height="300" alt="screenshot_20261201_164333" src="https://github.com/user-attachments/assets/3a38aaec-8438-40dc-890a-82b2b7f759e3" />
+<img width="430" height="300" alt="Screenshot 2026-12-05 142729" src="https://github.com/user-attachments/assets/4d736282-3447-4da8-87f6-85f69db65ada" />
 <img width="430" height="300" alt="screenshot_20261201_164324" src="https://github.com/user-attachments/assets/5ee3b1c2-3256-412c-9a12-9d063e8bf208" />
 <img width="430" height="300" alt="screenshot_20261201_164916" src="https://github.com/user-attachments/assets/91ac2014-903d-4e74-93f2-2f654136991b" />
 
