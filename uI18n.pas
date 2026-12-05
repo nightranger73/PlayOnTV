@@ -246,8 +246,8 @@ begin
   SetTranslation('main.exitBtn', 'Exit [P]');
   SetTranslation('main.goBackHint', '(Esc / B: Go back)');
   SetTranslation('main.addApp', 'Add App');
-  SetTranslation('main.hintKeyboard', '[Arrows] Navigate  [Enter] Launch  [M] Edit  [R] Reorder  [Del] Remove  [C] Category  [S] Settings  [Q/E] Tab  [P] Power');
-  SetTranslation('main.hintGamepad', '(D-Pad) Navigate  (A) Launch  (B) Back  (Y) Edit  (L3) Reorder  (X) Category  (LB/RB) Tab  (Start) Power');
+  SetTranslation('main.hintKeyboard', '[Arrows] Navigate  [Enter] Launch  [T] Resize  [M] Edit  [R] Reorder  [Del] Remove  [C] Category  [S] Settings  [Q/E] Tab  [P] Power');
+  SetTranslation('main.hintGamepad', '(D-Pad) Navigate  (A) Launch  (R3) Resize  (Y) Edit  (L3) Reorder  (X) Category  (LB/RB) Tab  (Start) Power');
   SetTranslation('main.hintRemote', '[Arrows] Navigate  [OK] Launch  [Back] Back  [Red] Edit  [Green] Category  [CH-/+] Tab  [Power] Power');
   SetTranslation('main.powerTitle', 'Power Menu');
   SetTranslation('main.powerOpt0', '[0]  Exit PlayOnTV');
@@ -344,10 +344,33 @@ begin
   SetTranslation('editor.pwaPolicyAmx', 'Suspend + AntiMicroX Profile (.amgp)');
   SetTranslation('editor.fieldSubmenuName', 'Submenu / Folder Name');
   SetTranslation('editor.chooseFolderIcon', 'Choose Folder Icon:');
+  SetTranslation('editor.fieldTileSize', 'Tile Size (Bento Grid)');
+  SetTranslation('editor.fieldCover', 'Cover Artwork (Online / Local)');
+  SetTranslation('editor.coverNone', 'None (icon card)');
+  SetTranslation('editor.actionCycleSize', '[Left/Right: 1x1 · 2x1 · 1x2 · 2x2]');
+  SetTranslation('editor.actionBrowseCover', '[Search / Local Cover...]');
+  SetTranslation('editor.filterCovers', 'Cover Images|*.jpg;*.jpeg;*.png;*.bmp|All files|*.*');
   SetTranslation('editor.filterImagesIcons', 'Icons & Images|*.png;*.svg;*.xpm;*.ico;*.jpg;*.bmp|All files|*.*');
   SetTranslation('editor.btnDelete', 'Delete Item');
   SetTranslation('editor.btnCancel', 'Cancel [Esc]');
   SetTranslation('editor.btnSave', 'Save');
+
+  SetTranslation('coverBrowser.title', 'Cover Art Studio — Visual Gallery & Online');
+  SetTranslation('coverBrowser.headerHint', '[Arrows] Browse   [Q/E] Source   [M / (Y)] Search   [Enter] Apply Cover');
+  SetTranslation('coverBrowser.searchPrompt', 'Filter gallery or search Game Art / App Logos');
+  SetTranslation('coverBrowser.searchEmptyHint', 'Browse artistic covers below or press [M] / (Y) to search online...');
+  SetTranslation('coverBrowser.sourceAll', 'Artistic Gallery');
+  SetTranslation('coverBrowser.sourceSteam', 'Game Art');
+  SetTranslation('coverBrowser.sourceMedia', 'App Logos');
+  SetTranslation('coverBrowser.searching', 'Loading artistic covers & previews...');
+  SetTranslation('coverBrowser.downloading', 'Applying cover artwork...');
+  SetTranslation('coverBrowser.downloadFailed', 'Could not download cover image. Check internet connection.');
+  SetTranslation('coverBrowser.noResults', 'No covers found for "{query}". Try another keyword or pick a local image.');
+  SetTranslation('coverBrowser.resultsCount', '{count} covers — Arrows to browse, Enter / (A) to apply');
+  SetTranslation('coverBrowser.btnLocalFile', 'Local Image...');
+  SetTranslation('coverBrowser.btnClearCover', 'Remove Cover');
+  SetTranslation('coverBrowser.btnCancel', 'Cancel [Esc]');
+  SetTranslation('coverBrowser.btnDownload', 'Apply Cover [Enter]');
 
   SetTranslation('settings.title', 'Settings: Appearance, Display & Categories');
   SetTranslation('settings.wallpaperLabel', 'Current Fullscreen Wallpaper:');

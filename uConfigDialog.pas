@@ -128,6 +128,46 @@ type
     property ChosenAppIndex: Integer read FChosenAppIdx;
   end;
 
+  TCoverBrowser10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FQuery: string;
+    FItemHint: string;
+    FSourceIdx: Integer; // 0: gallery, 1: steam, 2: apps
+    FResults: TCoverSearchCandidateArray;
+    FThumbs: array of TBitmap;
+    FThumbTried: array of Boolean;
+    FSelPos: Integer;
+    FScrollRow: Integer;
+    FStatusMsg: string;
+    FResultCoverPath: string;
+    FResultTileSize: string;
+    FClearRequested: Boolean;
+    FAutoSearched: Boolean;
+    function GetSourceFilterKey: string;
+    procedure ClearThumbCache;
+    procedure EnsureSelRowVisible;
+    function GetThumbForIdx(aIdx: Integer): TBitmap;
+    procedure RunOnlineSearch;
+    procedure OpenSearchKeyboard;
+    procedure BrowseLocalCover;
+    procedure DownloadSelectedCover;
+    procedure HandleNav(Sender: TObject; aAction: TNavAction);
+    procedure OnShowCover(Sender: TObject);
+    procedure OnPaintCover(Sender: TObject);
+    procedure OnMouseCover(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseWheelCover(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
+    procedure OnKeyDownCover(Sender: TObject; var Key: Word; Shift: TShiftState);
+  public
+    constructor CreateCoverBrowser(AOwner: TComponent; const aInitialQuery, aItemHint: string);
+    destructor Destroy; override;
+    property ResultCoverPath: string read FResultCoverPath;
+    property ResultTileSize: string read FResultTileSize;
+    property ClearRequested: Boolean read FClearRequested;
+  end;
+
   TItemEditor10FootForm = class(TForm)
   private
     FPaintBox: TPaintBox;
@@ -147,11 +187,15 @@ type
     FPwaIsolatedProfile: Boolean;
     FUrlPolicyIdx: Integer;
     FSubTitle: string;
+    FTileSize: string;
+    FCoverPath: string;
     FStatusMsg: string;
     FDeleteReq: Boolean;
     function GetLastFieldRow: Integer;
     procedure OnFormShow(Sender: TObject);
     procedure HandleNav(Sender: TObject; aAction: TNavAction);
+    procedure CycleEditorTileSize(Delta: Integer);
+    procedure OpenCoverBrowserPicker;
     procedure ActivateFocusedRow;
     procedure OpenAppBrowserPicker;
     procedure RunVirtualKeyboard(const aPrompt: string; var aTargetStr: string);
@@ -1264,6 +1308,660 @@ begin
   C.TextOut(Width - 240 + (204 - C.TextWidth(SelectLbl)) div 2, Height - 51, SelectLbl);
 end;
 
+{ TCoverBrowser10FootForm }
+
+const
+  CB_COLS = 3;
+  CB_VIS_ROWS = 2;
+  CB_GRID_LEFT = 36;
+  CB_GRID_TOP = 152;
+  CB_CARD_W = 356;
+  CB_CARD_H = 220;
+  CB_GAP_X = 20;
+  CB_GAP_Y = 18;
+
+constructor TCoverBrowser10FootForm.CreateCoverBrowser(AOwner: TComponent; const aInitialQuery, aItemHint: string);
+begin
+  inherited CreateNew(AOwner);
+  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  FQuery := Trim(aInitialQuery);
+  FItemHint := Trim(aItemHint);
+  if FItemHint = '' then FItemHint := 'tile_cover';
+  FSourceIdx := 0; // Start on Visual Artistic Gallery (instant local thumbnails)
+  SetLength(FResults, 0);
+  SetLength(FThumbs, 0);
+  SetLength(FThumbTried, 0);
+  FSelPos := 0;
+  FScrollRow := 0;
+  FResultCoverPath := '';
+  FResultTileSize := '';
+  FClearRequested := False;
+  FAutoSearched := False;
+  FStatusMsg := I18n.T('coverBrowser.searching');
+
+  BorderStyle := bsNone;
+  Width := 1180;
+  Height := 740;
+  Position := poScreenCenter;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintCover;
+  FPaintBox.OnMouseDown := @OnMouseCover;
+
+  OnKeyDown := @OnKeyDownCover;
+  OnMouseWheel := @OnMouseWheelCover;
+  OnShow := @OnShowCover;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNav;
+  FInput.PausePolling(True);
+end;
+
+destructor TCoverBrowser10FootForm.Destroy;
+begin
+  ClearThumbCache;
+  FInput.Free;
+  inherited Destroy;
+end;
+
+procedure TCoverBrowser10FootForm.ClearThumbCache;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FThumbs) do
+    FreeAndNil(FThumbs[I]);
+  SetLength(FThumbs, 0);
+  SetLength(FThumbTried, 0);
+end;
+
+procedure TCoverBrowser10FootForm.EnsureSelRowVisible;
+var
+  SelRow: Integer;
+begin
+  if Length(FResults) = 0 then
+  begin
+    FSelPos := 0;
+    FScrollRow := 0;
+    Exit;
+  end;
+  if FSelPos < 0 then FSelPos := 0;
+  if FSelPos > High(FResults) then FSelPos := High(FResults);
+  SelRow := FSelPos div CB_COLS;
+  if SelRow < FScrollRow then
+    FScrollRow := SelRow
+  else if SelRow >= FScrollRow + CB_VIS_ROWS then
+    FScrollRow := SelRow - CB_VIS_ROWS + 1;
+  if FScrollRow < 0 then FScrollRow := 0;
+end;
+
+function TCoverBrowser10FootForm.GetThumbForIdx(aIdx: Integer): TBitmap;
+var
+  SrcFile: string;
+begin
+  Result := nil;
+  if (aIdx < 0) or (aIdx > High(FResults)) or (aIdx > High(FThumbs)) then Exit;
+  if FThumbTried[aIdx] then Exit(FThumbs[aIdx]);
+
+  FThumbTried[aIdx] := True;
+  if FResults[aIdx].LocalPath <> '' then
+    SrcFile := FResults[aIdx].LocalPath
+  else if FResults[aIdx].ImageUrl <> '' then
+    SrcFile := DownloadCoverPreviewToTemp(FResults[aIdx].ImageUrl)
+  else
+    SrcFile := '';
+
+  if SrcFile <> '' then
+    FThumbs[aIdx] := LoadCoverToBitmap(SrcFile, CB_CARD_W, CB_CARD_H, 14, True);
+  Result := FThumbs[aIdx];
+end;
+
+function TCoverBrowser10FootForm.GetSourceFilterKey: string;
+begin
+  case FSourceIdx of
+    1: Result := 'steam';
+    2: Result := 'apps';
+    else Result := 'gallery';
+  end;
+end;
+
+procedure TCoverBrowser10FootForm.RunOnlineSearch;
+var
+  QueryToUse: string;
+  I: Integer;
+begin
+  ClearThumbCache;
+  FSelPos := 0;
+  FScrollRow := 0;
+
+  if FSourceIdx = 0 then
+  begin
+    // Artistic Gallery: show matching covers first, or full gallery if no exact filter match
+    FResults := DiscoverGalleryCovers(Trim(FQuery));
+    if (Length(FResults) = 0) and (Trim(FQuery) <> '') then
+      FResults := DiscoverGalleryCovers('');
+  end
+  else
+  begin
+    QueryToUse := Trim(FQuery);
+    if Length(QueryToUse) < 2 then
+    begin
+      SetLength(FResults, 0);
+      FStatusMsg := I18n.T('coverBrowser.searchEmptyHint');
+      FPaintBox.Invalidate;
+      Exit;
+    end;
+    FStatusMsg := I18n.T('coverBrowser.searching');
+    FPaintBox.Invalidate;
+    Application.ProcessMessages;
+    FResults := SearchOnlineCovers(QueryToUse, GetSourceFilterKey);
+  end;
+
+  SetLength(FThumbs, Length(FResults));
+  SetLength(FThumbTried, Length(FResults));
+  for I := 0 to High(FResults) do
+  begin
+    FThumbs[I] := nil;
+    FThumbTried[I] := False;
+  end;
+
+  if Length(FResults) = 0 then
+    FStatusMsg := I18n.Fmt('coverBrowser.noResults', ['query', Trim(FQuery)])
+  else
+    FStatusMsg := I18n.Fmt('coverBrowser.resultsCount', ['count', IntToStr(Length(FResults))]);
+  FPaintBox.Invalidate;
+end;
+
+procedure TCoverBrowser10FootForm.OpenSearchKeyboard;
+begin
+  FInput.PausePolling(True);
+  try
+    if ShowVirtualKeyboardDialog(Self, I18n.T('coverBrowser.searchPrompt'), FQuery) then
+    begin
+      FQuery := Trim(FQuery);
+      RunOnlineSearch;
+    end;
+  finally
+    BringToFront;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then WinSetForegroundWindow(Handle);
+    {$ENDIF}
+    if CanFocus then SetFocus;
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TCoverBrowser10FootForm.BrowseLocalCover;
+var
+  Dlg: TOpenDialog;
+begin
+  FInput.PausePolling(True);
+  Dlg := TOpenDialog.Create(Self);
+  try
+    Dlg.Filter := I18n.T('editor.filterCovers');
+    if Dlg.Execute then
+    begin
+      FResultCoverPath := CopyFileToUserAssets(Dlg.FileName, 'covers');
+      FResultTileSize := '';
+      FClearRequested := False;
+      ModalResult := mrOk;
+      Exit;
+    end;
+  finally
+    Dlg.Free;
+    if ModalResult = mrNone then
+    begin
+      BringToFront;
+      {$IFDEF WINDOWS}
+      if HandleAllocated then WinSetForegroundWindow(Handle);
+      {$ENDIF}
+      if CanFocus then SetFocus;
+      FInput.PausePolling(False);
+      FPaintBox.Invalidate;
+    end;
+  end;
+end;
+
+procedure TCoverBrowser10FootForm.DownloadSelectedCover;
+var
+  SavedPath: string;
+begin
+  if (FSelPos < 0) or (FSelPos > High(FResults)) then Exit;
+
+  // Instant apply for bundled artistic gallery / local saved covers
+  if FResults[FSelPos].LocalPath <> '' then
+  begin
+    FResultCoverPath := FResults[FSelPos].LocalPath;
+    FResultTileSize := FResults[FSelPos].RecommendedSize;
+    FClearRequested := False;
+    ModalResult := mrOk;
+    Exit;
+  end;
+
+  FStatusMsg := I18n.T('coverBrowser.downloading');
+  FPaintBox.Invalidate;
+  Application.ProcessMessages;
+
+  SavedPath := DownloadCoverImageToAssets(FResults[FSelPos].ImageUrl, FItemHint);
+  if SavedPath <> '' then
+  begin
+    FResultCoverPath := SavedPath;
+    FResultTileSize := FResults[FSelPos].RecommendedSize;
+    FClearRequested := False;
+    ModalResult := mrOk;
+  end
+  else
+  begin
+    FStatusMsg := I18n.T('coverBrowser.downloadFailed');
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TCoverBrowser10FootForm.OnShowCover(Sender: TObject);
+begin
+  BringToFront;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then WinSetForegroundWindow(Handle);
+  {$ENDIF}
+  if CanFocus then SetFocus;
+  FInput.PausePolling(False);
+  if not FAutoSearched then
+  begin
+    FAutoSearched := True;
+    RunOnlineSearch;
+  end;
+end;
+
+procedure TCoverBrowser10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
+begin
+  case aAction of
+    naLeft:
+      if Length(FResults) > 0 then
+      begin
+        if FSelPos > 0 then Dec(FSelPos)
+        else FSelPos := High(FResults);
+        EnsureSelRowVisible;
+      end;
+    naRight:
+      if Length(FResults) > 0 then
+      begin
+        if FSelPos < High(FResults) then Inc(FSelPos)
+        else FSelPos := 0;
+        EnsureSelRowVisible;
+      end;
+    naUp:
+      if Length(FResults) > 0 then
+      begin
+        if FSelPos >= CB_COLS then Dec(FSelPos, CB_COLS)
+        else FSelPos := 0;
+        EnsureSelRowVisible;
+      end;
+    naDown:
+      if Length(FResults) > 0 then
+      begin
+        if FSelPos + CB_COLS <= High(FResults) then Inc(FSelPos, CB_COLS)
+        else FSelPos := High(FResults);
+        EnsureSelRowVisible;
+      end;
+    naPrevTab:
+      begin
+        FSourceIdx := (FSourceIdx + 2) mod 3;
+        RunOnlineSearch;
+        Exit;
+      end;
+    naNextTab:
+      begin
+        FSourceIdx := (FSourceIdx + 1) mod 3;
+        RunOnlineSearch;
+        Exit;
+      end;
+    naOptions:
+      begin
+        OpenSearchKeyboard;
+        Exit;
+      end;
+    naConfirm:
+      begin
+        if Length(FResults) > 0 then DownloadSelectedCover
+        else OpenSearchKeyboard;
+        Exit;
+      end;
+    naDelete:
+      begin
+        FClearRequested := True;
+        FResultCoverPath := '';
+        ModalResult := mrOk;
+        Exit;
+      end;
+    naBack:
+      begin
+        ModalResult := mrCancel;
+        Exit;
+      end;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TCoverBrowser10FootForm.OnKeyDownCover(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TCoverBrowser10FootForm.OnMouseWheelCover(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+var
+  TotalRows: Integer;
+begin
+  if Length(FResults) = 0 then Exit;
+  TotalRows := (Length(FResults) + CB_COLS - 1) div CB_COLS;
+  if WheelDelta > 0 then
+  begin
+    if FScrollRow > 0 then Dec(FScrollRow);
+  end
+  else
+  begin
+    if FScrollRow + CB_VIS_ROWS < TotalRows then Inc(FScrollRow);
+  end;
+  FPaintBox.Invalidate;
+  Handled := True;
+end;
+
+procedure TCoverBrowser10FootForm.OnMouseCover(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  I, Col, VisRow, Idx, CardX, CardY: Integer;
+  R: TRect;
+begin
+  // Search bar click
+  if PtInRect(Rect(36, 66, 680, 112), Point(X, Y)) then
+  begin
+    OpenSearchKeyboard;
+    Exit;
+  end;
+
+  // Source filter tabs
+  for I := 0 to 2 do
+  begin
+    R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+    if PtInRect(R, Point(X, Y)) then
+    begin
+      FSourceIdx := I;
+      RunOnlineSearch;
+      Exit;
+    end;
+  end;
+
+  // Bottom bar buttons
+  if Y >= Height - 74 then
+  begin
+    if PtInRect(Rect(36, Height - 68, 256, Height - 18), Point(X, Y)) then
+    begin BrowseLocalCover; Exit; end;
+    if PtInRect(Rect(272, Height - 68, 476, Height - 18), Point(X, Y)) then
+    begin FClearRequested := True; FResultCoverPath := ''; ModalResult := mrOk; Exit; end;
+    if PtInRect(Rect(Width - 446, Height - 68, Width - 266, Height - 18), Point(X, Y)) then
+    begin ModalResult := mrCancel; Exit; end;
+    if PtInRect(Rect(Width - 250, Height - 68, Width - 36, Height - 18), Point(X, Y)) then
+    begin DownloadSelectedCover; Exit; end;
+  end;
+
+  // 3x2 Visual Preview Grid hit-test
+  if Length(FResults) > 0 then
+  begin
+    for VisRow := 0 to CB_VIS_ROWS - 1 do
+      for Col := 0 to CB_COLS - 1 do
+      begin
+        Idx := (FScrollRow + VisRow) * CB_COLS + Col;
+        if (Idx < 0) or (Idx > High(FResults)) then Continue;
+        CardX := CB_GRID_LEFT + Col * (CB_CARD_W + CB_GAP_X);
+        CardY := CB_GRID_TOP + VisRow * (CB_CARD_H + CB_GAP_Y);
+        R := Rect(CardX, CardY, CardX + CB_CARD_W, CardY + CB_CARD_H);
+        if PtInRect(R, Point(X, Y)) then
+        begin
+          if FSelPos = Idx then
+            DownloadSelectedCover
+          else
+          begin
+            FSelPos := Idx;
+            FPaintBox.Invalidate;
+          end;
+          Exit;
+        end;
+      end;
+  end;
+end;
+
+procedure TCoverBrowser10FootForm.OnPaintCover(Sender: TObject);
+var
+  C: TCanvas;
+  FocusCol: TColor;
+  SrcLabels: array[0..2] of string;
+  I, Col, VisRow, Idx, CardX, CardY, TotalRows: Integer;
+  R: TRect;
+  Thumb: TBitmap;
+  QueryDisp, HintStr, BtnLbl, TitleStr, SubText, PageStr: string;
+begin
+  C := FPaintBox.Canvas;
+  FocusCol := RGBToColor(56, 189, 248);
+
+  SrcLabels[0] := I18n.T('coverBrowser.sourceAll');
+  SrcLabels[1] := I18n.T('coverBrowser.sourceSteam');
+  SrcLabels[2] := I18n.T('coverBrowser.sourceMedia');
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $121216;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := $3F3F46;
+  C.Pen.Width := 2;
+  C.Brush.Style := bsClear;
+  C.RoundRect(1, 1, Width - 1, Height - 1, 20, 20);
+
+  // Header
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 21;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(36, 16, I18n.T('coverBrowser.title'));
+
+  C.Font.Size := 12;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  HintStr := I18n.T('coverBrowser.headerHint');
+  C.TextOut(Width - 36 - C.TextWidth(HintStr), 24, HintStr);
+
+  // Search box
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $1B1B22;
+  C.Pen.Color := FocusCol;
+  C.Pen.Width := 2;
+  C.RoundRect(36, 66, 680, 112, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Style := [fsBold];
+  if FQuery = '' then
+  begin
+    C.Font.Color := $71717A;
+    QueryDisp := I18n.T('coverBrowser.searchPrompt');
+  end
+  else
+  begin
+    C.Font.Color := clWhite;
+    QueryDisp := FQuery;
+  end;
+  C.TextOut(52, 78, QueryDisp);
+
+  C.Font.Size := 12;
+  C.Font.Style := [];
+  C.Font.Color := FocusCol;
+  C.TextOut(680 - 16 - C.TextWidth('[M]'), 81, '[M]');
+
+  // 3 Source Tabs: Artistic Gallery | Game Art | App Logos
+  for I := 0 to 2 do
+  begin
+    R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+    C.Brush.Style := bsSolid;
+    if I = FSourceIdx then
+    begin
+      C.Brush.Color := FocusCol;
+      C.Pen.Color := clWhite;
+      C.Font.Color := clBlack;
+    end
+    else
+    begin
+      C.Brush.Color := $1E1E26;
+      C.Pen.Color := $3F3F46;
+      C.Font.Color := $D4D4D8;
+    end;
+    C.RoundRect(R, 12, 12);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 12;
+    C.Font.Style := [fsBold];
+    C.TextOut(R.Left + (144 - C.TextWidth(SrcLabels[I])) div 2, R.Top + 13, SrcLabels[I]);
+  end;
+
+  // Status + page strip
+  C.Brush.Style := bsClear;
+  C.Font.Size := 12;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  C.TextOut(40, 124, FStatusMsg);
+
+  TotalRows := (Length(FResults) + CB_COLS - 1) div CB_COLS;
+  if TotalRows > CB_VIS_ROWS then
+  begin
+    PageStr := IntToStr(FScrollRow + 1) + ' / ' + IntToStr(TotalRows - CB_VIS_ROWS + 1);
+    if FScrollRow > 0 then PageStr := '^  ' + PageStr;
+    if FScrollRow + CB_VIS_ROWS < TotalRows then PageStr := PageStr + '  v';
+    C.Font.Color := FocusCol;
+    C.Font.Style := [fsBold];
+    C.TextOut(Width - 40 - C.TextWidth(PageStr), 124, PageStr);
+  end;
+
+  // 3x2 Visual Cover Thumbnail Grid
+  if Length(FResults) > 0 then
+  begin
+    for VisRow := 0 to CB_VIS_ROWS - 1 do
+      for Col := 0 to CB_COLS - 1 do
+      begin
+        Idx := (FScrollRow + VisRow) * CB_COLS + Col;
+        if (Idx < 0) or (Idx > High(FResults)) then Continue;
+
+        CardX := CB_GRID_LEFT + Col * (CB_CARD_W + CB_GAP_X);
+        CardY := CB_GRID_TOP + VisRow * (CB_CARD_H + CB_GAP_Y);
+        R := Rect(CardX, CardY, CardX + CB_CARD_W, CardY + CB_CARD_H);
+
+        // Card background
+        C.Brush.Style := bsSolid;
+        C.Brush.Color := $1B1B22;
+        C.Pen.Style := psClear;
+        C.RoundRect(R, 14, 14);
+        C.Pen.Style := psSolid;
+
+        // Render actual visual cover preview thumbnail
+        Thumb := GetThumbForIdx(Idx);
+        if Assigned(Thumb) then
+          C.Draw(R.Left, R.Top, Thumb);
+
+        // Bottom title & source text over scrim
+        C.Brush.Style := bsClear;
+        C.Font.Size := 14;
+        C.Font.Style := [fsBold];
+        TitleStr := FResults[Idx].Title;
+        while (Length(TitleStr) > 3) and (C.TextWidth(TitleStr) > CB_CARD_W - 28) do
+        begin
+          Delete(TitleStr, Length(TitleStr), 1);
+          if C.TextWidth(TitleStr + '...') <= CB_CARD_W - 28 then
+          begin
+            TitleStr := TitleStr + '...';
+            Break;
+          end;
+        end;
+        C.Font.Color := clBlack;
+        C.TextOut(R.Left + 15, R.Bottom - 47, TitleStr);
+        C.Font.Color := clWhite;
+        C.TextOut(R.Left + 14, R.Bottom - 48, TitleStr);
+
+        SubText := FResults[Idx].Source;
+        if FResults[Idx].AspectLabel <> '' then
+          SubText := SubText + '  ·  ' + FResults[Idx].AspectLabel;
+        C.Font.Size := 11;
+        C.Font.Style := [];
+        C.Font.Color := clBlack;
+        C.TextOut(R.Left + 15, R.Bottom - 23, SubText);
+        C.Font.Color := $D4D4D8;
+        C.TextOut(R.Left + 14, R.Bottom - 24, SubText);
+
+        // Focus ring or subtle resting border
+        C.Brush.Style := bsClear;
+        if Idx = FSelPos then
+        begin
+          C.Pen.Color := FocusCol;
+          C.Pen.Width := 4;
+        end
+        else
+        begin
+          C.Pen.Color := $3F3F46;
+          C.Pen.Width := 2;
+        end;
+        C.RoundRect(R, 14, 14);
+        C.Pen.Width := 2;
+      end;
+  end;
+
+  // Bottom bar buttons: [Local Image...] [Remove Cover] ... [Cancel] [Apply Cover]
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $232834;
+  C.Pen.Color := FocusCol;
+  C.Pen.Width := 2;
+  C.RoundRect(36, Height - 68, 256, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  BtnLbl := I18n.T('coverBrowser.btnLocalFile');
+  C.TextOut(36 + (220 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := RGBToColor(127, 29, 29);
+  C.Pen.Color := RGBToColor(225, 29, 72);
+  C.RoundRect(272, Height - 68, 476, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Color := clWhite;
+  BtnLbl := I18n.T('coverBrowser.btnClearCover');
+  C.TextOut(272 + (204 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $27272A;
+  C.Pen.Color := $52525B;
+  C.RoundRect(Width - 446, Height - 68, Width - 266, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Color := clWhite;
+  BtnLbl := I18n.T('coverBrowser.btnCancel');
+  C.TextOut(Width - 446 + (180 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
+
+  C.Brush.Style := bsSolid;
+  if Length(FResults) > 0 then
+  begin
+    C.Brush.Color := clWhite;
+    C.Pen.Color := clWhite;
+    C.Font.Color := clBlack;
+  end
+  else
+  begin
+    C.Brush.Color := $27272A;
+    C.Pen.Color := $3F3F46;
+    C.Font.Color := $71717A;
+  end;
+  C.RoundRect(Width - 250, Height - 68, Width - 36, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
+  BtnLbl := I18n.T('coverBrowser.btnDownload');
+  C.TextOut(Width - 250 + (214 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
+end;
+
 { TItemEditor10FootForm }
 
 constructor TItemEditor10FootForm.Create10Foot(AOwner: TComponent; aIsNew: Boolean);
@@ -1283,6 +1981,8 @@ begin
   FUrlPolicyIdx := 0;
   FPwaIsolatedProfile := True;
   FPwaURL := 'https://';
+  FTileSize := '1x1';
+  FCoverPath := '';
   FDeleteReq := False;
   FStatusMsg := '';
 
@@ -1332,9 +2032,52 @@ end;
 function TItemEditor10FootForm.GetLastFieldRow: Integer;
 begin
   case FTabIndex of
-    0: if FAppPolicyIdx = 1 then Result := 6 else Result := 5;
-    1: Result := 6;
-    else Result := 1;
+    0: if FAppPolicyIdx = 1 then Result := 8 else Result := 7;
+    1: Result := 8;
+    else Result := 3;
+  end;
+end;
+
+procedure TItemEditor10FootForm.CycleEditorTileSize(Delta: Integer);
+begin
+  FTileSize := CycleTileSize(FTileSize, Delta);
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.OpenCoverBrowserPicker;
+var
+  CoverForm: TCoverBrowser10FootForm;
+  InitQuery: string;
+begin
+  case FTabIndex of
+    0: InitQuery := FAppTitle;
+    1: InitQuery := FUrlTitle;
+    else InitQuery := FSubTitle;
+  end;
+
+  FInput.PausePolling(True);
+  CoverForm := TCoverBrowser10FootForm.CreateCoverBrowser(Self, InitQuery, InitQuery);
+  try
+    if CoverForm.ShowModal = mrOk then
+    begin
+      if CoverForm.ClearRequested then
+        FCoverPath := ''
+      else if CoverForm.ResultCoverPath <> '' then
+      begin
+        FCoverPath := CoverForm.ResultCoverPath;
+        if (CoverForm.ResultTileSize <> '') and (NormalizeTileSize(FTileSize) = '1x1') then
+          FTileSize := NormalizeTileSize(CoverForm.ResultTileSize);
+      end;
+    end;
+  finally
+    CoverForm.Free;
+    BringToFront;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then WinSetForegroundWindow(Handle);
+    {$ENDIF}
+    if CanFocus then SetFocus;
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
   end;
 end;
 
@@ -1477,9 +2220,11 @@ begin
       1: RunVirtualKeyboard(I18n.T('editor.promptAppName'), FAppTitle);
       2: RunVirtualKeyboard(I18n.T('editor.promptCommand'), FAppCmd);
       3: RunVirtualKeyboard(I18n.T('editor.promptArgs'), FAppArgs);
-      4: BrowseLocalIcon(FAppIcon);
-      5: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2;
-      6: if FAppPolicyIdx = 1 then RunVirtualKeyboard(I18n.T('editor.promptAmx'), FAppAMX);
+      4: CycleEditorTileSize(1);
+      5: OpenCoverBrowserPicker;
+      6: BrowseLocalIcon(FAppIcon);
+      7: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2;
+      8: if FAppPolicyIdx = 1 then RunVirtualKeyboard(I18n.T('editor.promptAmx'), FAppAMX);
     end;
   end
   else if FTabIndex = 1 then
@@ -1491,14 +2236,18 @@ begin
       3: if Length(FBrowsers) > 0 then FBrowserIdx := (FBrowserIdx + 1) mod Length(FBrowsers);
       4: FPwaIsolatedProfile := not FPwaIsolatedProfile;
       5: FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2;
-      6: BrowseLocalIcon(FUrlIcon);
+      6: CycleEditorTileSize(1);
+      7: OpenCoverBrowserPicker;
+      8: BrowseLocalIcon(FUrlIcon);
     end;
   end
   else
   begin
     case FFocusRow of
       0: RunVirtualKeyboard(I18n.T('editor.promptSubmenuName'), FSubTitle);
-      1: FFolderIconIdx := (FFolderIconIdx + 1) mod Length(FolderCategoryDefs);
+      1: CycleEditorTileSize(1);
+      2: OpenCoverBrowserPicker;
+      3: FFolderIconIdx := (FFolderIconIdx + 1) mod Length(FolderCategoryDefs);
     end;
   end;
   FPaintBox.Invalidate;
@@ -1550,7 +2299,9 @@ begin
           if FBottomBtnIdx < MaxBottomBtn then Inc(FBottomBtnIdx)
           else FBottomBtnIdx := 0;
         end
-        else if (FTabIndex = 0) and (FFocusRow = 5) then
+        else if (FTabIndex = 0) and (FFocusRow = 4) then
+          CycleEditorTileSize(-1)
+        else if (FTabIndex = 0) and (FFocusRow = 7) then
           FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
         else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx > 0) then
           Dec(FBrowserIdx)
@@ -1558,7 +2309,11 @@ begin
           FPwaIsolatedProfile := not FPwaIsolatedProfile
         else if (FTabIndex = 1) and (FFocusRow = 5) then
           FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
-        else if (FTabIndex = 2) and (FFocusRow = 1) and (FFolderIconIdx > 0) then
+        else if (FTabIndex = 1) and (FFocusRow = 6) then
+          CycleEditorTileSize(-1)
+        else if (FTabIndex = 2) and (FFocusRow = 1) then
+          CycleEditorTileSize(-1)
+        else if (FTabIndex = 2) and (FFocusRow = 3) and (FFolderIconIdx > 0) then
           Dec(FFolderIconIdx);
       end;
     naRight:
@@ -1570,7 +2325,9 @@ begin
           if FBottomBtnIdx > 0 then Dec(FBottomBtnIdx)
           else FBottomBtnIdx := MaxBottomBtn;
         end
-        else if (FTabIndex = 0) and (FFocusRow = 5) then
+        else if (FTabIndex = 0) and (FFocusRow = 4) then
+          CycleEditorTileSize(1)
+        else if (FTabIndex = 0) and (FFocusRow = 7) then
           FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
         else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx < High(FBrowsers)) then
           Inc(FBrowserIdx)
@@ -1578,9 +2335,15 @@ begin
           FPwaIsolatedProfile := not FPwaIsolatedProfile
         else if (FTabIndex = 1) and (FFocusRow = 5) then
           FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
-        else if (FTabIndex = 2) and (FFocusRow = 1) and (FFolderIconIdx < High(FolderCategoryDefs)) then
+        else if (FTabIndex = 1) and (FFocusRow = 6) then
+          CycleEditorTileSize(1)
+        else if (FTabIndex = 2) and (FFocusRow = 1) then
+          CycleEditorTileSize(1)
+        else if (FTabIndex = 2) and (FFocusRow = 3) and (FFolderIconIdx < High(FolderCategoryDefs)) then
           Inc(FFolderIconIdx);
       end;
+    naResizeTile:
+      CycleEditorTileSize(1);
     naConfirm:
       ActivateFocusedRow;
     naBack:
@@ -1596,15 +2359,19 @@ end;
 
 procedure TItemEditor10FootForm.OnMouseEditor(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
+const
+  FIELD_TOP = 136;
+  FIELD_STEP = 57;
+  FIELD_H = 52;
 var
-  I, Col, Row: Integer;
+  I, Col, Row, HitRow: Integer;
   R: TRect;
 begin
-  if (Y >= 76) and (Y <= 124) then
+  if (Y >= 72) and (Y <= 120) then
   begin
     for I := 0 to 2 do
     begin
-      R := Rect(36 + I * 215, 76, 36 + I * 215 + 200, 124);
+      R := Rect(36 + I * 215, 72, 36 + I * 215 + 200, 120);
       if PtInRect(R, Point(X, Y)) then
       begin
         FTabIndex := I;
@@ -1625,37 +2392,38 @@ begin
     begin FDeleteReq := True; ModalResult := mrOk; Exit; end;
   end;
 
-  if FTabIndex = 0 then
+  if (FTabIndex = 0) or (FTabIndex = 1) then
   begin
-    if (Y >= 150) and (Y <= 228) then begin FFocusRow := 0; ActivateFocusedRow; end
-    else if (Y >= 242) and (Y <= 302) then begin FFocusRow := 1; ActivateFocusedRow; end
-    else if (Y >= 312) and (Y <= 372) then begin FFocusRow := 2; ActivateFocusedRow; end
-    else if (Y >= 382) and (Y <= 442) then begin FFocusRow := 3; ActivateFocusedRow; end
-    else if (Y >= 452) and (Y <= 512) then begin FFocusRow := 4; ActivateFocusedRow; end
-    else if (Y >= 522) and (Y <= 582) then begin FFocusRow := 5; ActivateFocusedRow; end
-    else if (Y >= 592) and (Y <= 652) then begin FFocusRow := 6; ActivateFocusedRow; end;
-  end
-  else if FTabIndex = 1 then
-  begin
-    if (Y >= 148) and (Y <= 208) then begin FFocusRow := 0; ActivateFocusedRow; end
-    else if (Y >= 216) and (Y <= 276) then begin FFocusRow := 1; ActivateFocusedRow; end
-    else if (Y >= 284) and (Y <= 344) then begin FFocusRow := 2; ActivateFocusedRow; end
-    else if (Y >= 352) and (Y <= 412) then begin FFocusRow := 3; ActivateFocusedRow; end
-    else if (Y >= 420) and (Y <= 480) then begin FFocusRow := 4; ActivateFocusedRow; end
-    else if (Y >= 488) and (Y <= 548) then begin FFocusRow := 5; ActivateFocusedRow; end
-    else if (Y >= 556) and (Y <= 616) then begin FFocusRow := 6; ActivateFocusedRow; end;
+    if Y >= FIELD_TOP then
+    begin
+      HitRow := (Y - FIELD_TOP) div FIELD_STEP;
+      if (HitRow >= 0) and (HitRow <= GetLastFieldRow) and
+         ((Y - FIELD_TOP) mod FIELD_STEP <= FIELD_H) then
+      begin
+        FFocusRow := HitRow;
+        ActivateFocusedRow;
+      end;
+    end;
   end
   else
   begin
-    if (Y >= 150) and (Y <= 214) then begin FFocusRow := 0; ActivateFocusedRow; end
-    else if (Y >= 250) and (Y <= 530) then
+    if (Y >= FIELD_TOP) and (Y < FIELD_TOP + 3 * FIELD_STEP) then
+    begin
+      HitRow := (Y - FIELD_TOP) div FIELD_STEP;
+      if (HitRow >= 0) and (HitRow <= 2) and ((Y - FIELD_TOP) mod FIELD_STEP <= FIELD_H) then
+      begin
+        FFocusRow := HitRow;
+        ActivateFocusedRow;
+      end;
+    end
+    else if (Y >= 344) and (Y <= 560) then
     begin
       Col := (X - 36) div 185;
-      Row := (Y - 250) div 115;
+      Row := (Y - 344) div 106;
       I := Row * 6 + Col;
       if (Col >= 0) and (Col < 6) and (I >= 0) and (I < Length(FolderCategoryDefs)) then
       begin
-        FFocusRow := 1;
+        FFocusRow := 3;
         FFolderIconIdx := I;
         FPaintBox.Invalidate;
       end;
@@ -1664,6 +2432,10 @@ begin
 end;
 
 procedure TItemEditor10FootForm.OnPaintEditor(Sender: TObject);
+const
+  FIELD_TOP = 136;
+  FIELD_STEP = 57;
+  FIELD_H = 52;
 var
   C: TCanvas;
   FocusCol: TColor;
@@ -1675,7 +2447,7 @@ var
   var
     RowR: TRect;
   begin
-    RowR := Rect(36, aTopY, Width - 36, aTopY + 60);
+    RowR := Rect(36, aTopY, Width - 36, aTopY + FIELD_H);
     C.Brush.Style := bsSolid;
     if FFocusRow = aRowIdx then
     begin
@@ -1688,23 +2460,23 @@ var
       C.Pen.Color := $3F3F46;
     end;
     C.Pen.Width := 2;
-    C.RoundRect(RowR, 14, 14);
+    C.RoundRect(RowR, 12, 12);
     C.Brush.Style := bsClear;
-    C.Font.Size := 13;
+    C.Font.Size := 11;
     C.Font.Style := [fsBold];
     C.Font.Color := $A1A1AA;
-    C.TextOut(54, aTopY + 6, aLbl);
-    C.Font.Size := 15;
-    C.Font.Color := clWhite;
-    C.TextOut(54, aTopY + 28, aVal);
+    C.TextOut(54, aTopY + 5, aLbl);
     C.Font.Size := 13;
+    C.Font.Color := clWhite;
+    C.TextOut(54, aTopY + 24, aVal);
+    C.Font.Size := 12;
     C.Font.Style := [];
     C.Font.Color := FocusCol;
-    C.TextOut(Width - 54 - C.TextWidth(aActionHint), aTopY + 18, aActionHint);
+    C.TextOut(Width - 54 - C.TextWidth(aActionHint), aTopY + 17, aActionHint);
   end;
 
 var
-  BName, ProfileText, PolicyText, AppSummary, NavHintStr, FolderLbl, BtnLbl: string;
+  BName, ProfileText, PolicyText, AppSummary, NavHintStr, FolderLbl, BtnLbl, CoverDisp: string;
 begin
   C := FPaintBox.Canvas;
   FocusCol := RGBToColor(56, 189, 248);
@@ -1712,6 +2484,11 @@ begin
   TabLabels[0] := I18n.T('editor.tabApp');
   TabLabels[1] := I18n.T('editor.tabPwa');
   TabLabels[2] := I18n.T('editor.tabSubmenu');
+
+  if Trim(FCoverPath) = '' then
+    CoverDisp := I18n.T('editor.coverNone')
+  else
+    CoverDisp := ExtractFileName(FCoverPath);
 
   C.Brush.Style := bsSolid;
   C.Brush.Color := $121216;
@@ -1725,19 +2502,19 @@ begin
   C.Font.Size := 22;
   C.Font.Style := [fsBold];
   C.Font.Color := clWhite;
-  if FIsNew then C.TextOut(36, 20, I18n.T('editor.newTitle'))
-  else C.TextOut(36, 20, I18n.T('editor.editTitle'));
+  if FIsNew then C.TextOut(36, 18, I18n.T('editor.newTitle'))
+  else C.TextOut(36, 18, I18n.T('editor.editTitle'));
 
   C.Font.Size := 13;
   C.Font.Style := [];
   C.Font.Color := $A1A1AA;
   NavHintStr := I18n.T('editor.navHint');
-  C.TextOut(Width - 36 - C.TextWidth(NavHintStr), 28, NavHintStr);
+  C.TextOut(Width - 36 - C.TextWidth(NavHintStr), 26, NavHintStr);
 
   // 3 Tab Headers
   for I := 0 to 2 do
   begin
-    R := Rect(36 + I * 215, 76, 36 + I * 215 + 200, 124);
+    R := Rect(36 + I * 215, 72, 36 + I * 215 + 200, 120);
     C.Brush.Style := bsSolid;
     if I = FTabIndex then
     begin
@@ -1768,68 +2545,73 @@ begin
     else
       AppSummary := I18n.Fmt('editor.appsDetected', ['count', IntToStr(Length(FDiscovered))]);
 
-    DrawFieldRow(0, 150, I18n.T('editor.fieldSystemApp'), AppSummary, I18n.T('editor.actionBrowseApps'));
-
-    DrawFieldRow(1, 242, I18n.T('editor.fieldAppName'), FAppTitle, I18n.T('editor.actionKeyboard'));
-    DrawFieldRow(2, 312, I18n.T('editor.fieldExecutable'), FAppCmd, I18n.T('editor.actionKeyboard'));
-    DrawFieldRow(3, 382, I18n.T('editor.fieldArgs'), FAppArgs, I18n.T('editor.actionKeyboard'));
-    DrawFieldRow(4, 452, I18n.T('editor.fieldIcon'), FAppIcon, I18n.T('editor.actionBrowseFile'));
+    DrawFieldRow(0, FIELD_TOP + 0 * FIELD_STEP, I18n.T('editor.fieldSystemApp'), AppSummary, I18n.T('editor.actionBrowseApps'));
+    DrawFieldRow(1, FIELD_TOP + 1 * FIELD_STEP, I18n.T('editor.fieldAppName'), FAppTitle, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(2, FIELD_TOP + 2 * FIELD_STEP, I18n.T('editor.fieldExecutable'), FAppCmd, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(3, FIELD_TOP + 3 * FIELD_STEP, I18n.T('editor.fieldArgs'), FAppArgs, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(4, FIELD_TOP + 4 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
+    DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
+    DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldIcon'), FAppIcon, I18n.T('editor.actionBrowseFile'));
 
     if FAppPolicyIdx = 1 then PolicyText := I18n.T('editor.policyAmx')
     else PolicyText := I18n.T('editor.policySuspend');
-    DrawFieldRow(5, 522, I18n.T('editor.fieldPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
+    DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
     if FAppPolicyIdx = 1 then
-      DrawFieldRow(6, 592, I18n.T('editor.fieldAmx'), FAppAMX, I18n.T('editor.actionKeyboard'));
+      DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldAmx'), FAppAMX, I18n.T('editor.actionKeyboard'));
   end
   else if FTabIndex = 1 then
   begin
-    DrawFieldRow(0, 148, I18n.T('editor.fieldPwaUrl'), FPwaURL, I18n.T('editor.actionKeyboard'));
-    DrawFieldRow(1, 216, I18n.T('editor.fieldPwaIcon'), FStatusMsg, I18n.T('editor.actionFetchIcon'));
-    DrawFieldRow(2, 284, I18n.T('editor.fieldPwaName'), FUrlTitle, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(0, FIELD_TOP + 0 * FIELD_STEP, I18n.T('editor.fieldPwaUrl'), FPwaURL, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(1, FIELD_TOP + 1 * FIELD_STEP, I18n.T('editor.fieldPwaIcon'), FStatusMsg, I18n.T('editor.actionFetchIcon'));
+    DrawFieldRow(2, FIELD_TOP + 2 * FIELD_STEP, I18n.T('editor.fieldPwaName'), FUrlTitle, I18n.T('editor.actionKeyboard'));
     if Length(FBrowsers) > 0 then
       BName := FBrowsers[FBrowserIdx].Name + '  (' + ExtractFileName(FBrowsers[FBrowserIdx].Executable) + ')'
     else
       BName := I18n.T('editor.noBrowser');
-    DrawFieldRow(3, 352, I18n.T('editor.fieldBrowser'), BName, I18n.T('editor.actionSwitch'));
+    DrawFieldRow(3, FIELD_TOP + 3 * FIELD_STEP, I18n.T('editor.fieldBrowser'), BName, I18n.T('editor.actionSwitch'));
     if FPwaIsolatedProfile then ProfileText := I18n.T('editor.pwaProfileIsolated')
     else ProfileText := I18n.T('editor.pwaProfileShared');
-    DrawFieldRow(4, 420, I18n.T('editor.fieldPwaProfile'), ProfileText, I18n.T('editor.actionSwitchMode'));
+    DrawFieldRow(4, FIELD_TOP + 4 * FIELD_STEP, I18n.T('editor.fieldPwaProfile'), ProfileText, I18n.T('editor.actionSwitchMode'));
     if FUrlPolicyIdx = 1 then PolicyText := I18n.T('editor.pwaPolicyAmx')
     else PolicyText := I18n.T('editor.pwaPolicyDefault');
-    DrawFieldRow(5, 488, I18n.T('editor.fieldPwaPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
-    DrawFieldRow(6, 556, I18n.T('editor.fieldCustomIcon'), FUrlIcon, I18n.T('editor.actionBrowseFile'));
+    DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldPwaPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
+    DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
+    DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
+    DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldCustomIcon'), FUrlIcon, I18n.T('editor.actionBrowseFile'));
   end
   else
   begin
-    DrawFieldRow(0, 150, I18n.T('editor.fieldSubmenuName'), FSubTitle, I18n.T('editor.actionKeyboard'));
-    C.Font.Size := 14;
+    DrawFieldRow(0, FIELD_TOP + 0 * FIELD_STEP, I18n.T('editor.fieldSubmenuName'), FSubTitle, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(1, FIELD_TOP + 1 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
+    DrawFieldRow(2, FIELD_TOP + 2 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
+    C.Font.Size := 13;
     C.Font.Style := [fsBold];
     C.Font.Color := $D4D4D8;
-    C.TextOut(36, 228, I18n.T('editor.chooseFolderIcon'));
+    C.TextOut(36, 316, I18n.T('editor.chooseFolderIcon'));
     for I := 0 to High(FolderCategoryDefs) do
     begin
       Col := I mod 6;
       Row := I div 6;
-      R := Rect(36 + Col * 185, 258 + Row * 116, 36 + Col * 185 + 172, 258 + Row * 116 + 102);
+      R := Rect(36 + Col * 185, 344 + Row * 106, 36 + Col * 185 + 172, 344 + Row * 106 + 96);
       C.Brush.Style := bsSolid;
       if I = FFolderIconIdx then C.Brush.Color := $232B38 else C.Brush.Color := $1B1B22;
-      if (FFocusRow = 1) and (I = FFolderIconIdx) then C.Pen.Color := FocusCol
+      if (FFocusRow = 3) and (I = FFolderIconIdx) then C.Pen.Color := FocusCol
       else if I = FFolderIconIdx then C.Pen.Color := clWhite
       else C.Pen.Color := $3F3F46;
       C.RoundRect(R, 14, 14);
 
       C.Brush.Color := HexToColorDef(FolderCategoryDefs[I].ColorHex, FocusCol);
       C.Pen.Style := psClear;
-      C.RoundRect(R.Left + 62, R.Top + 14, R.Left + 110, R.Top + 56, 10, 10);
+      C.RoundRect(R.Left + 62, R.Top + 12, R.Left + 110, R.Top + 52, 10, 10);
       C.Pen.Style := psSolid;
 
       C.Brush.Style := bsClear;
-      C.Font.Size := 13;
+      C.Font.Size := 12;
       C.Font.Color := clWhite;
       FolderLbl := GetFolderCategoryLabel(I);
       C.TextOut(
         R.Left + (172 - C.TextWidth(FolderLbl)) div 2,
-        R.Top + 66,
+        R.Top + 62,
         FolderLbl
       );
     end;
@@ -2637,6 +3419,8 @@ begin
   try
     if Assigned(Item) and (not IsNew) then
     begin
+      F.FTileSize := NormalizeTileSize(Item.TileSize);
+      F.FCoverPath := Item.CoverPath;
       case Item.Kind of
         likPWA:
           begin
@@ -2685,6 +3469,9 @@ begin
         Item := TLauncherItem.Create;
         Item.ID := 'item_' + IntToStr(GetTickCount64);
       end;
+
+      Item.TileSize := NormalizeTileSize(F.FTileSize);
+      Item.CoverPath := Trim(F.FCoverPath);
 
       case F.FTabIndex of
         1:

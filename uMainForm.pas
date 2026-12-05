@@ -10,6 +10,16 @@ uses
   uTypes, uInputManager, uAppDiscovery, uSystemPower, uConfigDialog, uI18n;
 
 type
+  TBentoPlacement = record
+    Index: Integer;
+    Col: Integer;
+    Row: Integer;
+    ColSpan: Integer;
+    RowSpan: Integer;
+    IsAddTile: Boolean;
+  end;
+  TBentoPlacementArray = array of TBentoPlacement;
+
   TMainForm = class(TForm)
     PaintBoxUI: TPaintBox;
     ProcessMonitorTimer: TTimer;
@@ -32,7 +42,10 @@ type
     FConfigFile: string;
     FInputMgr: TInputManager;
     FWallpaper: TPicture;
-    FTileGlass: TBitmap;
+    FTileGlass1x1: TBitmap;
+    FTileGlass2x1: TBitmap;
+    FTileGlass1x2: TBitmap;
+    FTileGlass2x2: TBitmap;
     FTileGlassSize: Integer;
     FTopBtnGlass: TBitmap;
     FOverlayGlass: TBitmap;
@@ -78,6 +91,7 @@ type
     function GetTileSize: Integer;
     function GetTileGap: Integer;
     function GetTileIconSize: Integer;
+    function GetTileGlassBitmap(ColSpan, RowSpan: Integer): TBitmap;
     procedure RebuildTileGlassIfNeeded;
     procedure ApplyTargetMonitorBounds;
     procedure DrawOutlinedText(aCanvas: TCanvas; aX, aY: Integer; const aText: string; aTextColor: TColor = clWhite);
@@ -89,7 +103,10 @@ type
     function GetCurrentItem(aIdx: Integer): TLauncherItem;
     function GetGridCols: Integer;
     function GetGridVisibleRows: Integer;
+    function ComputeBentoLayout(Cols: Integer; out TotalRows: Integer): TBentoPlacementArray;
+    function FindSpatialNeighbor(const Placements: TBentoPlacementArray; CurrentIdx: Integer; Dir: TNavAction): Integer;
     procedure EnsureSelectedRowVisible;
+    procedure CycleSelectedTileSize;
     procedure LoadApplicationIcon;
     procedure ReloadWallpaper;
     procedure OpenAddOrEditDialog(aEditSelected: Boolean);
@@ -145,15 +162,31 @@ begin
   Result := 116;
 end;
 
+function TMainForm.GetTileGlassBitmap(ColSpan, RowSpan: Integer): TBitmap;
+begin
+  if (ColSpan >= 2) and (RowSpan >= 2) then Result := FTileGlass2x2
+  else if ColSpan >= 2 then Result := FTileGlass2x1
+  else if RowSpan >= 2 then Result := FTileGlass1x2
+  else Result := FTileGlass1x1;
+end;
+
 procedure TMainForm.RebuildTileGlassIfNeeded;
 var
-  WantSz: Integer;
+  WantSz, WantGp, DoubleSz: Integer;
 begin
   WantSz := GetTileSize;
-  if (FTileGlass = nil) or (FTileGlassSize <> WantSz) then
+  WantGp := GetTileGap;
+  DoubleSz := WantSz * 2 + WantGp;
+  if (FTileGlass1x1 = nil) or (FTileGlassSize <> WantSz) then
   begin
-    FreeAndNil(FTileGlass);
-    FTileGlass := CreateTranslucentRoundedBitmap(WantSz, WantSz, 22, RGBToColor(18, 18, 22), 60);
+    FreeAndNil(FTileGlass1x1);
+    FreeAndNil(FTileGlass2x1);
+    FreeAndNil(FTileGlass1x2);
+    FreeAndNil(FTileGlass2x2);
+    FTileGlass1x1 := CreateTranslucentRoundedBitmap(WantSz, WantSz, 22, RGBToColor(18, 18, 22), 62);
+    FTileGlass2x1 := CreateTranslucentRoundedBitmap(DoubleSz, WantSz, 22, RGBToColor(18, 18, 22), 62);
+    FTileGlass1x2 := CreateTranslucentRoundedBitmap(WantSz, DoubleSz, 22, RGBToColor(18, 18, 22), 62);
+    FTileGlass2x2 := CreateTranslucentRoundedBitmap(DoubleSz, DoubleSz, 22, RGBToColor(18, 18, 22), 62);
     FTileGlassSize := WantSz;
   end;
 end;
@@ -309,8 +342,11 @@ begin
   FWallpaper := TPicture.Create;
   ReloadWallpaper;
 
-  // 60% opacity bitmaps for scalable square tiles, header buttons, and overlays
-  FTileGlass := nil;
+  // 62% opacity bitmaps for scalable Bento tiles (1x1, 2x1, 1x2, 2x2), header buttons, and overlays
+  FTileGlass1x1 := nil;
+  FTileGlass2x1 := nil;
+  FTileGlass1x2 := nil;
+  FTileGlass2x2 := nil;
   FTileGlassSize := 0;
   RebuildTileGlassIfNeeded;
   FTopBtnGlass := CreateTranslucentRoundedBitmap(128, 40, 10, RGBToColor(24, 24, 30), 60);
@@ -461,7 +497,10 @@ begin
   FreeAndNil(FRunningProcess);
   FInputMgr.Free;
   FWallpaper.Free;
-  FTileGlass.Free;
+  FreeAndNil(FTileGlass1x1);
+  FreeAndNil(FTileGlass2x1);
+  FreeAndNil(FTileGlass1x2);
+  FreeAndNil(FTileGlass2x2);
   FTopBtnGlass.Free;
   FOverlayGlass.Free;
   FLaunchGlass.Free;
@@ -650,18 +689,202 @@ begin
   if Result < 1 then Result := 1;
 end;
 
+function TMainForm.ComputeBentoLayout(Cols: Integer; out TotalRows: Integer): TBentoPlacementArray;
+var
+  Occupied: array of array of Boolean;
+  TotalItems, I, C, R, CS, RS, DR, DC, NeedRows, OldLen, RowIdx: Integer;
+  Fits, Placed: Boolean;
+  Item: TLauncherItem;
+
+  procedure EnsureGridRows(CountNeeded: Integer);
+  var
+    K, J: Integer;
+  begin
+    if CountNeeded <= Length(Occupied) then Exit;
+    OldLen := Length(Occupied);
+    SetLength(Occupied, CountNeeded);
+    for K := OldLen to CountNeeded - 1 do
+    begin
+      SetLength(Occupied[K], Cols);
+      for J := 0 to Cols - 1 do
+        Occupied[K][J] := False;
+    end;
+  end;
+
+begin
+  if Cols < 1 then Cols := 1;
+  TotalItems := GetCurrentItemsCount;
+  SetLength(Result, TotalItems + 1);
+  SetLength(Occupied, 0);
+  TotalRows := 1;
+
+  for I := 0 to TotalItems do
+  begin
+    if I < TotalItems then
+    begin
+      Item := GetCurrentItem(I);
+      GetTileSpan(Item.TileSize, CS, RS);
+      if CS > Cols then CS := Cols;
+    end
+    else
+    begin
+      CS := 1;
+      RS := 1;
+    end;
+
+    Placed := False;
+    R := 0;
+    while not Placed do
+    begin
+      NeedRows := R + RS;
+      EnsureGridRows(NeedRows);
+      for C := 0 to Cols - CS do
+      begin
+        Fits := True;
+        for DR := 0 to RS - 1 do
+        begin
+          for DC := 0 to CS - 1 do
+          begin
+            if Occupied[R + DR][C + DC] then
+            begin
+              Fits := False;
+              Break;
+            end;
+          end;
+          if not Fits then Break;
+        end;
+
+        if Fits then
+        begin
+          for DR := 0 to RS - 1 do
+            for DC := 0 to CS - 1 do
+              Occupied[R + DR][C + DC] := True;
+
+          Result[I].Index := I;
+          Result[I].Col := C;
+          Result[I].Row := R;
+          Result[I].ColSpan := CS;
+          Result[I].RowSpan := RS;
+          Result[I].IsAddTile := (I = TotalItems);
+          RowIdx := R + RS;
+          if RowIdx > TotalRows then TotalRows := RowIdx;
+          Placed := True;
+          Break;
+        end;
+      end;
+      if not Placed then Inc(R);
+    end;
+  end;
+end;
+
+function TMainForm.FindSpatialNeighbor(const Placements: TBentoPlacementArray;
+  CurrentIdx: Integer; Dir: TNavAction): Integer;
+var
+  Cur, Cand: TBentoPlacement;
+  I, BestIdx: Integer;
+  CurCx, CurCy, CandCx, CandCy, PrimaryDist, SecondaryDist, Score, BestScore: Double;
+  HasOverlap: Boolean;
+begin
+  Result := CurrentIdx;
+  if (CurrentIdx < 0) or (CurrentIdx > High(Placements)) then Exit;
+  Cur := Placements[CurrentIdx];
+
+  if (Dir = naUp) and (Cur.Row = 0) then
+    Exit(-1);
+
+  CurCx := Cur.Col + Cur.ColSpan * 0.5;
+  CurCy := Cur.Row + Cur.RowSpan * 0.5;
+  BestIdx := CurrentIdx;
+  BestScore := 1.0e18;
+
+  for I := 0 to High(Placements) do
+  begin
+    if I = CurrentIdx then Continue;
+    Cand := Placements[I];
+    CandCx := Cand.Col + Cand.ColSpan * 0.5;
+    CandCy := Cand.Row + Cand.RowSpan * 0.5;
+
+    case Dir of
+      naRight:
+        begin
+          if Cand.Col < Cur.Col + Cur.ColSpan then Continue;
+          PrimaryDist := Cand.Col - (Cur.Col + Cur.ColSpan);
+          SecondaryDist := Abs(CandCy - CurCy);
+          HasOverlap := (Cand.Row < Cur.Row + Cur.RowSpan) and (Cand.Row + Cand.RowSpan > Cur.Row);
+        end;
+      naLeft:
+        begin
+          if Cand.Col + Cand.ColSpan > Cur.Col then Continue;
+          PrimaryDist := Cur.Col - (Cand.Col + Cand.ColSpan);
+          SecondaryDist := Abs(CandCy - CurCy);
+          HasOverlap := (Cand.Row < Cur.Row + Cur.RowSpan) and (Cand.Row + Cand.RowSpan > Cur.Row);
+        end;
+      naDown:
+        begin
+          if Cand.Row < Cur.Row + Cur.RowSpan then Continue;
+          PrimaryDist := Cand.Row - (Cur.Row + Cur.RowSpan);
+          SecondaryDist := Abs(CandCx - CurCx);
+          HasOverlap := (Cand.Col < Cur.Col + Cur.ColSpan) and (Cand.Col + Cand.ColSpan > Cur.Col);
+        end;
+      naUp:
+        begin
+          if Cand.Row + Cand.RowSpan > Cur.Row then Continue;
+          PrimaryDist := Cur.Row - (Cand.Row + Cand.RowSpan);
+          SecondaryDist := Abs(CandCx - CurCx);
+          HasOverlap := (Cand.Col < Cur.Col + Cur.ColSpan) and (Cand.Col + Cand.ColSpan > Cur.Col);
+        end;
+      else
+        Continue;
+    end;
+
+    if HasOverlap then
+      Score := PrimaryDist * 10.0 + SecondaryDist * 2.0
+    else
+      Score := 1000.0 + PrimaryDist * 10.0 + SecondaryDist * 5.0;
+
+    if Score < BestScore then
+    begin
+      BestScore := Score;
+      BestIdx := I;
+    end;
+  end;
+
+  Result := BestIdx;
+end;
+
 procedure TMainForm.EnsureSelectedRowVisible;
 var
-  Cols, VisRows, SelRow: Integer;
+  Cols, VisRows, TotalRows: Integer;
+  Placements: TBentoPlacementArray;
+  P: TBentoPlacement;
 begin
   Cols := GetGridCols;
   VisRows := GetGridVisibleRows;
-  SelRow := FSelectedTileIndex div Cols;
-  if SelRow < FScrollRow then
-    FScrollRow := SelRow
-  else if SelRow >= FScrollRow + VisRows then
-    FScrollRow := SelRow - VisRows + 1;
+  Placements := ComputeBentoLayout(Cols, TotalRows);
+  if Length(Placements) = 0 then Exit;
+  if FSelectedTileIndex < 0 then FSelectedTileIndex := 0;
+  if FSelectedTileIndex > High(Placements) then FSelectedTileIndex := High(Placements);
+
+  P := Placements[FSelectedTileIndex];
+  if P.Row < FScrollRow then
+    FScrollRow := P.Row
+  else if P.Row + P.RowSpan > FScrollRow + VisRows then
+    FScrollRow := P.Row + P.RowSpan - VisRows;
   if FScrollRow < 0 then FScrollRow := 0;
+end;
+
+procedure TMainForm.CycleSelectedTileSize;
+var
+  Item: TLauncherItem;
+begin
+  if FFocusOnTabs or FReorderMode then Exit;
+  if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= GetCurrentItemsCount) then Exit;
+  Item := GetCurrentItem(FSelectedTileIndex);
+  Item.TileSize := CycleTileSize(Item.TileSize, 1);
+  Item.InvalidateCachedIcon;
+  FConfig.SaveToFile(FConfigFile);
+  EnsureSelectedRowVisible;
+  PaintBoxUI.Invalidate;
 end;
 
 procedure TMainForm.ExecutePowerChoice(aIdx: Integer);
@@ -800,8 +1023,9 @@ end;
 
 procedure TMainForm.HandleNavAction(Sender: TObject; aAction: TNavAction);
 var
-  Cols, TotalItems, TotalWithAdd, NewIdx, TargetTabIdx: Integer;
+  Cols, TotalItems, TotalRows, NewIdx, TargetTabIdx: Integer;
   MovedItem: TLauncherItem;
+  Placements: TBentoPlacementArray;
 begin
   if aAction = naKillExternalApp then
   begin
@@ -840,7 +1064,6 @@ begin
 
   Cols := GetGridCols;
   TotalItems := GetCurrentItemsCount;
-  TotalWithAdd := TotalItems + 1;
 
   if FFocusOnTabs then
   begin
@@ -922,8 +1145,8 @@ begin
           case aAction of
             naLeft:  if FSelectedTileIndex > 0 then NewIdx := FSelectedTileIndex - 1;
             naRight: if FSelectedTileIndex < TotalItems - 1 then NewIdx := FSelectedTileIndex + 1;
-            naUp:    if FSelectedTileIndex - Cols >= 0 then NewIdx := FSelectedTileIndex - Cols;
-            naDown:  if FSelectedTileIndex + Cols < TotalItems then NewIdx := FSelectedTileIndex + Cols;
+            naUp:    if FSelectedTileIndex - Cols >= 0 then NewIdx := FSelectedTileIndex - Cols else NewIdx := 0;
+            naDown:  if FSelectedTileIndex + Cols < TotalItems then NewIdx := FSelectedTileIndex + Cols else NewIdx := TotalItems - 1;
           end;
           if NewIdx <> FSelectedTileIndex then
           begin
@@ -961,14 +1184,23 @@ begin
   end;
 
   case aAction of
-    naLeft:  if FSelectedTileIndex > 0 then Dec(FSelectedTileIndex);
-    naRight: if FSelectedTileIndex < TotalWithAdd - 1 then Inc(FSelectedTileIndex);
-    naUp:
-      if FSelectedTileIndex - Cols >= 0 then
-        Dec(FSelectedTileIndex, Cols)
-      else if (Length(FSubmenuStack) = 0) and (Length(FConfig.Tabs) > 0) then
-        FFocusOnTabs := True;
-    naDown:  if FSelectedTileIndex + Cols < TotalWithAdd then Inc(FSelectedTileIndex, Cols);
+    naLeft, naRight, naUp, naDown:
+      begin
+        Placements := ComputeBentoLayout(Cols, TotalRows);
+        NewIdx := FindSpatialNeighbor(Placements, FSelectedTileIndex, aAction);
+        if NewIdx = -1 then
+        begin
+          if (Length(FSubmenuStack) = 0) and (Length(FConfig.Tabs) > 0) then
+            FFocusOnTabs := True;
+        end
+        else
+          FSelectedTileIndex := NewIdx;
+      end;
+    naResizeTile:
+      begin
+        CycleSelectedTileSize;
+        Exit;
+      end;
     naPrevTab:
       if Length(FConfig.Tabs) > 0 then
       begin
@@ -1658,8 +1890,10 @@ end;
 procedure TMainForm.PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
-  W, H, I, Col, Row, VisRow, Cols, VisRows, StartX, StartY, TotalWithAdd, TileSz, TileGp: Integer;
+  W, H, I, Cols, VisRows, TotalRows, StartX, StartY, TileSz, TileGp, TileW, TileH, VisRow: Integer;
   R, BoxR: TRect;
+  Placements: TBentoPlacementArray;
+  P: TBentoPlacement;
 begin
   W := PaintBoxUI.Width;
   H := PaintBoxUI.Height;
@@ -1735,26 +1969,29 @@ begin
   VisRows := GetGridVisibleRows;
   StartX := 64;
   if Length(FSubmenuStack) > 0 then StartY := 184 else StartY := 158;
-  TotalWithAdd := GetCurrentItemsCount + 1;
+  Placements := ComputeBentoLayout(Cols, TotalRows);
 
-  for I := 0 to TotalWithAdd - 1 do
+  for I := 0 to High(Placements) do
   begin
-    Col := I mod Cols;
-    Row := I div Cols;
-    VisRow := Row - FScrollRow;
-    if (VisRow < 0) or (VisRow >= VisRows) then Continue;
+    P := Placements[I];
+    VisRow := P.Row - FScrollRow;
+    if (VisRow < 0) or ((P.Row + P.RowSpan > FScrollRow + VisRows) and (not ((P.RowSpan > VisRows) and (VisRow = 0)))) then
+      Continue;
+    TileW := P.ColSpan * TileSz + (P.ColSpan - 1) * TileGp;
+    TileH := P.RowSpan * TileSz + (P.RowSpan - 1) * TileGp;
     R := Rect(
-      StartX + Col * (TileSz + TileGp),
+      StartX + P.Col * (TileSz + TileGp),
       StartY + VisRow * (TileSz + TileGp),
-      StartX + Col * (TileSz + TileGp) + TileSz,
-      StartY + VisRow * (TileSz + TileGp) + TileSz
+      StartX + P.Col * (TileSz + TileGp) + TileW,
+      StartY + VisRow * (TileSz + TileGp) + TileH
     );
     if PtInRect(R, Point(X, Y)) then
     begin
-      FSelectedTileIndex := I;
+      FFocusOnTabs := False;
+      FSelectedTileIndex := P.Index;
       if Button = mbRight then
-        OpenAddOrEditDialog(I < GetCurrentItemsCount)
-      else if I = GetCurrentItemsCount then
+        OpenAddOrEditDialog(not P.IsAddTile)
+      else if P.IsAddTile then
         OpenAddOrEditDialog(False)
       else
         LaunchSelected;
@@ -1767,14 +2004,17 @@ end;
 procedure TMainForm.PaintBoxUIPaint(Sender: TObject);
 var
   C: TCanvas;
-  W, H, I, Col, Row, VisRow, Cols, VisRows, TotalRows, StartX, StartY, TotalItems, IconX, IconY, TextX: Integer;
-  TileSz, TileGp, IconSz, TitleFontSz, IconTopPad, TitleBottomOff: Integer;
+  W, H, I, VisRow, Cols, VisRows, TotalRows, StartX, StartY, IconX, IconY, TextX: Integer;
+  TileSz, TileGp, IconSz, EffIconSz, TileW, TileH, TitleFontSz, IconTopPad, TitleBottomOff: Integer;
   CurX, TabW, ClockW, ClockX, ClockY, DateW, ExitW, SetW, AddCatW, StatusX, NetTxtW, PadTxtW: Integer;
   AvailTabsW, UsedTabsW, FirstVisTab, LastVisTab, TabCount: Integer;
   TabWidths: array of Integer;
   R, IconR: TRect;
   Item: TLauncherItem;
-  HeaderHint, DisplayTitle, GlyphStr, AddCatStr, SettingsStr, ExitStr, NetStr, PadStr: string;
+  Placements: TBentoPlacementArray;
+  P: TBentoPlacement;
+  HasCover, IsSelected: Boolean;
+  HeaderHint, DisplayTitle, SubStr, GlyphStr, AddCatStr, SettingsStr, ExitStr, NetStr, PadStr: string;
   FocusCol, ReorderCol: TColor;
 begin
   RebuildTileGlassIfNeeded;
@@ -1884,7 +2124,6 @@ begin
       PadTxtW := C.TextWidth(PadStr);
       StatusX := StatusX - PadTxtW;
       DrawOutlinedText(C, StatusX, 40, PadStr, FocusCol);
-      // Tiny clean gamepad glyph
       C.Brush.Style := bsSolid;
       C.Brush.Color := FocusCol;
       C.Pen.Color := clBlack;
@@ -1915,7 +2154,6 @@ begin
     TabWidths[I] := TabW;
   end;
 
-  // Compute visible horizontal window centered on FActiveTabIndex so unlimited categories never overlap
   AvailTabsW := W - 128 - AddCatW - 24;
   if AvailTabsW < 240 then AvailTabsW := 240;
 
@@ -1935,7 +2173,6 @@ begin
       LastVisTab := FirstVisTab;
       UsedTabsW := TabWidths[FirstVisTab] + 10;
 
-      // Expand right then left symmetrically around active tab while fitting AvailTabsW - 44 (space for arrows)
       while True do
       begin
         if (LastVisTab + 1 < TabCount) and (UsedTabsW + TabWidths[LastVisTab + 1] + 10 <= AvailTabsW - 44) then
@@ -2027,33 +2264,179 @@ begin
     DrawOutlinedText(C, 64, 148, HeaderHint, clWhite);
   end;
 
-  // 4. Scalable 10-foot tile grid with vertical row scrolling
+  // 4. Resizable 10-foot Bento tile grid (1x1, 2x1, 1x2, 2x2) with full-bleed cover art
   Cols := GetGridCols;
   VisRows := GetGridVisibleRows;
   EnsureSelectedRowVisible;
   StartX := 64;
   if Length(FSubmenuStack) > 0 then StartY := 184 else StartY := 158;
-  TotalItems := GetCurrentItemsCount;
-  TotalRows := (TotalItems + 1 + Cols - 1) div Cols;
+  Placements := ComputeBentoLayout(Cols, TotalRows);
 
-  for I := 0 to TotalItems - 1 do
+  for I := 0 to High(Placements) do
   begin
-    Item := GetCurrentItem(I);
-    Col := I mod Cols;
-    Row := I div Cols;
-    VisRow := Row - FScrollRow;
-    if (VisRow < 0) or (VisRow >= VisRows) then Continue;
-    R := Rect(
-      StartX + Col * (TileSz + TileGp),
-      StartY + VisRow * (TileSz + TileGp),
-      StartX + Col * (TileSz + TileGp) + TileSz,
-      StartY + VisRow * (TileSz + TileGp) + TileSz
-    );
+    P := Placements[I];
+    VisRow := P.Row - FScrollRow;
+    if (VisRow < 0) or ((P.Row + P.RowSpan > FScrollRow + VisRows) and (not ((P.RowSpan > VisRows) and (VisRow = 0)))) then
+      Continue;
 
-    // 60% opacity tile fill + transparent RoundRect border
-    C.Draw(R.Left, R.Top, FTileGlass);
+    TileW := P.ColSpan * TileSz + (P.ColSpan - 1) * TileGp;
+    TileH := P.RowSpan * TileSz + (P.RowSpan - 1) * TileGp;
+    R := Rect(
+      StartX + P.Col * (TileSz + TileGp),
+      StartY + VisRow * (TileSz + TileGp),
+      StartX + P.Col * (TileSz + TileGp) + TileW,
+      StartY + VisRow * (TileSz + TileGp) + TileH
+    );
+    IsSelected := (not FFocusOnTabs) and (P.Index = FSelectedTileIndex);
+
+    if P.IsAddTile then
+    begin
+      C.Draw(R.Left, R.Top, FTileGlass1x1);
+      C.Brush.Style := bsClear;
+      if IsSelected then C.Pen.Color := FocusCol else C.Pen.Color := $52525B;
+      C.Pen.Width := 3;
+      C.RoundRect(R, 22, 22);
+
+      IconX := R.Left + (TileW - IconSz) div 2;
+      IconY := R.Top + IconTopPad;
+      IconR := Rect(IconX, IconY, IconX + IconSz, IconY + IconSz);
+      C.Pen.Color := $52525B;
+      C.Pen.Width := 1;
+      C.RoundRect(IconR, 20, 20);
+
+      C.Font.Size := 38;
+      C.Font.Style := [fsBold];
+      DrawOutlinedText(
+        C,
+        IconR.Left + (IconSz - C.TextWidth('+')) div 2,
+        IconR.Top + (IconSz - C.TextHeight('+')) div 2 - 2,
+        '+',
+        clWhite
+      );
+
+      C.Font.Size := TitleFontSz;
+      C.Font.Style := [fsBold];
+      DisplayTitle := I18n.T('main.addApp');
+      DrawOutlinedText(C, R.Left + (TileW - C.TextWidth(DisplayTitle)) div 2, R.Bottom - TitleBottomOff, DisplayTitle, clWhite);
+      Continue;
+    end;
+
+    Item := GetCurrentItem(P.Index);
+    HasCover := False;
+
+    if Trim(Item.CoverPath) <> '' then
+    begin
+      if (not Item.CoverLoadTried) or (Item.CachedCoverPath <> Item.CoverPath) or
+         (Item.CachedCoverW <> TileW) or (Item.CachedCoverH <> TileH) then
+      begin
+        FreeAndNil(Item.CachedCoverBitmap);
+        Item.CachedCoverPath := Item.CoverPath;
+        Item.CachedCoverW := TileW;
+        Item.CachedCoverH := TileH;
+        Item.CoverLoadTried := True;
+        Item.CachedCoverBitmap := LoadCoverToBitmap(Item.CoverPath, TileW, TileH, 22, True);
+      end;
+      HasCover := Assigned(Item.CachedCoverBitmap);
+    end;
+
+    if HasCover then
+    begin
+      C.Draw(R.Left, R.Top, Item.CachedCoverBitmap);
+    end
+    else
+    begin
+      C.Draw(R.Left, R.Top, GetTileGlassBitmap(P.ColSpan, P.RowSpan));
+
+      EffIconSz := IconSz;
+      if (P.ColSpan >= 2) and (P.RowSpan >= 2) then
+        EffIconSz := (IconSz * 145) div 100;
+      IconX := R.Left + (TileW - EffIconSz) div 2;
+      IconY := R.Top + (TileH - EffIconSz - TitleBottomOff) div 2;
+      if IconY < R.Top + 16 then IconY := R.Top + 16;
+      IconR := Rect(IconX, IconY, IconX + EffIconSz, IconY + EffIconSz);
+
+      if (Item.IconPath <> '') and (Pos('builtin:', Item.IconPath) = 1) then
+        DrawFolderCategoryIcon(C, IconR, Item.IconPath, HexToColorDef(Item.AccentColorHex, FocusCol))
+      else
+      begin
+        if (Item.IconPath <> '') and
+           ((not Item.IconLoadTried) or (Item.CachedIconPath <> Item.IconPath) or (Item.CachedIconSize <> EffIconSz)) then
+        begin
+          FreeAndNil(Item.CachedBitmap);
+          Item.CachedIconPath := Item.IconPath;
+          Item.CachedIconSize := EffIconSz;
+          Item.IconLoadTried := True;
+          Item.CachedBitmap := LoadAppIconToBitmap(Item.IconPath, EffIconSz);
+        end;
+
+        if Assigned(Item.CachedBitmap) then
+          C.Draw(IconX, IconY, Item.CachedBitmap)
+        else if Item.Kind = likSubmenu then
+          DrawFolderCategoryIcon(C, IconR, 'builtin:folder', HexToColorDef(Item.AccentColorHex, FocusCol))
+        else
+        begin
+          C.Brush.Style := bsSolid;
+          C.Brush.Color := HexToColorDef(Item.AccentColorHex, FocusCol);
+          C.Pen.Style := psClear;
+          C.RoundRect(IconR, 20, 20);
+          C.Pen.Style := psSolid;
+          C.Font.Size := 32;
+          C.Font.Style := [fsBold];
+          if Length(Item.Title) > 0 then GlyphStr := UpperCase(Copy(Item.Title, 1, 1))
+          else GlyphStr := 'A';
+          DrawOutlinedText(
+            C,
+            IconR.Left + (EffIconSz - C.TextWidth(GlyphStr)) div 2,
+            IconR.Top + (EffIconSz - C.TextHeight(GlyphStr)) div 2,
+            GlyphStr,
+            clWhite
+          );
+        end;
+      end;
+    end;
+
+    // Tile title (and subtitle on wide/large cover tiles)
+    if (P.ColSpan >= 2) and (P.RowSpan >= 2) then
+      C.Font.Size := TitleFontSz + 4
+    else
+      C.Font.Size := TitleFontSz;
+    C.Font.Style := [fsBold];
+    DisplayTitle := Item.Title;
+    if C.TextWidth(DisplayTitle) > TileW - 32 then
+    begin
+      while (Length(DisplayTitle) > 3) and (C.TextWidth(DisplayTitle + '...') > TileW - 32) do
+        Delete(DisplayTitle, Length(DisplayTitle), 1);
+      DisplayTitle := DisplayTitle + '...';
+    end;
+
+    if HasCover then
+    begin
+      if ((P.ColSpan >= 2) or (P.RowSpan >= 2)) and (Trim(Item.Subtitle) <> '') then
+      begin
+        DrawOutlinedText(C, R.Left + 18, R.Bottom - TitleBottomOff - 16, DisplayTitle, clWhite);
+        C.Font.Size := TitleFontSz - 4;
+        C.Font.Style := [];
+        SubStr := Trim(Item.Subtitle);
+        if C.TextWidth(SubStr) > TileW - 36 then
+        begin
+          while (Length(SubStr) > 3) and (C.TextWidth(SubStr + '...') > TileW - 36) do
+            Delete(SubStr, Length(SubStr), 1);
+          SubStr := SubStr + '...';
+        end;
+        DrawOutlinedText(C, R.Left + 18, R.Bottom - TitleBottomOff + 14, SubStr, $D4D4D8);
+      end
+      else
+        DrawOutlinedText(C, R.Left + 18, R.Bottom - TitleBottomOff + 4, DisplayTitle, clWhite);
+    end
+    else
+    begin
+      TextX := R.Left + (TileW - C.TextWidth(DisplayTitle)) div 2;
+      DrawOutlinedText(C, TextX, R.Bottom - TitleBottomOff, DisplayTitle, clWhite);
+    end;
+
+    // Tile border (accent focus ring / amber reorder ring / subtle resting border)
     C.Brush.Style := bsClear;
-    if (not FFocusOnTabs) and (I = FSelectedTileIndex) then
+    if IsSelected then
     begin
       if FReorderMode then
       begin
@@ -2063,112 +2446,15 @@ begin
       else
       begin
         C.Pen.Color := FocusCol;
-        C.Pen.Width := 3;
+        C.Pen.Width := 4;
       end;
     end
     else
     begin
       C.Pen.Color := $52525B;
-      C.Pen.Width := 3;
+      C.Pen.Width := 2;
     end;
     C.RoundRect(R, 22, 22);
-
-    IconX := R.Left + (TileSz - IconSz) div 2;
-    IconY := R.Top + IconTopPad;
-    IconR := Rect(IconX, IconY, IconX + IconSz, IconY + IconSz);
-
-    if (Item.IconPath <> '') and (Pos('builtin:', Item.IconPath) = 1) then
-      DrawFolderCategoryIcon(C, IconR, Item.IconPath, HexToColorDef(Item.AccentColorHex, FocusCol))
-    else
-    begin
-      if (Item.IconPath <> '') and
-         ((not Item.IconLoadTried) or (Item.CachedIconPath <> Item.IconPath) or (Item.CachedIconSize <> IconSz)) then
-      begin
-        FreeAndNil(Item.CachedBitmap);
-        Item.CachedIconPath := Item.IconPath;
-        Item.CachedIconSize := IconSz;
-        Item.IconLoadTried := True;
-        Item.CachedBitmap := LoadAppIconToBitmap(Item.IconPath, IconSz);
-      end;
-
-      if Assigned(Item.CachedBitmap) then
-        C.Draw(IconX, IconY, Item.CachedBitmap)
-      else if Item.Kind = likSubmenu then
-        DrawFolderCategoryIcon(C, IconR, 'builtin:folder', HexToColorDef(Item.AccentColorHex, FocusCol))
-      else
-      begin
-        C.Brush.Style := bsSolid;
-        C.Brush.Color := HexToColorDef(Item.AccentColorHex, FocusCol);
-        C.Pen.Style := psClear;
-        C.RoundRect(IconR, 20, 20);
-        C.Pen.Style := psSolid;
-        C.Font.Size := 32;
-        C.Font.Style := [fsBold];
-        if Length(Item.Title) > 0 then GlyphStr := UpperCase(Copy(Item.Title, 1, 1))
-        else GlyphStr := 'A';
-        DrawOutlinedText(
-          C,
-          IconR.Left + (IconSz - C.TextWidth(GlyphStr)) div 2,
-          IconR.Top + (IconSz - C.TextHeight(GlyphStr)) div 2,
-          GlyphStr,
-          clWhite
-        );
-      end;
-    end;
-
-    C.Font.Size := TitleFontSz;
-    C.Font.Style := [fsBold];
-    DisplayTitle := Item.Title;
-    if C.TextWidth(DisplayTitle) > TileSz - 22 then
-    begin
-      while (Length(DisplayTitle) > 3) and (C.TextWidth(DisplayTitle + '...') > TileSz - 22) do
-        Delete(DisplayTitle, Length(DisplayTitle), 1);
-      DisplayTitle := DisplayTitle + '...';
-    end;
-    TextX := R.Left + (TileSz - C.TextWidth(DisplayTitle)) div 2;
-    DrawOutlinedText(C, TextX, R.Bottom - TitleBottomOff, DisplayTitle, clWhite);
-  end;
-
-  // Square "Add App" tile at 60% opacity (drawn only if its row is visible)
-  Col := TotalItems mod Cols;
-  Row := TotalItems div Cols;
-  VisRow := Row - FScrollRow;
-  if (VisRow >= 0) and (VisRow < VisRows) then
-  begin
-    R := Rect(
-      StartX + Col * (TileSz + TileGp),
-      StartY + VisRow * (TileSz + TileGp),
-      StartX + Col * (TileSz + TileGp) + TileSz,
-      StartY + VisRow * (TileSz + TileGp) + TileSz
-    );
-    C.Draw(R.Left, R.Top, FTileGlass);
-    C.Brush.Style := bsClear;
-    if (not FFocusOnTabs) and (TotalItems = FSelectedTileIndex) then C.Pen.Color := FocusCol
-    else C.Pen.Color := $52525B;
-    C.Pen.Width := 3;
-    C.RoundRect(R, 22, 22);
-
-    IconX := R.Left + (TileSz - IconSz) div 2;
-    IconY := R.Top + IconTopPad;
-    IconR := Rect(IconX, IconY, IconX + IconSz, IconY + IconSz);
-    C.Pen.Color := $52525B;
-    C.Pen.Width := 1;
-    C.RoundRect(IconR, 20, 20);
-
-    C.Font.Size := 38;
-    C.Font.Style := [fsBold];
-    DrawOutlinedText(
-      C,
-      IconR.Left + (IconSz - C.TextWidth('+')) div 2,
-      IconR.Top + (IconSz - C.TextHeight('+')) div 2 - 2,
-      '+',
-      clWhite
-    );
-
-    C.Font.Size := TitleFontSz;
-    C.Font.Style := [fsBold];
-    DisplayTitle := I18n.T('main.addApp');
-    DrawOutlinedText(C, R.Left + (TileSz - C.TextWidth(DisplayTitle)) div 2, R.Bottom - TitleBottomOff, DisplayTitle, clWhite);
   end;
 
   // Subtle vertical scroll indicators if grid has more rows than fit on screen

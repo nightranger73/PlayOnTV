@@ -9,6 +9,7 @@ uses
   Windows, ActiveX, ComObj, ShlObj, ShellAPI, Registry,
   {$ENDIF}
   Classes, SysUtils, Types, IniFiles, Graphics, LCLType, Process, FileUtil,
+  IntfGraphics, GraphType, FPImage,
   fpjson, jsonparser,
   uTypes;
 
@@ -30,11 +31,27 @@ type
   end;
   TDiscoveredBrowserArray = array of TDiscoveredBrowser;
 
+  TCoverSearchCandidate = record
+    Title: string;
+    Source: string;
+    AspectLabel: string;
+    RecommendedSize: string;
+    ImageUrl: string;
+    LocalPath: string;
+  end;
+  TCoverSearchCandidateArray = array of TCoverSearchCandidate;
+
 function DiscoverInstalledApps: TDiscoveredAppArray;
 function DiscoverInstalledBrowsers: TDiscoveredBrowserArray;
 function ResolveLinuxIconPath(const IconNameOrPath: string): string;
 function FetchPWAIconForUrl(const SiteURL, CacheDir: string): string;
 function LoadAppIconToBitmap(const IconPath: string; TargetSize: Integer): Graphics.TBitmap;
+function LoadCoverToBitmap(const CoverPath: string; TargetW, TargetH: Integer;
+  CornerRadius: Integer = 22; AddBottomScrim: Boolean = True): Graphics.TBitmap;
+function DiscoverGalleryCovers(const FilterQuery: string): TCoverSearchCandidateArray;
+function SearchOnlineCovers(const Query, SourceFilter: string): TCoverSearchCandidateArray;
+function DownloadCoverPreviewToTemp(const ImageUrl: string): string;
+function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string): string;
 
 implementation
 
@@ -957,6 +974,498 @@ begin
   finally
     Pic.Free;
   end;
+end;
+
+function LoadCoverToBitmap(const CoverPath: string; TargetW, TargetH: Integer;
+  CornerRadius: Integer = 22; AddBottomScrim: Boolean = True): Graphics.TBitmap;
+var
+  CleanPath, Ext, TempPng, RsvgBin: string;
+  Pic: TPicture;
+  Proc: TProcess;
+  TmpBmp: Graphics.TBitmap;
+  SrcIntf, DstIntf: TLazIntfImage;
+  Desc: TRawImageDescription;
+  SrcW, SrcH, DrawW, DrawH, OffX, OffY: Integer;
+  X, Y, DX, DY, Rad, ScrimStartY, ScrimH, Keep: Integer;
+  Inside: Boolean;
+  FPCol, TransCol: TFPColor;
+begin
+  Result := nil;
+  if (Trim(CoverPath) = '') or (TargetW <= 4) or (TargetH <= 4) then Exit;
+
+  CleanPath := Trim(CoverPath);
+  if not FileExists(CleanPath) then
+    CleanPath := ResolveAssetPath(CleanPath);
+  if (CleanPath = '') or (not FileExists(CleanPath)) then Exit;
+
+  Ext := LowerCase(ExtractFileExt(CleanPath));
+  if (Ext <> '.svg') and ((not IsSupportedPictureExt(Ext)) or (not VerifyPictureMagicBytes(CleanPath, Ext))) then
+    Exit;
+
+  Pic := TPicture.Create;
+  try
+    try
+      if Ext = '.svg' then
+      begin
+        TempPng := GetTempDir(False) + 'tvl_cover_' + SimplePathHash(CleanPath) + '_' +
+          IntToStr(TargetW) + 'x' + IntToStr(TargetH) + '.png';
+        if not FileExists(TempPng) then
+        begin
+          RsvgBin := FindDefaultExecutablePath('rsvg-convert');
+          if RsvgBin <> '' then
+          begin
+            Proc := TProcess.Create(nil);
+            try
+              Proc.Executable := RsvgBin;
+              Proc.Parameters.Add('-w'); Proc.Parameters.Add(IntToStr(TargetW));
+              Proc.Parameters.Add('-h'); Proc.Parameters.Add(IntToStr(TargetH));
+              Proc.Parameters.Add('-o'); Proc.Parameters.Add(TempPng);
+              Proc.Parameters.Add(CleanPath);
+              Proc.Options := [poWaitOnExit, poNoConsole];
+              Proc.Execute;
+            finally
+              Proc.Free;
+            end;
+          end;
+        end;
+        if FileExists(TempPng) and VerifyPictureMagicBytes(TempPng, '.png') then
+          Pic.LoadFromFile(TempPng);
+      end
+      else
+        Pic.LoadFromFile(CleanPath);
+
+      SrcW := Pic.Width;
+      SrcH := Pic.Height;
+      if (SrcW <= 0) or (SrcH <= 0) then Exit;
+
+      // Aspect-fill center-crop draw into TmpBmp
+      if (Int64(SrcW) * TargetH) >= (Int64(TargetW) * SrcH) then
+      begin
+        DrawH := TargetH;
+        DrawW := (Int64(SrcW) * TargetH) div SrcH;
+      end
+      else
+      begin
+        DrawW := TargetW;
+        DrawH := (Int64(SrcH) * TargetW) div SrcW;
+      end;
+      if DrawW < TargetW then DrawW := TargetW;
+      if DrawH < TargetH then DrawH := TargetH;
+      OffX := (TargetW - DrawW) div 2;
+      OffY := (TargetH - DrawH) div 2;
+
+      TmpBmp := Graphics.TBitmap.Create;
+      try
+        TmpBmp.PixelFormat := pf32bit;
+        TmpBmp.SetSize(TargetW, TargetH);
+        TmpBmp.Canvas.Brush.Color := $121216;
+        TmpBmp.Canvas.FillRect(0, 0, TargetW, TargetH);
+        TmpBmp.Canvas.StretchDraw(Types.Rect(OffX, OffY, OffX + DrawW, OffY + DrawH), Pic.Graphic);
+
+        SrcIntf := TmpBmp.CreateIntfImage;
+        DstIntf := TLazIntfImage.Create(0, 0);
+        try
+          Desc.Init_BPP32_B8G8R8A8_BIO_TTB(TargetW, TargetH);
+          DstIntf.DataDescription := Desc;
+          DstIntf.CreateData;
+
+          TransCol.Red := 0;
+          TransCol.Green := 0;
+          TransCol.Blue := 0;
+          TransCol.Alpha := 0;
+
+          Rad := CornerRadius;
+          if Rad > TargetW div 2 then Rad := TargetW div 2;
+          if Rad > TargetH div 2 then Rad := TargetH div 2;
+          ScrimStartY := (TargetH * 46) div 100;
+          ScrimH := TargetH - ScrimStartY;
+          if ScrimH < 1 then ScrimH := 1;
+
+          for Y := 0 to TargetH - 1 do
+            for X := 0 to TargetW - 1 do
+            begin
+              Inside := True;
+              if Rad > 0 then
+              begin
+                if (X < Rad) and (Y < Rad) then
+                begin DX := Rad - X; DY := Rad - Y; Inside := DX * DX + DY * DY <= Rad * Rad; end
+                else if (X >= TargetW - Rad) and (Y < Rad) then
+                begin DX := X - (TargetW - 1 - Rad); DY := Rad - Y; Inside := DX * DX + DY * DY <= Rad * Rad; end
+                else if (X < Rad) and (Y >= TargetH - Rad) then
+                begin DX := Rad - X; DY := Y - (TargetH - 1 - Rad); Inside := DX * DX + DY * DY <= Rad * Rad; end
+                else if (X >= TargetW - Rad) and (Y >= TargetH - Rad) then
+                begin DX := X - (TargetW - 1 - Rad); DY := Y - (TargetH - 1 - Rad); Inside := DX * DX + DY * DY <= Rad * Rad; end;
+              end;
+
+              if Inside then
+              begin
+                FPCol := SrcIntf.Colors[X, Y];
+                FPCol.Alpha := $FFFF;
+                if AddBottomScrim and (Y > ScrimStartY) then
+                begin
+                  Keep := 256 - ((210 * (Y - ScrimStartY)) div ScrimH);
+                  if Keep < 40 then Keep := 40;
+                  FPCol.Red := (FPCol.Red * Keep) shr 8;
+                  FPCol.Green := (FPCol.Green * Keep) shr 8;
+                  FPCol.Blue := (FPCol.Blue * Keep) shr 8;
+                end;
+                DstIntf.Colors[X, Y] := FPCol;
+              end
+              else
+                DstIntf.Colors[X, Y] := TransCol;
+            end;
+
+          Result := Graphics.TBitmap.Create;
+          Result.LoadFromIntfImage(DstIntf);
+        finally
+          DstIntf.Free;
+          SrcIntf.Free;
+        end;
+      finally
+        TmpBmp.Free;
+      end;
+    except
+      FreeAndNil(Result);
+    end;
+  finally
+    Pic.Free;
+  end;
+end;
+
+function UrlEncodeQuery(const S: string): string;
+var
+  I: Integer;
+  B: Byte;
+begin
+  Result := '';
+  for I := 1 to Length(S) do
+  begin
+    B := Ord(S[I]);
+    if (S[I] in ['a'..'z', 'A'..'Z', '0'..'9', '-', '_', '.', '~']) then
+      Result := Result + S[I]
+    else if S[I] = ' ' then
+      Result := Result + '+'
+    else
+      Result := Result + '%' + IntToHex(B, 2);
+  end;
+end;
+
+function FormatGalleryCoverTitle(const FileName: string): string;
+var
+  Base: string;
+  I: Integer;
+  CapNext: Boolean;
+begin
+  Base := ChangeFileExt(ExtractFileName(FileName), '');
+  if Pos('brand_', LowerCase(Base)) = 1 then
+    Delete(Base, 1, 6)
+  else if Pos('studio_', LowerCase(Base)) = 1 then
+    Delete(Base, 1, 7);
+  Base := StringReplace(Base, '_', ' ', [rfReplaceAll]);
+  Base := StringReplace(Base, '-', ' ', [rfReplaceAll]);
+  Result := '';
+  CapNext := True;
+  for I := 1 to Length(Base) do
+  begin
+    if Base[I] = ' ' then
+    begin
+      Result := Result + ' ';
+      CapNext := True;
+    end
+    else if CapNext then
+    begin
+      Result := Result + UpCase(Base[I]);
+      CapNext := False;
+    end
+    else
+      Result := Result + Base[I];
+  end;
+  Result := Trim(Result);
+end;
+
+function DiscoverGalleryCovers(const FilterQuery: string): TCoverSearchCandidateArray;
+var
+  LowFilter, UserGallery, BundledGallery, UserCovers: string;
+  Cnt: Integer;
+
+  procedure ScanDir(const DirPath, RelPrefix, SrcLabel: string);
+  var
+    SR: TSearchRec;
+    Ext, TitleStr, FullPath, RelPath: string;
+    K: Integer;
+    Dup: Boolean;
+  begin
+    if (DirPath = '') or (not DirectoryExists(DirPath)) then Exit;
+    if FindFirst(IncludeTrailingPathDelimiter(DirPath) + '*', faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if (SR.Attr and faDirectory) <> 0 then Continue;
+          Ext := LowerCase(ExtractFileExt(SR.Name));
+          if (Ext <> '.jpg') and (Ext <> '.jpeg') and (Ext <> '.png') then Continue;
+          TitleStr := FormatGalleryCoverTitle(SR.Name);
+          if TitleStr = '' then Continue;
+          if (LowFilter <> '') and (Pos(LowFilter, LowerCase(TitleStr)) = 0) and
+             (Pos(LowFilter, LowerCase(SR.Name)) = 0) then
+            Continue;
+
+          FullPath := IncludeTrailingPathDelimiter(DirPath) + SR.Name;
+          RelPath := RelPrefix + SR.Name;
+          Dup := False;
+          for K := 0 to Cnt - 1 do
+            if LowerCase(ExtractFileName(Result[K].LocalPath)) = LowerCase(SR.Name) then
+            begin
+              Dup := True;
+              Break;
+            end;
+          if Dup then Continue;
+
+          SetLength(Result, Cnt + 1);
+          Result[Cnt].Title := TitleStr;
+          Result[Cnt].Source := SrcLabel;
+          Result[Cnt].AspectLabel := 'Artistic';
+          Result[Cnt].RecommendedSize := '2x1';
+          Result[Cnt].ImageUrl := '';
+          if RelPrefix <> '' then
+            Result[Cnt].LocalPath := RelPath
+          else
+            Result[Cnt].LocalPath := FullPath;
+          Inc(Cnt);
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+    end;
+  end;
+
+begin
+  Cnt := 0;
+  SetLength(Result, 0);
+  LowFilter := LowerCase(Trim(FilterQuery));
+
+  UserGallery := GetUserDataDir + 'assets' + PathDelim + 'cover_gallery';
+  BundledGallery := FindBundledResourcePath('assets' + PathDelim + 'cover_gallery');
+  UserCovers := GetUserDataDir + 'assets' + PathDelim + 'covers';
+
+  ScanDir(UserGallery, 'assets/cover_gallery/', 'Artistic Studio');
+  if (BundledGallery <> '') and (LowerCase(BundledGallery) <> LowerCase(UserGallery)) then
+    ScanDir(BundledGallery, 'assets/cover_gallery/', 'Artistic Studio');
+  ScanDir(UserCovers, 'assets/covers/', 'Saved Covers');
+end;
+
+function SearchOnlineCovers(const Query, SourceFilter: string): TCoverSearchCandidateArray;
+var
+  CleanQ, EncQ, LowSrc, RawJson, UrlStr, NameStr, ArtUrl, ScreenUrl, AppIdStr: string;
+  Parsed: TJSONData;
+  Root, Obj: TJSONObject;
+  Arr, ScreenArr: TJSONArray;
+  I, Cnt, AppId: Integer;
+
+  procedure AddCandidate(const ATitle, ASrc, AAspect, ARecSize, AUrl: string);
+  var
+    K: Integer;
+  begin
+    if (Trim(ATitle) = '') or (Trim(AUrl) = '') then Exit;
+    for K := 0 to Cnt - 1 do
+      if Result[K].ImageUrl = AUrl then Exit;
+    SetLength(Result, Cnt + 1);
+    Result[Cnt].Title := ATitle;
+    Result[Cnt].Source := ASrc;
+    Result[Cnt].AspectLabel := AAspect;
+    Result[Cnt].RecommendedSize := ARecSize;
+    Result[Cnt].ImageUrl := AUrl;
+    Result[Cnt].LocalPath := '';
+    Inc(Cnt);
+  end;
+
+begin
+  Cnt := 0;
+  SetLength(Result, 0);
+  LowSrc := LowerCase(Trim(SourceFilter));
+  if LowSrc = '' then LowSrc := 'gallery';
+
+  if LowSrc = 'gallery' then
+  begin
+    Result := DiscoverGalleryCovers(Query);
+    Exit;
+  end;
+
+  CleanQ := Trim(Query);
+  if Length(CleanQ) < 2 then Exit;
+  EncQ := UrlEncodeQuery(CleanQ);
+
+  // 1. Steam Store Game Art (artistic key art banners & hero screens)
+  if (LowSrc = 'all') or (LowSrc = 'steam') then
+  begin
+    UrlStr := 'https://store.steampowered.com/api/storesearch/?term=' + EncQ + '&l=english&cc=US';
+    RawJson := DownloadUrlToString(UrlStr, 8);
+    if RawJson <> '' then
+    begin
+      Parsed := nil;
+      try
+        Parsed := GetJSON(RawJson);
+        if Parsed is TJSONObject then
+        begin
+          Root := TJSONObject(Parsed);
+          Arr := Root.Find('items') as TJSONArray;
+          if Assigned(Arr) then
+          begin
+            for I := 0 to Arr.Count - 1 do
+            begin
+              if I >= 6 then Break;
+              if not (Arr.Items[I] is TJSONObject) then Continue;
+              Obj := Arr.Objects[I];
+              AppId := Obj.Get('id', 0);
+              NameStr := Trim(Obj.Get('name', ''));
+              if (AppId > 0) and (NameStr <> '') then
+              begin
+                AppIdStr := IntToStr(AppId);
+                AddCandidate(
+                  NameStr + ' (Key Art)',
+                  'Steam Art',
+                  '2x1',
+                  '2x1',
+                  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + AppIdStr + '/header.jpg'
+                );
+                AddCandidate(
+                  NameStr + ' (Hero)',
+                  'Steam Art',
+                  '2x1',
+                  '2x1',
+                  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + AppIdStr + '/library_hero.jpg'
+                );
+                AddCandidate(
+                  NameStr + ' (Vertical)',
+                  'Steam Art',
+                  '1x2',
+                  '1x2',
+                  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + AppIdStr + '/library_600x900_2x.jpg'
+                );
+              end;
+            end;
+          end;
+        end;
+      except
+        // Ignore network/JSON parse errors
+      end;
+      Parsed.Free;
+    end;
+  end;
+
+  // 2. Official App & Service Logos + App Screens (software only — never movies/TV shows)
+  if (LowSrc = 'all') or (LowSrc = 'apps') or (LowSrc = 'media') then
+  begin
+    UrlStr := 'https://itunes.apple.com/search?term=' + EncQ + '&entity=software,macSoftware&limit=10';
+    RawJson := DownloadUrlToString(UrlStr, 8);
+    if RawJson <> '' then
+    begin
+      Parsed := nil;
+      try
+        Parsed := GetJSON(RawJson);
+        if Parsed is TJSONObject then
+        begin
+          Root := TJSONObject(Parsed);
+          Arr := Root.Find('results') as TJSONArray;
+          if Assigned(Arr) then
+          begin
+            for I := 0 to Arr.Count - 1 do
+            begin
+              if not (Arr.Items[I] is TJSONObject) then Continue;
+              Obj := Arr.Objects[I];
+              NameStr := Trim(Obj.Get('trackName', ''));
+              ArtUrl := Trim(Obj.Get('artworkUrl512', ''));
+              if ArtUrl = '' then ArtUrl := Trim(Obj.Get('artworkUrl100', ''));
+              if (NameStr <> '') and (ArtUrl <> '') then
+              begin
+                ArtUrl := StringReplace(ArtUrl, '100x100bb', '512x512bb', [rfReplaceAll]);
+                ArtUrl := StringReplace(ArtUrl, '100x100', '512x512', [rfReplaceAll]);
+                AddCandidate(NameStr, 'App Logo', '1x1', '1x1', ArtUrl);
+              end;
+
+              ScreenArr := Obj.Find('screenshotUrls') as TJSONArray;
+              if Assigned(ScreenArr) and (ScreenArr.Count > 0) and (NameStr <> '') then
+              begin
+                ScreenUrl := Trim(ScreenArr.Strings[0]);
+                if ScreenUrl <> '' then
+                  AddCandidate(NameStr + ' (Screen)', 'App Screen', '2x1', '2x1', ScreenUrl);
+              end;
+            end;
+          end;
+        end;
+      except
+        // Ignore network/JSON parse errors
+      end;
+      Parsed.Free;
+    end;
+  end;
+end;
+
+function DownloadCoverPreviewToTemp(const ImageUrl: string): string;
+var
+  CleanUrl, LowUrl, Ext, CacheDir, OutFile: string;
+begin
+  Result := '';
+  CleanUrl := Trim(ImageUrl);
+  LowUrl := LowerCase(CleanUrl);
+  if (Pos('http://', LowUrl) <> 1) and (Pos('https://', LowUrl) <> 1) then Exit;
+
+  Ext := LowerCase(ExtractFileExt(CleanUrl));
+  if Pos('?', Ext) > 0 then Ext := Copy(Ext, 1, Pos('?', Ext) - 1);
+  if (Ext <> '.png') and (Ext <> '.jpg') and (Ext <> '.jpeg') then
+    Ext := '.jpg';
+
+  CacheDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_cover_previews';
+  ForceDirectories(CacheDir);
+  OutFile := IncludeTrailingPathDelimiter(CacheDir) + 'prev_' + SimplePathHash(CleanUrl) + Ext;
+
+  if FileExists(OutFile) and (FileUtil.FileSize(OutFile) > 256) then
+    Exit(OutFile);
+
+  if DownloadUrlToFile(CleanUrl, OutFile, 8) and
+     (FileUtil.FileSize(OutFile) > 256) and
+     VerifyPictureMagicBytes(OutFile, Ext) then
+    Result := OutFile
+  else if FileExists(OutFile) then
+    SysUtils.DeleteFile(OutFile);
+end;
+
+function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string): string;
+var
+  CleanUrl, LowUrl, SafeHint, Ext, CoversDir, OutFile: string;
+  I: Integer;
+begin
+  Result := '';
+  CleanUrl := Trim(ImageUrl);
+  LowUrl := LowerCase(CleanUrl);
+  if (Pos('http://', LowUrl) <> 1) and (Pos('https://', LowUrl) <> 1) then Exit;
+
+  SafeHint := '';
+  for I := 1 to Length(ItemHint) do
+    if ItemHint[I] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '-'] then
+      SafeHint := SafeHint + ItemHint[I]
+    else if ItemHint[I] = ' ' then
+      SafeHint := SafeHint + '_';
+  if Length(SafeHint) > 28 then SafeHint := Copy(SafeHint, 1, 28);
+  if SafeHint = '' then SafeHint := 'cover';
+
+  Ext := LowerCase(ExtractFileExt(CleanUrl));
+  if Pos('?', Ext) > 0 then Ext := Copy(Ext, 1, Pos('?', Ext) - 1);
+  if (Ext <> '.png') and (Ext <> '.jpg') and (Ext <> '.jpeg') then
+    Ext := '.jpg';
+
+  CoversDir := GetUserDataDir + 'assets' + PathDelim + 'covers';
+  ForceDirectories(CoversDir);
+  OutFile := IncludeTrailingPathDelimiter(CoversDir) +
+    SafeHint + '_' + SimplePathHash(CleanUrl) + Ext;
+
+  if DownloadUrlToFile(CleanUrl, OutFile, 12) and
+     (FileUtil.FileSize(OutFile) > 256) and
+     VerifyPictureMagicBytes(OutFile, Ext) then
+  begin
+    Result := 'assets/covers/' + ExtractFileName(OutFile);
+  end
+  else if FileExists(OutFile) then
+    SysUtils.DeleteFile(OutFile);
 end;
 
 procedure SortDiscoveredAppsAZ(var Apps: TDiscoveredAppArray);

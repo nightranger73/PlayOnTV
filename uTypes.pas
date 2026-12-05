@@ -51,6 +51,8 @@ type
     PwaURL: string;
     PwaBrowser: string;
     PwaIsolatedProfile: Boolean;
+    TileSize: string;
+    CoverPath: string;
     IconPath: string;
     AccentColorHex: string;
     InputPolicy: TInputPolicy;
@@ -59,6 +61,11 @@ type
     CachedIconPath: string;
     CachedIconSize: Integer;
     IconLoadTried: Boolean;
+    CachedCoverBitmap: TBitmap;
+    CachedCoverPath: string;
+    CachedCoverW: Integer;
+    CachedCoverH: Integer;
+    CoverLoadTried: Boolean;
     Children: array of TLauncherItem;
     constructor Create;
     destructor Destroy; override;
@@ -109,6 +116,9 @@ type
     function SaveToFile(const FileName: string): Boolean;
   end;
 
+function NormalizeTileSize(const S: string): string;
+function CycleTileSize(const Current: string; Delta: Integer = 1): string;
+procedure GetTileSpan(const ATileSize: string; out ColSpan, RowSpan: Integer);
 function HexToColorDef(const HexStr: string; DefaultColor: TColor): TColor;
 function GetKillBrowserSignalFile: string;
 function GetVirtualKeyboardSignalFile: string;
@@ -124,6 +134,63 @@ function GetFolderCategoryLabel(Index: Integer): string;
 begin
   if (Index < 0) or (Index > High(FolderCategoryDefs)) then Exit('');
   Result := I18n.T(FolderCategoryDefs[Index].LabelKey);
+end;
+
+function NormalizeTileSize(const S: string): string;
+var
+  Clean: string;
+begin
+  Clean := LowerCase(Trim(S));
+  if (Clean = '2x1') or (Clean = '1x2') or (Clean = '2x2') then
+    Result := Clean
+  else
+    Result := '1x1';
+end;
+
+function CycleTileSize(const Current: string; Delta: Integer = 1): string;
+const
+  Sizes: array[0..3] of string = ('1x1', '2x1', '1x2', '2x2');
+var
+  Idx, I: Integer;
+  Norm: string;
+begin
+  Norm := NormalizeTileSize(Current);
+  Idx := 0;
+  for I := 0 to 3 do
+    if Sizes[I] = Norm then
+    begin
+      Idx := I;
+      Break;
+    end;
+  Idx := ((Idx + Delta) mod 4 + 4) mod 4;
+  Result := Sizes[Idx];
+end;
+
+procedure GetTileSpan(const ATileSize: string; out ColSpan, RowSpan: Integer);
+var
+  Norm: string;
+begin
+  Norm := NormalizeTileSize(ATileSize);
+  if Norm = '2x1' then
+  begin
+    ColSpan := 2;
+    RowSpan := 1;
+  end
+  else if Norm = '1x2' then
+  begin
+    ColSpan := 1;
+    RowSpan := 2;
+  end
+  else if Norm = '2x2' then
+  begin
+    ColSpan := 2;
+    RowSpan := 2;
+  end
+  else
+  begin
+    ColSpan := 1;
+    RowSpan := 1;
+  end;
 end;
 
 function GetKillBrowserSignalFile: string;
@@ -348,6 +415,8 @@ begin
   ForceDirectories(UserDir + 'assets');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'pwa_icons');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'custom_icons');
+  ForceDirectories(UserDir + 'assets' + PathDelim + 'covers');
+  ForceDirectories(UserDir + 'assets' + PathDelim + 'cover_gallery');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'wallpapers');
 
   // Seed missing bundled assets (wallpapers, AntiMicroX profile, icons) into user data folder
@@ -432,6 +501,8 @@ begin
   Result.Add('pwaUrl', Item.PwaURL);
   Result.Add('pwaBrowser', Item.PwaBrowser);
   Result.Add('pwaIsolatedProfile', Item.PwaIsolatedProfile);
+  Result.Add('tileSize', Item.TileSize);
+  Result.Add('coverPath', Item.CoverPath);
   Result.Add('iconPath', Item.IconPath);
   Result.Add('accentColor', Item.AccentColorHex);
   Result.Add('inputPolicy', PolicyToStr(Item.InputPolicy));
@@ -458,6 +529,8 @@ begin
   Result.PwaURL := Obj.Get('pwaUrl', '');
   Result.PwaBrowser := Obj.Get('pwaBrowser', 'chromium');
   Result.PwaIsolatedProfile := Obj.Get('pwaIsolatedProfile', True);
+  Result.TileSize := NormalizeTileSize(Obj.Get('tileSize', '1x1'));
+  Result.CoverPath := Obj.Get('coverPath', '');
   Result.IconPath := Obj.Get('iconPath', '');
   Result.AccentColorHex := Obj.Get('accentColor', '#38bdf8');
   Result.InputPolicy := ParsePolicy(Obj.Get('inputPolicy', 'suspend'));
@@ -476,12 +549,19 @@ constructor TLauncherItem.Create;
 begin
   inherited Create;
   AccentColorHex := '#38bdf8';
+  TileSize := '1x1';
+  CoverPath := '';
   PwaBrowser := 'chromium';
   PwaIsolatedProfile := True;
   InputPolicy := ipSuspendInput;
   CachedIconPath := '';
   CachedIconSize := 0;
   IconLoadTried := False;
+  CachedCoverBitmap := nil;
+  CachedCoverPath := '';
+  CachedCoverW := 0;
+  CachedCoverH := 0;
+  CoverLoadTried := False;
 end;
 
 destructor TLauncherItem.Destroy;
@@ -489,6 +569,7 @@ var
   I: Integer;
 begin
   FreeAndNil(CachedBitmap);
+  FreeAndNil(CachedCoverBitmap);
   for I := 0 to High(Children) do
     Children[I].Free;
   inherited Destroy;
@@ -500,6 +581,11 @@ begin
   CachedIconPath := '';
   CachedIconSize := 0;
   IconLoadTried := False;
+  FreeAndNil(CachedCoverBitmap);
+  CachedCoverPath := '';
+  CachedCoverW := 0;
+  CachedCoverH := 0;
+  CoverLoadTried := False;
 end;
 
 procedure TLauncherItem.AddChild(Child: TLauncherItem);
@@ -768,7 +854,7 @@ begin
   SL := TStringList.Create;
   try
     Root.Add('appName', 'PlayOnTV');
-    Root.Add('version', '1.3.0');
+    Root.Add('version', '1.4.0');
 
     SetObj := TJSONObject.Create;
     SetObj.Add('language', Settings.Language);

@@ -20,7 +20,7 @@ type
     naUp, naDown, naLeft, naRight,
     naConfirm, naBack,
     naPrevTab, naNextTab,
-    naOptions, naReorder, naDelete, naNewCategory, naSettings, naPowerMenu,
+    naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4,
     naKillExternalApp, naReturnToLauncher, naVirtualKeyboard
   );
@@ -559,6 +559,7 @@ begin
           if (XState.Gamepad.wButtons and $0020) <> 0 then NormButtons := NormButtons or 64;  // Back
           if (XState.Gamepad.wButtons and $0010) <> 0 then NormButtons := NormButtons or 128; // Start
           if (XState.Gamepad.wButtons and $0040) <> 0 then NormButtons := NormButtons or 256; // L3
+          if (XState.Gamepad.wButtons and $0080) <> 0 then NormButtons := NormButtons or 512; // R3
 
           DirUp := ((XState.Gamepad.wButtons and $0001) <> 0) or (XState.Gamepad.sThumbLY > 16000);
           DirDown := ((XState.Gamepad.wButtons and $0002) <> 0) or (XState.Gamepad.sThumbLY < -16000);
@@ -770,6 +771,8 @@ begin
     if FModalPaused then begin FLastGamepadButtons := NormButtons; Exit; end;
     if ((NormButtons and 256) <> 0) and ((FLastGamepadButtons and 256) = 0) then
       if Assigned(FOnNavAction) then FOnNavAction(Self, naReorder);
+    if ((NormButtons and 512) <> 0) and ((FLastGamepadButtons and 512) = 0) then
+      if Assigned(FOnNavAction) then FOnNavAction(Self, naResizeTile);
 
     FLastGamepadButtons := NormButtons;
   end;
@@ -827,6 +830,7 @@ begin
               6: lAction := naSettings;
               7: lAction := naPowerMenu;
               9: lAction := naReorder;
+              10: lAction := naResizeTile;
             end;
             if (lAction <> naNone) and Assigned(FOnNavAction) then
               FOnNavAction(Self, lAction);
@@ -971,6 +975,7 @@ begin
     Ord('E'): begin SetActiveMode(idmKeyboard); lAction := naNextTab; end;
     Ord('M'): begin SetActiveMode(idmKeyboard); lAction := naOptions; end;
     Ord('R'): begin SetActiveMode(idmKeyboard); lAction := naReorder; end;
+    Ord('T'): begin SetActiveMode(idmKeyboard); lAction := naResizeTile; end;
     VK_DELETE: begin SetActiveMode(idmKeyboard); lAction := naDelete; end;
     Ord('C'): begin SetActiveMode(idmKeyboard); lAction := naNewCategory; end;
     Ord('S'): begin SetActiveMode(idmKeyboard); lAction := naSettings; end;
@@ -1001,6 +1006,8 @@ begin
       begin SetActiveMode(idmRemote); lAction := naPowerMenu; end;
     VK_F5:
       begin SetActiveMode(idmRemote); lAction := naReorder; end;
+    VK_F6:
+      begin SetActiveMode(idmRemote); lAction := naResizeTile; end;
   end;
 
   if lAction <> naNone then
