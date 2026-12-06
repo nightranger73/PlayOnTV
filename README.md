@@ -5,9 +5,9 @@
 A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
 
 ## Features
-- **10-Foot Resizable Bento Tile Grid (v1.4.0)**: Fullscreen dense Bento grid with per-tile sizes (`1x1`, `2x1`, `1x2`, `2x2`), 2D spatial D-pad/arrow navigation, customizable categories, submenus, wallpapers, tile scale, accent color, target TV monitor, and discreet header status indicators (date, network, gamepad).
-- **Full-Bleed Cover Art & Online Cover Studio**: Displays edge-to-edge cover artwork with gradient scrims directly on tiles; search and download official game/media covers online (Steam Store + Apple Media) or import local PNG/JPG images from inside the 10-foot editor.
-- **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles).
+- **10-Foot Resizable Bento Tile Grid (v1.4.3)**: Fullscreen dense Bento grid with per-tile sizes (`1x1`, `2x1`, `1x2`, `2x2`), 2D spatial D-pad/arrow navigation, customizable categories, submenus, wallpapers, tile scale, accent color, target TV monitor, and discreet header status indicators (date, network, gamepad).
+- **Full-Bleed Cover Art & Online Image Search Studio**: Displays edge-to-edge cover artwork with gradient scrims directly on tiles; browse a 3×2 visual thumbnail preview grid with dedicated **Logo** (`<name> logo`), **Banner** (`<name> banner`), **Icon** (`<name> icon`), and **Gallery** tabs (all navigable via gamepad D-Pad/LB/RB, keyboard arrows/Q/E, and mouse), or import local PNG/JPG images from inside the 10-foot editor.
+- **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles), with selectable input handling: native suspend, built-in **AntiMicroX Mouse & Keyboard (PWA Profile)** emulation, or a custom `.amgp` profile.
 - **Web Apps (PWA) with Gamepad Mouse**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and automatic [**AntiMicroX**](https://github.com/AntiMicroX/antimicrox) gamepad-to-mouse control.
 - **10-Foot Virtual Keyboard**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch.
 - **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
@@ -29,7 +29,7 @@ Download the latest package for your system from the **Releases** page:
 
 ## Controls & Shortcuts
 - **Arrows / D-Pad + Enter / A**: 2D spatial navigation across Bento tiles (press **Up** from the top row to focus category tabs) and launch apps, open submenus, or trigger **Add App**.
-- **T** / **R3** (Gamepad) / **F6** (or click the top-right size badge): Cycle the focused tile size (`1x1` → `2x1` → `1x2` → `2x2`).
+- **T** / **R3** (Gamepad) / **F6**: Cycle the focused tile size (`1x1` → `2x1` → `1x2` → `2x2`).
 - **Q / E**, **Tab**, **LB / RB**, or **CH- / CH+**: Switch category tabs.
 - **R** / **L3** (Gamepad) / **F5**: Toggle **Reorder Mode** (move tiles with Arrows/D-Pad, move a tile to another category with **Q / E** or **LB / RB**, or reorder category tabs when focused).
 - **M**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**) with **Tile Size** and **Online Cover Studio**.

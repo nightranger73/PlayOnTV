@@ -1326,7 +1326,7 @@ begin
 
   if (Item.InputPolicy = ipAntiMicroX) and (Trim(Item.AntiMicroXProfile) <> '') then
     FActiveAntiMicroXProfile := Trim(Item.AntiMicroXProfile)
-  else if (Item.Kind = likPWA) or (Item.InputPolicy = ipAntiMicroX) then
+  else if (Item.Kind = likPWA) or (Item.InputPolicy = ipPWA) or (Item.InputPolicy = ipAntiMicroX) then
     FActiveAntiMicroXProfile := 'assets/antimicrox_pwa.gamecontroller.amgp'
   else
     FActiveAntiMicroXProfile := '';
@@ -1334,7 +1334,7 @@ begin
   PaintBoxUI.Invalidate;
   Application.ProcessMessages;
 
-  FInputMgr.SetExternalAppRunning(True, Item.Kind = likPWA);
+  FInputMgr.SetExternalAppRunning(True, (Item.Kind = likPWA) or (Item.InputPolicy = ipPWA));
   {$IFDEF WINDOWS}
   // Allow the newly launched app to take foreground focus without flashing the desktop first.
   if HandleAllocated then

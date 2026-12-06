@@ -1070,7 +1070,7 @@ begin
   RequestedProfile := '';
   if (Item.InputPolicy = ipAntiMicroX) and (Trim(Item.AntiMicroXProfile) <> '') then
     RequestedProfile := Trim(Item.AntiMicroXProfile)
-  else if (Item.Kind = likPWA) or (Item.InputPolicy = ipAntiMicroX) then
+  else if (Item.Kind = likPWA) or (Item.InputPolicy = ipPWA) or (Item.InputPolicy = ipAntiMicroX) then
     RequestedProfile := DEFAULT_PWA_ANTIMICROX_PROFILE;
 
   if RequestedProfile <> '' then

@@ -326,7 +326,8 @@ begin
   SetTranslation('editor.promptPwaName', 'Service / Web App Name');
   SetTranslation('editor.promptSubmenuName', 'Submenu / Folder Name');
   SetTranslation('editor.policySuspend', 'Suspend Launcher (Native Kodi/Steam)');
-  SetTranslation('editor.policyAmx', 'Suspend Launcher + AntiMicroX Profile');
+  SetTranslation('editor.policyPwaMouse', 'Suspend + AntiMicroX Mouse & Keyboard (PWA Profile)');
+  SetTranslation('editor.policyAmx', 'Suspend + Custom AntiMicroX Profile (.amgp)');
   SetTranslation('editor.pwaFetching', 'Extracting icon from website...');
   SetTranslation('editor.pwaFetchOk', 'PWA icon extracted: {file}');
   SetTranslation('editor.pwaFetchFail', 'Could not extract website icon (you can choose a local file).');

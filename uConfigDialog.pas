@@ -2305,7 +2305,7 @@ end;
 function TItemEditor10FootForm.GetLastFieldRow: Integer;
 begin
   case FTabIndex of
-    0: if FAppPolicyIdx = 1 then Result := 8 else Result := 7;
+    0: if FAppPolicyIdx = 2 then Result := 8 else Result := 7;
     1: Result := 8;
     else Result := 3;
   end;
@@ -2496,8 +2496,8 @@ begin
       4: CycleEditorTileSize(1);
       5: OpenCoverBrowserPicker;
       6: BrowseLocalIcon(FAppIcon);
-      7: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2;
-      8: if FAppPolicyIdx = 1 then RunVirtualKeyboard(I18n.T('editor.promptAmx'), FAppAMX);
+      7: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 3;
+      8: if FAppPolicyIdx = 2 then RunVirtualKeyboard(I18n.T('editor.promptAmx'), FAppAMX);
     end;
   end
   else if FTabIndex = 1 then
@@ -2575,7 +2575,7 @@ begin
         else if (FTabIndex = 0) and (FFocusRow = 4) then
           CycleEditorTileSize(-1)
         else if (FTabIndex = 0) and (FFocusRow = 7) then
-          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
+          FAppPolicyIdx := (FAppPolicyIdx + 2) mod 3
         else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx > 0) then
           Dec(FBrowserIdx)
         else if (FTabIndex = 1) and (FFocusRow = 4) then
@@ -2601,7 +2601,7 @@ begin
         else if (FTabIndex = 0) and (FFocusRow = 4) then
           CycleEditorTileSize(1)
         else if (FTabIndex = 0) and (FFocusRow = 7) then
-          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
+          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 3
         else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx < High(FBrowsers)) then
           Inc(FBrowserIdx)
         else if (FTabIndex = 1) and (FFocusRow = 4) then
@@ -2826,10 +2826,11 @@ begin
     DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
     DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldIcon'), FAppIcon, I18n.T('editor.actionBrowseFile'));
 
-    if FAppPolicyIdx = 1 then PolicyText := I18n.T('editor.policyAmx')
+    if FAppPolicyIdx = 1 then PolicyText := I18n.T('editor.policyPwaMouse')
+    else if FAppPolicyIdx = 2 then PolicyText := I18n.T('editor.policyAmx')
     else PolicyText := I18n.T('editor.policySuspend');
     DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
-    if FAppPolicyIdx = 1 then
+    if FAppPolicyIdx = 2 then
       DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldAmx'), FAppAMX, I18n.T('editor.actionKeyboard'));
   end
   else if FTabIndex = 1 then
@@ -3723,7 +3724,9 @@ begin
             F.FAppCmd := Item.Command;
             F.FAppArgs := Item.Args;
             F.FAppIcon := Item.IconPath;
-            if Item.InputPolicy = ipAntiMicroX then F.FAppPolicyIdx := 1 else F.FAppPolicyIdx := 0;
+            if Item.InputPolicy = ipPWA then F.FAppPolicyIdx := 1
+            else if Item.InputPolicy = ipAntiMicroX then F.FAppPolicyIdx := 2
+            else F.FAppPolicyIdx := 0;
             F.FAppAMX := Item.AntiMicroXProfile;
           end;
       end;
@@ -3796,6 +3799,11 @@ begin
             Item.Subtitle := Item.Command;
             Item.IconPath := Trim(F.FAppIcon);
             if F.FAppPolicyIdx = 1 then
+            begin
+              Item.InputPolicy := ipPWA;
+              Item.AntiMicroXProfile := '';
+            end
+            else if F.FAppPolicyIdx = 2 then
             begin
               Item.InputPolicy := ipAntiMicroX;
               Item.AntiMicroXProfile := Trim(F.FAppAMX);
