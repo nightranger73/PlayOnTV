@@ -146,12 +146,13 @@
     "btnSave": "Enregistrer"
   },
   "coverBrowser": {
-    "title": "Image Tuile — Logo, Bannière & Galerie",
+    "title": "Image Tuile — Logo, Bannière, Icône & Galerie",
     "headerHint": "[Flèches/D-Pad] Naviguer & Onglets   [Q/E / LB/RB] Onglet   [M / (Y)] Chercher   [Entrée] Appliquer",
-    "searchPrompt": "Nom tuile (cherche \"<nom> logo\" ou \"<nom> banner\")",
+    "searchPrompt": "Nom tuile (cherche \"<nom> logo\", \"banner\" ou \"icon\")",
     "searchEmptyHint": "Appuyez sur [M] / (Y) pour saisir un nom ou passez à Galerie...",
     "sourceLogo": "Logo",
     "sourceBanner": "Bannière",
+    "sourceIcon": "Icône",
     "sourceGallery": "Galerie",
     "searching": "Recherche d'images et aperçus...",
     "downloading": "Téléchargement et application...",

@@ -146,12 +146,13 @@
     "btnSave": "Guardar"
   },
   "coverBrowser": {
-    "title": "Imagen Mosaico — Logo, Banner y Galería",
+    "title": "Imagen Mosaico — Logo, Banner, Icono y Galería",
     "headerHint": "[Flechas/D-Pad] Explorar y Pestañas   [Q/E / LB/RB] Pestaña   [M / (Y)] Buscar   [Enter] Aplicar",
-    "searchPrompt": "Nombre mosaico (busca \"<nombre> logo\" o \"<nombre> banner\")",
+    "searchPrompt": "Nombre mosaico (busca \"<nombre> logo\", \"banner\" o \"icon\")",
     "searchEmptyHint": "Pulsa [M] / (Y) para buscar o cambia a Galería...",
     "sourceLogo": "Logo",
     "sourceBanner": "Banner",
+    "sourceIcon": "Icono",
     "sourceGallery": "Galería",
     "searching": "Buscando imágenes y vistas previas...",
     "downloading": "Descargando y aplicando imagen...",

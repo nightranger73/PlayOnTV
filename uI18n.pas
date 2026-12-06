@@ -355,12 +355,13 @@ begin
   SetTranslation('editor.btnCancel', 'Cancel [Esc]');
   SetTranslation('editor.btnSave', 'Save');
 
-  SetTranslation('coverBrowser.title', 'Tile Artwork — Logo, Banner & Gallery');
+  SetTranslation('coverBrowser.title', 'Tile Artwork — Logo, Banner, Icon & Gallery');
   SetTranslation('coverBrowser.headerHint', '[Arrows/D-Pad] Browse & Tabs   [Q/E / LB/RB] Tab   [M / (Y)] Search   [Enter] Select');
-  SetTranslation('coverBrowser.searchPrompt', 'Tile name (searches "<name> logo" or "<name> banner")');
+  SetTranslation('coverBrowser.searchPrompt', 'Tile name (searches "<name> logo", "banner" or "icon")');
   SetTranslation('coverBrowser.searchEmptyHint', 'Press [M] / (Y) to type a tile name, or switch to Gallery...');
   SetTranslation('coverBrowser.sourceLogo', 'Logo');
   SetTranslation('coverBrowser.sourceBanner', 'Banner');
+  SetTranslation('coverBrowser.sourceIcon', 'Icon');
   SetTranslation('coverBrowser.sourceGallery', 'Gallery');
   SetTranslation('coverBrowser.searching', 'Searching images & loading previews...');
   SetTranslation('coverBrowser.downloading', 'Downloading & applying image...');

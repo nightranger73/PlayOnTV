@@ -134,9 +134,9 @@ type
     FInput: TInputManager;
     FQuery: string;
     FItemHint: string;
-    FSourceIdx: Integer; // 0: logo ("<name> logo"), 1: banner ("<name> banner"), 2: gallery
+    FSourceIdx: Integer; // 0: logo ("<name> logo"), 1: banner ("<name> banner"), 2: icon ("<name> icon"), 3: gallery
     FFocusZone: Integer; // 0: top bar (search + tabs), 1: preview grid, 2: bottom buttons
-    FTopFocusIdx: Integer; // 0: search box, 1: Logo tab, 2: Banner tab, 3: Gallery tab
+    FTopFocusIdx: Integer; // 0: search box, 1: Logo, 2: Banner, 3: Icon, 4: Gallery
     FBottomFocusIdx: Integer; // 0: Local, 1: Remove, 2: Cancel, 3: Apply
     FHoverZone: Integer; // -1: none, 0: top bar, 1: grid, 2: bottom bar
     FHoverIdx: Integer;
@@ -1337,7 +1337,7 @@ begin
   if Length(FQuery) >= 2 then
     FSourceIdx := 0
   else
-    FSourceIdx := 2;
+    FSourceIdx := 3;
   FFocusZone := 1;
   FTopFocusIdx := FSourceIdx + 1;
   FBottomFocusIdx := 3;
@@ -1450,6 +1450,7 @@ begin
   case FSourceIdx of
     0: Result := 'logo';
     1: Result := 'banner';
+    2: Result := 'icon';
     else Result := 'gallery';
   end;
 end;
@@ -1463,7 +1464,7 @@ begin
   FSelPos := 0;
   FScrollRow := 0;
 
-  if FSourceIdx = 2 then
+  if FSourceIdx = 3 then
   begin
     // Local Artistic Gallery: show matching covers first, or full gallery if no exact filter match
     FResults := DiscoverGalleryCovers(Trim(FQuery));
@@ -1629,14 +1630,14 @@ begin
   case aAction of
     naPrevTab:
       begin
-        FSourceIdx := (FSourceIdx + 2) mod 3;
+        FSourceIdx := (FSourceIdx + 3) mod 4;
         FTopFocusIdx := FSourceIdx + 1;
         RunOnlineSearch;
         Exit;
       end;
     naNextTab:
       begin
-        FSourceIdx := (FSourceIdx + 1) mod 3;
+        FSourceIdx := (FSourceIdx + 1) mod 4;
         FTopFocusIdx := FSourceIdx + 1;
         RunOnlineSearch;
         Exit;
@@ -1660,14 +1661,14 @@ begin
       end;
   end;
 
-  // Zone 0: Top Bar ([0: Search Box] [1: Logo] [2: Banner] [3: Gallery])
+  // Zone 0: Top Bar ([0: Search Box] [1: Logo] [2: Banner] [3: Icon] [4: Gallery])
   if FFocusZone = 0 then
   begin
     case aAction of
       naLeft:
-        FTopFocusIdx := (FTopFocusIdx + 3) mod 4;
+        FTopFocusIdx := (FTopFocusIdx + 4) mod 5;
       naRight:
-        FTopFocusIdx := (FTopFocusIdx + 1) mod 4;
+        FTopFocusIdx := (FTopFocusIdx + 1) mod 5;
       naDown:
         if Length(FResults) > 0 then
           FFocusZone := 1
@@ -1803,16 +1804,16 @@ begin
   NewZone := -1;
   NewIdx := -1;
 
-  if PtInRect(Rect(36, 66, 680, 112), Point(X, Y)) then
+  if PtInRect(Rect(36, 66, 650, 112), Point(X, Y)) then
   begin
     NewZone := 0;
     NewIdx := 0;
   end
   else
   begin
-    for I := 0 to 2 do
+    for I := 0 to 3 do
     begin
-      R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+      R := Rect(666 + I * 122, 66, 666 + I * 122 + 112, 112);
       if PtInRect(R, Point(X, Y)) then
       begin
         NewZone := 0;
@@ -1871,7 +1872,7 @@ var
   R: TRect;
 begin
   // Search bar click
-  if PtInRect(Rect(36, 66, 680, 112), Point(X, Y)) then
+  if PtInRect(Rect(36, 66, 650, 112), Point(X, Y)) then
   begin
     FFocusZone := 0;
     FTopFocusIdx := 0;
@@ -1879,10 +1880,10 @@ begin
     Exit;
   end;
 
-  // Image type tabs: Logo | Banner | Gallery
-  for I := 0 to 2 do
+  // Image type tabs: Logo | Banner | Icon | Gallery
+  for I := 0 to 3 do
   begin
-    R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+    R := Rect(666 + I * 122, 66, 666 + I * 122 + 112, 112);
     if PtInRect(R, Point(X, Y)) then
     begin
       FSourceIdx := I;
@@ -1939,7 +1940,7 @@ procedure TCoverBrowser10FootForm.OnPaintCover(Sender: TObject);
 var
   C: TCanvas;
   FocusCol: TColor;
-  SrcLabels: array[0..2] of string;
+  SrcLabels: array[0..3] of string;
   I, Col, VisRow, Idx, CardX, CardY, TotalRows: Integer;
   R: TRect;
   Thumb: TBitmap;
@@ -1951,7 +1952,8 @@ begin
 
   SrcLabels[0] := I18n.T('coverBrowser.sourceLogo');
   SrcLabels[1] := I18n.T('coverBrowser.sourceBanner');
-  SrcLabels[2] := I18n.T('coverBrowser.sourceGallery');
+  SrcLabels[2] := I18n.T('coverBrowser.sourceIcon');
+  SrcLabels[3] := I18n.T('coverBrowser.sourceGallery');
 
   C.Brush.Style := bsSolid;
   C.Brush.Color := $121216;
@@ -1992,7 +1994,7 @@ begin
     C.Pen.Color := $3F3F46;
     C.Pen.Width := 2;
   end;
-  C.RoundRect(36, 66, 680, 112, 12, 12);
+  C.RoundRect(36, 66, 650, 112, 12, 12);
   C.Pen.Width := 2;
   C.Brush.Style := bsClear;
   C.Font.Size := 14;
@@ -2009,19 +2011,20 @@ begin
   end;
   C.TextOut(52, 78, QueryDisp);
 
-  // Show active search suffix ("+ logo" / "+ banner") and [M] hint inside search box
+  // Show active search suffix ("+ logo" / "+ banner" / "+ icon") and [M] hint inside search box
   if FSourceIdx = 0 then SuffixBadge := '+ logo   [M]'
   else if FSourceIdx = 1 then SuffixBadge := '+ banner   [M]'
+  else if FSourceIdx = 2 then SuffixBadge := '+ icon   [M]'
   else SuffixBadge := '[M]';
   C.Font.Size := 12;
   C.Font.Style := [fsBold];
   C.Font.Color := FocusCol;
-  C.TextOut(680 - 16 - C.TextWidth(SuffixBadge), 81, SuffixBadge);
+  C.TextOut(650 - 16 - C.TextWidth(SuffixBadge), 81, SuffixBadge);
 
-  // 3 Image Type Tabs: Logo | Banner | Gallery (accessible via Gamepad D-Pad/LB/RB, Arrows/Q/E, and Mouse)
-  for I := 0 to 2 do
+  // 4 Image Type Tabs: Logo | Banner | Icon | Gallery (accessible via Gamepad D-Pad/LB/RB, Arrows/Q/E, and Mouse)
+  for I := 0 to 3 do
   begin
-    R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+    R := Rect(666 + I * 122, 66, 666 + I * 122 + 112, 112);
     IsFocusedTab := (FFocusZone = 0) and (FTopFocusIdx = I + 1);
     IsHoverTab := (FHoverZone = 0) and (FHoverIdx = I + 1);
     C.Brush.Style := bsSolid;
@@ -2065,9 +2068,9 @@ begin
     C.Pen.Width := 2;
 
     C.Brush.Style := bsClear;
-    C.Font.Size := 13;
+    C.Font.Size := 12;
     C.Font.Style := [fsBold];
-    C.TextOut(R.Left + (144 - C.TextWidth(SrcLabels[I])) div 2, R.Top + 12, SrcLabels[I]);
+    C.TextOut(R.Left + (112 - C.TextWidth(SrcLabels[I])) div 2, R.Top + 13, SrcLabels[I]);
   end;
 
   // Status + page strip

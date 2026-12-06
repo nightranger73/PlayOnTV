@@ -146,12 +146,13 @@
     "btnSave": "Save"
   },
   "coverBrowser": {
-    "title": "Tile Artwork — Logo, Banner & Gallery",
+    "title": "Tile Artwork — Logo, Banner, Icon & Gallery",
     "headerHint": "[Arrows/D-Pad] Browse & Tabs   [Q/E / LB/RB] Tab   [M / (Y)] Search   [Enter] Select",
-    "searchPrompt": "Tile name (searches \"<name> logo\" or \"<name> banner\")",
+    "searchPrompt": "Tile name (searches \"<name> logo\", \"banner\" or \"icon\")",
     "searchEmptyHint": "Press [M] / (Y) to type a tile name, or switch to Gallery...",
     "sourceLogo": "Logo",
     "sourceBanner": "Banner",
+    "sourceIcon": "Icon",
     "sourceGallery": "Gallery",
     "searching": "Searching images & loading previews...",
     "downloading": "Downloading & applying image...",

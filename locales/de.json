@@ -146,12 +146,13 @@
     "btnSave": "Speichern"
   },
   "coverBrowser": {
-    "title": "Kachelbild — Logo, Banner & Galerie",
+    "title": "Kachelbild — Logo, Banner, Icon & Galerie",
     "headerHint": "[Pfeile/D-Pad] Stöbern & Tabs   [Q/E / LB/RB] Tab   [M / (Y)] Suchen   [Enter] Anwenden",
-    "searchPrompt": "Kachelname (sucht \"<name> logo\" oder \"<name> banner\")",
+    "searchPrompt": "Kachelname (sucht \"<name> logo\", \"banner\" oder \"icon\")",
     "searchEmptyHint": "[M] / (Y) drücken zum Suchen oder zu Galerie wechseln...",
     "sourceLogo": "Logo",
     "sourceBanner": "Banner",
+    "sourceIcon": "Icon",
     "sourceGallery": "Galerie",
     "searching": "Suche Bilder und lade Vorschau...",
     "downloading": "Bild wird heruntergeladen...",

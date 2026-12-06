@@ -146,12 +146,13 @@
     "btnSave": "Salva"
   },
   "coverBrowser": {
-    "title": "Immagine Tile — Logo, Banner e Galleria",
+    "title": "Immagine Tile — Logo, Banner, Icona e Galleria",
     "headerHint": "[Frecce/D-Pad] Sfoglia e Tab   [Q/E / LB/RB] Tab   [M / (Y)] Cerca   [Invio] Applica",
-    "searchPrompt": "Nome tile (cerca \"<nome> logo\" o \"<nome> banner\")",
+    "searchPrompt": "Nome tile (cerca \"<nome> logo\", \"banner\" o \"icon\")",
     "searchEmptyHint": "Premi [M] / (Y) per scrivere un nome oppure passa a Galleria...",
     "sourceLogo": "Logo",
     "sourceBanner": "Banner",
+    "sourceIcon": "Icona",
     "sourceGallery": "Galleria",
     "searching": "Ricerca immagini e anteprime in corso...",
     "downloading": "Download e applicazione immagine...",

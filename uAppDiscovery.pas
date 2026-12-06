@@ -1338,6 +1338,12 @@ begin
     RecSize := '2x1';
     AspectLbl := 'Banner';
   end
+  else if LowSrc = 'icon' then
+  begin
+    ModeWord := 'icon';
+    RecSize := '1x1';
+    AspectLbl := 'Icon';
+  end
   else
   begin
     ModeWord := 'logo';
@@ -1345,7 +1351,7 @@ begin
     AspectLbl := 'Logo';
   end;
 
-  // Build exact "<tile_name> logo" or "<tile_name> banner" query
+  // Build exact "<tile_name> logo", "<tile_name> banner" or "<tile_name> icon" query
   if Pos(' ' + ModeWord + ' ', ' ' + LowerCase(CleanQ) + ' ') > 0 then
     EffQ := CleanQ
   else
