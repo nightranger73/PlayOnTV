@@ -37,6 +37,7 @@ type
     AspectLabel: string;
     RecommendedSize: string;
     ImageUrl: string;
+    ThumbUrl: string;
     LocalPath: string;
   end;
   TCoverSearchCandidateArray = array of TCoverSearchCandidate;
@@ -600,7 +601,7 @@ begin
       FS := TFileStream.Create(TmpFile, fmOpenRead or fmShareDenyNone);
       try
         ReadLen := FS.Size;
-        if ReadLen > 262144 then ReadLen := 262144;
+        if ReadLen > 393280 then ReadLen := 393280;
         if ReadLen > 0 then
         begin
           SetLength(Result, ReadLen);
@@ -1226,6 +1227,7 @@ var
           Result[Cnt].AspectLabel := 'Artistic';
           Result[Cnt].RecommendedSize := '2x1';
           Result[Cnt].ImageUrl := '';
+          Result[Cnt].ThumbUrl := '';
           if RelPrefix <> '' then
             Result[Cnt].LocalPath := RelPath
           else
@@ -1255,25 +1257,62 @@ end;
 
 function SearchOnlineCovers(const Query, SourceFilter: string): TCoverSearchCandidateArray;
 var
-  CleanQ, EncQ, LowSrc, RawJson, UrlStr, NameStr, ArtUrl, ScreenUrl, AppIdStr: string;
+  CleanQ, EffQ, EncQ, LowSrc, ModeWord, RecSize, AspectLbl, UrlStr, Html: string;
+  PosIdx, EndIdx, Cnt: Integer;
+  BlockStr, JsonStr, NameStr, MUrl, TUrl, CandUrl: string;
   Parsed: TJSONData;
-  Root, Obj: TJSONObject;
-  Arr, ScreenArr: TJSONArray;
-  I, Cnt, AppId: Integer;
+  Obj: TJSONObject;
 
-  procedure AddCandidate(const ATitle, ASrc, AAspect, ARecSize, AUrl: string);
+  function PosFrom(const SubStr, S: string; StartIdx: Integer): Integer;
+  var
+    Rel: Integer;
+  begin
+    if (StartIdx < 1) or (StartIdx > Length(S)) then Exit(0);
+    Rel := Pos(SubStr, Copy(S, StartIdx, Length(S) - StartIdx + 1));
+    if Rel > 0 then
+      Result := StartIdx + Rel - 1
+    else
+      Result := 0;
+  end;
+
+  function IsHttpUrl(const U: string): Boolean;
+  var
+    L: string;
+  begin
+    L := LowerCase(Trim(U));
+    Result := (Pos('http://', L) = 1) or (Pos('https://', L) = 1);
+  end;
+
+  function DecodeHtmlBasic(const S: string): string;
+  begin
+    Result := StringReplace(S, '&quot;', '"', [rfReplaceAll]);
+    Result := StringReplace(Result, '&amp;', '&', [rfReplaceAll]);
+    Result := StringReplace(Result, '&#39;', '''', [rfReplaceAll]);
+    Result := StringReplace(Result, '&lt;', '<', [rfReplaceAll]);
+    Result := StringReplace(Result, '&gt;', '>', [rfReplaceAll]);
+  end;
+
+  procedure AddCandidate(const ATitle, ASrc, AAspect, ARecSize, AUrl, AThumb: string);
   var
     K: Integer;
+    CleanUrl, CleanThumb: string;
   begin
-    if (Trim(ATitle) = '') or (Trim(AUrl) = '') then Exit;
+    CleanUrl := Trim(AUrl);
+    CleanThumb := Trim(AThumb);
+    if not IsHttpUrl(CleanUrl) then Exit;
+    if not IsHttpUrl(CleanThumb) then CleanThumb := CleanUrl;
     for K := 0 to Cnt - 1 do
-      if Result[K].ImageUrl = AUrl then Exit;
+      if Result[K].ImageUrl = CleanUrl then Exit;
     SetLength(Result, Cnt + 1);
-    Result[Cnt].Title := ATitle;
+    if Trim(ATitle) <> '' then
+      Result[Cnt].Title := Trim(ATitle)
+    else
+      Result[Cnt].Title := EffQ;
     Result[Cnt].Source := ASrc;
     Result[Cnt].AspectLabel := AAspect;
     Result[Cnt].RecommendedSize := ARecSize;
-    Result[Cnt].ImageUrl := AUrl;
+    Result[Cnt].ImageUrl := CleanUrl;
+    Result[Cnt].ThumbUrl := CleanThumb;
     Result[Cnt].LocalPath := '';
     Inc(Cnt);
   end;
@@ -1282,7 +1321,7 @@ begin
   Cnt := 0;
   SetLength(Result, 0);
   LowSrc := LowerCase(Trim(SourceFilter));
-  if LowSrc = '' then LowSrc := 'gallery';
+  if LowSrc = '' then LowSrc := 'logo';
 
   if LowSrc = 'gallery' then
   begin
@@ -1292,110 +1331,86 @@ begin
 
   CleanQ := Trim(Query);
   if Length(CleanQ) < 2 then Exit;
-  EncQ := UrlEncodeQuery(CleanQ);
 
-  // 1. Steam Store Game Art (artistic key art banners & hero screens)
-  if (LowSrc = 'all') or (LowSrc = 'steam') then
+  if LowSrc = 'banner' then
   begin
-    UrlStr := 'https://store.steampowered.com/api/storesearch/?term=' + EncQ + '&l=english&cc=US';
-    RawJson := DownloadUrlToString(UrlStr, 8);
-    if RawJson <> '' then
+    ModeWord := 'banner';
+    RecSize := '2x1';
+    AspectLbl := 'Banner';
+  end
+  else
+  begin
+    ModeWord := 'logo';
+    RecSize := '1x1';
+    AspectLbl := 'Logo';
+  end;
+
+  // Build exact "<tile_name> logo" or "<tile_name> banner" query
+  if Pos(' ' + ModeWord + ' ', ' ' + LowerCase(CleanQ) + ' ') > 0 then
+    EffQ := CleanQ
+  else
+    EffQ := CleanQ + ' ' + ModeWord;
+  EncQ := UrlEncodeQuery(EffQ);
+
+  // 1. Try Google Images directly first (works when Google serves non-JS HTML)
+  UrlStr := 'https://www.google.com/search?tbm=isch&q=' + EncQ + '&hl=en&safe=active';
+  Html := DownloadUrlToString(UrlStr, 7);
+  if (Html <> '') and (Pos('/httpservice/retry/enablejs', Html) = 0) then
+  begin
+    PosIdx := 1;
+    while (Cnt < 12) do
     begin
-      Parsed := nil;
-      try
-        Parsed := GetJSON(RawJson);
-        if Parsed is TJSONObject then
-        begin
-          Root := TJSONObject(Parsed);
-          Arr := Root.Find('items') as TJSONArray;
-          if Assigned(Arr) then
-          begin
-            for I := 0 to Arr.Count - 1 do
-            begin
-              if I >= 6 then Break;
-              if not (Arr.Items[I] is TJSONObject) then Continue;
-              Obj := Arr.Objects[I];
-              AppId := Obj.Get('id', 0);
-              NameStr := Trim(Obj.Get('name', ''));
-              if (AppId > 0) and (NameStr <> '') then
-              begin
-                AppIdStr := IntToStr(AppId);
-                AddCandidate(
-                  NameStr + ' (Key Art)',
-                  'Steam Art',
-                  '2x1',
-                  '2x1',
-                  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + AppIdStr + '/header.jpg'
-                );
-                AddCandidate(
-                  NameStr + ' (Hero)',
-                  'Steam Art',
-                  '2x1',
-                  '2x1',
-                  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + AppIdStr + '/library_hero.jpg'
-                );
-                AddCandidate(
-                  NameStr + ' (Vertical)',
-                  'Steam Art',
-                  '1x2',
-                  '1x2',
-                  'https://shared.fastly.steamstatic.com/store_item_assets/steam/apps/' + AppIdStr + '/library_600x900_2x.jpg'
-                );
-              end;
-            end;
-          end;
-        end;
-      except
-        // Ignore network/JSON parse errors
-      end;
-      Parsed.Free;
+      PosIdx := PosFrom('https://encrypted-tbn0.gstatic.com/images?q=tbn:', Html, PosIdx);
+      if PosIdx = 0 then Break;
+      EndIdx := PosIdx;
+      while (EndIdx <= Length(Html)) and
+            not (Html[EndIdx] in ['"', '''', ' ', '<', '>', #13, #10, '\']) do
+        Inc(EndIdx);
+      CandUrl := DecodeHtmlBasic(Copy(Html, PosIdx, EndIdx - PosIdx));
+      if Length(CandUrl) > 52 then
+        AddCandidate(EffQ, 'Google Images', AspectLbl, RecSize, CandUrl, CandUrl);
+      PosIdx := EndIdx + 1;
     end;
   end;
 
-  // 2. Official App & Service Logos + App Screens (software only — never movies/TV shows)
-  if (LowSrc = 'all') or (LowSrc = 'apps') or (LowSrc = 'media') then
+  // 2. Automatic Web Images fallback (when Google requires JS) for "<tile_name> logo" / "<tile_name> banner"
+  if Cnt = 0 then
   begin
-    UrlStr := 'https://itunes.apple.com/search?term=' + EncQ + '&entity=software,macSoftware&limit=10';
-    RawJson := DownloadUrlToString(UrlStr, 8);
-    if RawJson <> '' then
+    UrlStr := 'https://www.bing.com/images/async?q=' + EncQ + '&first=0&count=12&adlt=moderate';
+    Html := DownloadUrlToString(UrlStr, 9);
+    if Html <> '' then
     begin
-      Parsed := nil;
-      try
-        Parsed := GetJSON(RawJson);
-        if Parsed is TJSONObject then
-        begin
-          Root := TJSONObject(Parsed);
-          Arr := Root.Find('results') as TJSONArray;
-          if Assigned(Arr) then
-          begin
-            for I := 0 to Arr.Count - 1 do
-            begin
-              if not (Arr.Items[I] is TJSONObject) then Continue;
-              Obj := Arr.Objects[I];
-              NameStr := Trim(Obj.Get('trackName', ''));
-              ArtUrl := Trim(Obj.Get('artworkUrl512', ''));
-              if ArtUrl = '' then ArtUrl := Trim(Obj.Get('artworkUrl100', ''));
-              if (NameStr <> '') and (ArtUrl <> '') then
-              begin
-                ArtUrl := StringReplace(ArtUrl, '100x100bb', '512x512bb', [rfReplaceAll]);
-                ArtUrl := StringReplace(ArtUrl, '100x100', '512x512', [rfReplaceAll]);
-                AddCandidate(NameStr, 'App Logo', '1x1', '1x1', ArtUrl);
-              end;
+      PosIdx := 1;
+      while (Cnt < 12) do
+      begin
+        PosIdx := PosFrom('m="{', Html, PosIdx);
+        if PosIdx = 0 then Break;
+        Inc(PosIdx, 3);
+        EndIdx := PosFrom('}"', Html, PosIdx);
+        if EndIdx = 0 then Break;
+        BlockStr := Copy(Html, PosIdx, EndIdx - PosIdx + 1);
+        PosIdx := EndIdx + 2;
 
-              ScreenArr := Obj.Find('screenshotUrls') as TJSONArray;
-              if Assigned(ScreenArr) and (ScreenArr.Count > 0) and (NameStr <> '') then
-              begin
-                ScreenUrl := Trim(ScreenArr.Strings[0]);
-                if ScreenUrl <> '' then
-                  AddCandidate(NameStr + ' (Screen)', 'App Screen', '2x1', '2x1', ScreenUrl);
-              end;
-            end;
+        JsonStr := DecodeHtmlBasic(BlockStr);
+        Parsed := nil;
+        try
+          Parsed := GetJSON(JsonStr);
+          if Parsed is TJSONObject then
+          begin
+            Obj := TJSONObject(Parsed);
+            MUrl := Trim(Obj.Get('murl', ''));
+            TUrl := Trim(Obj.Get('turl', ''));
+            NameStr := Trim(Obj.Get('t', ''));
+            if Length(NameStr) > 56 then NameStr := Copy(NameStr, 1, 56);
+            if MUrl = '' then MUrl := TUrl;
+            if MUrl <> '' then
+              AddCandidate(NameStr, 'Web Images', AspectLbl, RecSize, MUrl, TUrl);
           end;
+        except
+          // Ignore malformed entry
         end;
-      except
-        // Ignore network/JSON parse errors
+        Parsed.Free;
       end;
-      Parsed.Free;
     end;
   end;
 end;

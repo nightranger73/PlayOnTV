@@ -134,7 +134,12 @@ type
     FInput: TInputManager;
     FQuery: string;
     FItemHint: string;
-    FSourceIdx: Integer; // 0: gallery, 1: steam, 2: apps
+    FSourceIdx: Integer; // 0: logo ("<name> logo"), 1: banner ("<name> banner"), 2: gallery
+    FFocusZone: Integer; // 0: top bar (search + tabs), 1: preview grid, 2: bottom buttons
+    FTopFocusIdx: Integer; // 0: search box, 1: Logo tab, 2: Banner tab, 3: Gallery tab
+    FBottomFocusIdx: Integer; // 0: Local, 1: Remove, 2: Cancel, 3: Apply
+    FHoverZone: Integer; // -1: none, 0: top bar, 1: grid, 2: bottom bar
+    FHoverIdx: Integer;
     FResults: TCoverSearchCandidateArray;
     FThumbs: array of TBitmap;
     FThumbTried: array of Boolean;
@@ -157,6 +162,7 @@ type
     procedure OnShowCover(Sender: TObject);
     procedure OnPaintCover(Sender: TObject);
     procedure OnMouseCover(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseMoveCover(Sender: TObject; Shift: TShiftState; X, Y: Integer);
     procedure OnMouseWheelCover(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
       MousePos: TPoint; var Handled: Boolean);
     procedure OnKeyDownCover(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -1327,7 +1333,16 @@ begin
   FQuery := Trim(aInitialQuery);
   FItemHint := Trim(aItemHint);
   if FItemHint = '' then FItemHint := 'tile_cover';
-  FSourceIdx := 0; // Start on Visual Artistic Gallery (instant local thumbnails)
+  // Start on Logo ("<name> logo") when tile name is provided, else local Gallery
+  if Length(FQuery) >= 2 then
+    FSourceIdx := 0
+  else
+    FSourceIdx := 2;
+  FFocusZone := 1;
+  FTopFocusIdx := FSourceIdx + 1;
+  FBottomFocusIdx := 3;
+  FHoverZone := -1;
+  FHoverIdx := -1;
   SetLength(FResults, 0);
   SetLength(FThumbs, 0);
   SetLength(FThumbTried, 0);
@@ -1352,6 +1367,7 @@ begin
   FPaintBox.Align := alClient;
   FPaintBox.OnPaint := @OnPaintCover;
   FPaintBox.OnMouseDown := @OnMouseCover;
+  FPaintBox.OnMouseMove := @OnMouseMoveCover;
 
   OnKeyDown := @OnKeyDownCover;
   OnMouseWheel := @OnMouseWheelCover;
@@ -1401,7 +1417,7 @@ end;
 
 function TCoverBrowser10FootForm.GetThumbForIdx(aIdx: Integer): TBitmap;
 var
-  SrcFile: string;
+  SrcFile, PreviewUrl: string;
 begin
   Result := nil;
   if (aIdx < 0) or (aIdx > High(FResults)) or (aIdx > High(FThumbs)) then Exit;
@@ -1410,10 +1426,19 @@ begin
   FThumbTried[aIdx] := True;
   if FResults[aIdx].LocalPath <> '' then
     SrcFile := FResults[aIdx].LocalPath
-  else if FResults[aIdx].ImageUrl <> '' then
-    SrcFile := DownloadCoverPreviewToTemp(FResults[aIdx].ImageUrl)
   else
-    SrcFile := '';
+  begin
+    // Prefer lightweight guaranteed-JPEG thumbnail for fast visual preview
+    PreviewUrl := Trim(FResults[aIdx].ThumbUrl);
+    if PreviewUrl = '' then PreviewUrl := Trim(FResults[aIdx].ImageUrl);
+    if PreviewUrl <> '' then
+      SrcFile := DownloadCoverPreviewToTemp(PreviewUrl)
+    else
+      SrcFile := '';
+    if (SrcFile = '') and (FResults[aIdx].ImageUrl <> '') and
+       (FResults[aIdx].ImageUrl <> PreviewUrl) then
+      SrcFile := DownloadCoverPreviewToTemp(FResults[aIdx].ImageUrl);
+  end;
 
   if SrcFile <> '' then
     FThumbs[aIdx] := LoadCoverToBitmap(SrcFile, CB_CARD_W, CB_CARD_H, 14, True);
@@ -1423,8 +1448,8 @@ end;
 function TCoverBrowser10FootForm.GetSourceFilterKey: string;
 begin
   case FSourceIdx of
-    1: Result := 'steam';
-    2: Result := 'apps';
+    0: Result := 'logo';
+    1: Result := 'banner';
     else Result := 'gallery';
   end;
 end;
@@ -1438,9 +1463,9 @@ begin
   FSelPos := 0;
   FScrollRow := 0;
 
-  if FSourceIdx = 0 then
+  if FSourceIdx = 2 then
   begin
-    // Artistic Gallery: show matching covers first, or full gallery if no exact filter match
+    // Local Artistic Gallery: show matching covers first, or full gallery if no exact filter match
     FResults := DiscoverGalleryCovers(Trim(FQuery));
     if (Length(FResults) = 0) and (Trim(FQuery) <> '') then
       FResults := DiscoverGalleryCovers('');
@@ -1452,6 +1477,8 @@ begin
     begin
       SetLength(FResults, 0);
       FStatusMsg := I18n.T('coverBrowser.searchEmptyHint');
+      FFocusZone := 0;
+      FTopFocusIdx := 0;
       FPaintBox.Invalidate;
       Exit;
     end;
@@ -1470,9 +1497,18 @@ begin
   end;
 
   if Length(FResults) = 0 then
-    FStatusMsg := I18n.Fmt('coverBrowser.noResults', ['query', Trim(FQuery)])
+  begin
+    FStatusMsg := I18n.Fmt('coverBrowser.noResults', ['query', Trim(FQuery)]);
+    if FFocusZone = 1 then
+    begin
+      FFocusZone := 0;
+      FTopFocusIdx := FSourceIdx + 1;
+    end;
+  end
   else
+  begin
     FStatusMsg := I18n.Fmt('coverBrowser.resultsCount', ['count', IntToStr(Length(FResults))]);
+  end;
   FPaintBox.Invalidate;
 end;
 
@@ -1484,6 +1520,7 @@ begin
     begin
       FQuery := Trim(FQuery);
       RunOnlineSearch;
+      if Length(FResults) > 0 then FFocusZone := 1;
     end;
   finally
     BringToFront;
@@ -1529,7 +1566,7 @@ end;
 
 procedure TCoverBrowser10FootForm.DownloadSelectedCover;
 var
-  SavedPath: string;
+  SavedPath, FallbackUrl: string;
 begin
   if (FSelPos < 0) or (FSelPos > High(FResults)) then Exit;
 
@@ -1547,7 +1584,16 @@ begin
   FPaintBox.Invalidate;
   Application.ProcessMessages;
 
+  // Try full-resolution URL first, then fall back to reliable JPEG thumbnail if hotlink/WebP fails
   SavedPath := DownloadCoverImageToAssets(FResults[FSelPos].ImageUrl, FItemHint);
+  if (SavedPath = '') and (FResults[FSelPos].ThumbUrl <> '') then
+  begin
+    FallbackUrl := FResults[FSelPos].ThumbUrl;
+    if (Pos('mm.bing.net/th', LowerCase(FallbackUrl)) > 0) and (Pos('&w=', FallbackUrl) = 0) then
+      FallbackUrl := FallbackUrl + '&w=800&h=800';
+    SavedPath := DownloadCoverImageToAssets(FallbackUrl, FItemHint);
+  end;
+
   if SavedPath <> '' then
   begin
     FResultCoverPath := SavedPath;
@@ -1579,6 +1625,104 @@ end;
 
 procedure TCoverBrowser10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
 begin
+  // Global shortcuts available from every focus zone
+  case aAction of
+    naPrevTab:
+      begin
+        FSourceIdx := (FSourceIdx + 2) mod 3;
+        FTopFocusIdx := FSourceIdx + 1;
+        RunOnlineSearch;
+        Exit;
+      end;
+    naNextTab:
+      begin
+        FSourceIdx := (FSourceIdx + 1) mod 3;
+        FTopFocusIdx := FSourceIdx + 1;
+        RunOnlineSearch;
+        Exit;
+      end;
+    naOptions:
+      begin
+        OpenSearchKeyboard;
+        Exit;
+      end;
+    naDelete:
+      begin
+        FClearRequested := True;
+        FResultCoverPath := '';
+        ModalResult := mrOk;
+        Exit;
+      end;
+    naBack:
+      begin
+        ModalResult := mrCancel;
+        Exit;
+      end;
+  end;
+
+  // Zone 0: Top Bar ([0: Search Box] [1: Logo] [2: Banner] [3: Gallery])
+  if FFocusZone = 0 then
+  begin
+    case aAction of
+      naLeft:
+        FTopFocusIdx := (FTopFocusIdx + 3) mod 4;
+      naRight:
+        FTopFocusIdx := (FTopFocusIdx + 1) mod 4;
+      naDown:
+        if Length(FResults) > 0 then
+          FFocusZone := 1
+        else
+          FFocusZone := 2;
+      naConfirm:
+        begin
+          if FTopFocusIdx = 0 then
+            OpenSearchKeyboard
+          else
+          begin
+            if FSourceIdx <> (FTopFocusIdx - 1) then
+            begin
+              FSourceIdx := FTopFocusIdx - 1;
+              RunOnlineSearch;
+              Exit;
+            end
+            else if Length(FResults) > 0 then
+              FFocusZone := 1;
+          end;
+        end;
+    end;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+
+  // Zone 2: Bottom Action Buttons ([0: Local] [1: Remove] [2: Cancel] [3: Apply])
+  if FFocusZone = 2 then
+  begin
+    case aAction of
+      naLeft:
+        FBottomFocusIdx := (FBottomFocusIdx + 3) mod 4;
+      naRight:
+        FBottomFocusIdx := (FBottomFocusIdx + 1) mod 4;
+      naUp:
+        if Length(FResults) > 0 then
+          FFocusZone := 1
+        else
+        begin
+          FFocusZone := 0;
+          FTopFocusIdx := FSourceIdx + 1;
+        end;
+      naConfirm:
+        case FBottomFocusIdx of
+          0: begin BrowseLocalCover; Exit; end;
+          1: begin FClearRequested := True; FResultCoverPath := ''; ModalResult := mrOk; Exit; end;
+          2: begin ModalResult := mrCancel; Exit; end;
+          3: begin if Length(FResults) > 0 then DownloadSelectedCover; Exit; end;
+        end;
+    end;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+
+  // Zone 1: 3x2 Visual Preview Grid
   case aAction of
     naLeft:
       if Length(FResults) > 0 then
@@ -1595,52 +1739,32 @@ begin
         EnsureSelRowVisible;
       end;
     naUp:
-      if Length(FResults) > 0 then
+      if (Length(FResults) > 0) and (FSelPos >= CB_COLS) then
       begin
-        if FSelPos >= CB_COLS then Dec(FSelPos, CB_COLS)
-        else FSelPos := 0;
+        Dec(FSelPos, CB_COLS);
         EnsureSelRowVisible;
+      end
+      else
+      begin
+        // Move focus up into Image Type Tabs (accessible via D-Pad & Arrow keys)
+        FFocusZone := 0;
+        FTopFocusIdx := FSourceIdx + 1;
       end;
     naDown:
-      if Length(FResults) > 0 then
+      if (Length(FResults) > 0) and (FSelPos + CB_COLS <= High(FResults)) then
       begin
-        if FSelPos + CB_COLS <= High(FResults) then Inc(FSelPos, CB_COLS)
-        else FSelPos := High(FResults);
+        Inc(FSelPos, CB_COLS);
         EnsureSelRowVisible;
-      end;
-    naPrevTab:
+      end
+      else
       begin
-        FSourceIdx := (FSourceIdx + 2) mod 3;
-        RunOnlineSearch;
-        Exit;
-      end;
-    naNextTab:
-      begin
-        FSourceIdx := (FSourceIdx + 1) mod 3;
-        RunOnlineSearch;
-        Exit;
-      end;
-    naOptions:
-      begin
-        OpenSearchKeyboard;
-        Exit;
+        FFocusZone := 2;
+        FBottomFocusIdx := 3;
       end;
     naConfirm:
       begin
         if Length(FResults) > 0 then DownloadSelectedCover
         else OpenSearchKeyboard;
-        Exit;
-      end;
-    naDelete:
-      begin
-        FClearRequested := True;
-        FResultCoverPath := '';
-        ModalResult := mrOk;
-        Exit;
-      end;
-    naBack:
-      begin
-        ModalResult := mrCancel;
         Exit;
       end;
   end;
@@ -1671,6 +1795,75 @@ begin
   Handled := True;
 end;
 
+procedure TCoverBrowser10FootForm.OnMouseMoveCover(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  NewZone, NewIdx, I, Col, VisRow, Idx, CardX, CardY: Integer;
+  R: TRect;
+begin
+  NewZone := -1;
+  NewIdx := -1;
+
+  if PtInRect(Rect(36, 66, 680, 112), Point(X, Y)) then
+  begin
+    NewZone := 0;
+    NewIdx := 0;
+  end
+  else
+  begin
+    for I := 0 to 2 do
+    begin
+      R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+      if PtInRect(R, Point(X, Y)) then
+      begin
+        NewZone := 0;
+        NewIdx := I + 1;
+        Break;
+      end;
+    end;
+  end;
+
+  if (NewZone = -1) and (Y >= Height - 74) then
+  begin
+    if PtInRect(Rect(36, Height - 68, 256, Height - 18), Point(X, Y)) then begin NewZone := 2; NewIdx := 0; end
+    else if PtInRect(Rect(272, Height - 68, 476, Height - 18), Point(X, Y)) then begin NewZone := 2; NewIdx := 1; end
+    else if PtInRect(Rect(Width - 446, Height - 68, Width - 266, Height - 18), Point(X, Y)) then begin NewZone := 2; NewIdx := 2; end
+    else if PtInRect(Rect(Width - 250, Height - 68, Width - 36, Height - 18), Point(X, Y)) then begin NewZone := 2; NewIdx := 3; end;
+  end;
+
+  if (NewZone = -1) and (Length(FResults) > 0) then
+  begin
+    for VisRow := 0 to CB_VIS_ROWS - 1 do
+    begin
+      for Col := 0 to CB_COLS - 1 do
+      begin
+        Idx := (FScrollRow + VisRow) * CB_COLS + Col;
+        if (Idx < 0) or (Idx > High(FResults)) then Continue;
+        CardX := CB_GRID_LEFT + Col * (CB_CARD_W + CB_GAP_X);
+        CardY := CB_GRID_TOP + VisRow * (CB_CARD_H + CB_GAP_Y);
+        if PtInRect(Rect(CardX, CardY, CardX + CB_CARD_W, CardY + CB_CARD_H), Point(X, Y)) then
+        begin
+          NewZone := 1;
+          NewIdx := Idx;
+          Break;
+        end;
+      end;
+      if NewZone <> -1 then Break;
+    end;
+  end;
+
+  if NewZone <> -1 then
+    FPaintBox.Cursor := crHandPoint
+  else
+    FPaintBox.Cursor := crDefault;
+
+  if (NewZone <> FHoverZone) or (NewIdx <> FHoverIdx) then
+  begin
+    FHoverZone := NewZone;
+    FHoverIdx := NewIdx;
+    FPaintBox.Invalidate;
+  end;
+end;
+
 procedure TCoverBrowser10FootForm.OnMouseCover(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
@@ -1680,18 +1873,24 @@ begin
   // Search bar click
   if PtInRect(Rect(36, 66, 680, 112), Point(X, Y)) then
   begin
+    FFocusZone := 0;
+    FTopFocusIdx := 0;
     OpenSearchKeyboard;
     Exit;
   end;
 
-  // Source filter tabs
+  // Image type tabs: Logo | Banner | Gallery
   for I := 0 to 2 do
   begin
     R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
     if PtInRect(R, Point(X, Y)) then
     begin
       FSourceIdx := I;
+      FFocusZone := 0;
+      FTopFocusIdx := I + 1;
       RunOnlineSearch;
+      if Length(FResults) > 0 then FFocusZone := 1;
+      FPaintBox.Invalidate;
       Exit;
     end;
   end;
@@ -1700,13 +1899,13 @@ begin
   if Y >= Height - 74 then
   begin
     if PtInRect(Rect(36, Height - 68, 256, Height - 18), Point(X, Y)) then
-    begin BrowseLocalCover; Exit; end;
+    begin FFocusZone := 2; FBottomFocusIdx := 0; BrowseLocalCover; Exit; end;
     if PtInRect(Rect(272, Height - 68, 476, Height - 18), Point(X, Y)) then
-    begin FClearRequested := True; FResultCoverPath := ''; ModalResult := mrOk; Exit; end;
+    begin FFocusZone := 2; FBottomFocusIdx := 1; FClearRequested := True; FResultCoverPath := ''; ModalResult := mrOk; Exit; end;
     if PtInRect(Rect(Width - 446, Height - 68, Width - 266, Height - 18), Point(X, Y)) then
-    begin ModalResult := mrCancel; Exit; end;
+    begin FFocusZone := 2; FBottomFocusIdx := 2; ModalResult := mrCancel; Exit; end;
     if PtInRect(Rect(Width - 250, Height - 68, Width - 36, Height - 18), Point(X, Y)) then
-    begin DownloadSelectedCover; Exit; end;
+    begin FFocusZone := 2; FBottomFocusIdx := 3; DownloadSelectedCover; Exit; end;
   end;
 
   // 3x2 Visual Preview Grid hit-test
@@ -1722,6 +1921,7 @@ begin
         R := Rect(CardX, CardY, CardX + CB_CARD_W, CardY + CB_CARD_H);
         if PtInRect(R, Point(X, Y)) then
         begin
+          FFocusZone := 1;
           if FSelPos = Idx then
             DownloadSelectedCover
           else
@@ -1743,14 +1943,15 @@ var
   I, Col, VisRow, Idx, CardX, CardY, TotalRows: Integer;
   R: TRect;
   Thumb: TBitmap;
-  QueryDisp, HintStr, BtnLbl, TitleStr, SubText, PageStr: string;
+  QueryDisp, SuffixBadge, HintStr, BtnLbl, TitleStr, SubText, PageStr: string;
+  IsFocusedTab, IsHoverTab, IsFocusedBtn: Boolean;
 begin
   C := FPaintBox.Canvas;
   FocusCol := RGBToColor(56, 189, 248);
 
-  SrcLabels[0] := I18n.T('coverBrowser.sourceAll');
-  SrcLabels[1] := I18n.T('coverBrowser.sourceSteam');
-  SrcLabels[2] := I18n.T('coverBrowser.sourceMedia');
+  SrcLabels[0] := I18n.T('coverBrowser.sourceLogo');
+  SrcLabels[1] := I18n.T('coverBrowser.sourceBanner');
+  SrcLabels[2] := I18n.T('coverBrowser.sourceGallery');
 
   C.Brush.Style := bsSolid;
   C.Brush.Color := $121216;
@@ -1767,18 +1968,32 @@ begin
   C.Font.Color := clWhite;
   C.TextOut(36, 16, I18n.T('coverBrowser.title'));
 
-  C.Font.Size := 12;
+  C.Font.Size := 11;
   C.Font.Style := [];
   C.Font.Color := $A1A1AA;
   HintStr := I18n.T('coverBrowser.headerHint');
   C.TextOut(Width - 36 - C.TextWidth(HintStr), 24, HintStr);
 
-  // Search box
+  // Search box (focusable via D-Pad/Arrows as TopFocusIdx = 0)
   C.Brush.Style := bsSolid;
   C.Brush.Color := $1B1B22;
-  C.Pen.Color := FocusCol;
-  C.Pen.Width := 2;
+  if (FFocusZone = 0) and (FTopFocusIdx = 0) then
+  begin
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 3;
+  end
+  else if (FHoverZone = 0) and (FHoverIdx = 0) then
+  begin
+    C.Pen.Color := FocusCol;
+    C.Pen.Width := 2;
+  end
+  else
+  begin
+    C.Pen.Color := $3F3F46;
+    C.Pen.Width := 2;
+  end;
   C.RoundRect(36, 66, 680, 112, 12, 12);
+  C.Pen.Width := 2;
   C.Brush.Style := bsClear;
   C.Font.Size := 14;
   C.Font.Style := [fsBold];
@@ -1794,33 +2009,65 @@ begin
   end;
   C.TextOut(52, 78, QueryDisp);
 
+  // Show active search suffix ("+ logo" / "+ banner") and [M] hint inside search box
+  if FSourceIdx = 0 then SuffixBadge := '+ logo   [M]'
+  else if FSourceIdx = 1 then SuffixBadge := '+ banner   [M]'
+  else SuffixBadge := '[M]';
   C.Font.Size := 12;
-  C.Font.Style := [];
+  C.Font.Style := [fsBold];
   C.Font.Color := FocusCol;
-  C.TextOut(680 - 16 - C.TextWidth('[M]'), 81, '[M]');
+  C.TextOut(680 - 16 - C.TextWidth(SuffixBadge), 81, SuffixBadge);
 
-  // 3 Source Tabs: Artistic Gallery | Game Art | App Logos
+  // 3 Image Type Tabs: Logo | Banner | Gallery (accessible via Gamepad D-Pad/LB/RB, Arrows/Q/E, and Mouse)
   for I := 0 to 2 do
   begin
     R := Rect(696 + I * 152, 66, 696 + I * 152 + 144, 112);
+    IsFocusedTab := (FFocusZone = 0) and (FTopFocusIdx = I + 1);
+    IsHoverTab := (FHoverZone = 0) and (FHoverIdx = I + 1);
     C.Brush.Style := bsSolid;
     if I = FSourceIdx then
     begin
       C.Brush.Color := FocusCol;
-      C.Pen.Color := clWhite;
       C.Font.Color := clBlack;
+    end
+    else if IsFocusedTab or IsHoverTab then
+    begin
+      C.Brush.Color := $272732;
+      C.Font.Color := clWhite;
     end
     else
     begin
       C.Brush.Color := $1E1E26;
-      C.Pen.Color := $3F3F46;
       C.Font.Color := $D4D4D8;
     end;
+
+    if IsFocusedTab then
+    begin
+      C.Pen.Color := clWhite;
+      C.Pen.Width := 4;
+    end
+    else if I = FSourceIdx then
+    begin
+      C.Pen.Color := FocusCol;
+      C.Pen.Width := 2;
+    end
+    else if IsHoverTab then
+    begin
+      C.Pen.Color := FocusCol;
+      C.Pen.Width := 2;
+    end
+    else
+    begin
+      C.Pen.Color := $3F3F46;
+      C.Pen.Width := 2;
+    end;
     C.RoundRect(R, 12, 12);
+    C.Pen.Width := 2;
+
     C.Brush.Style := bsClear;
-    C.Font.Size := 12;
+    C.Font.Size := 13;
     C.Font.Style := [fsBold];
-    C.TextOut(R.Left + (144 - C.TextWidth(SrcLabels[I])) div 2, R.Top + 13, SrcLabels[I]);
+    C.TextOut(R.Left + (144 - C.TextWidth(SrcLabels[I])) div 2, R.Top + 12, SrcLabels[I]);
   end;
 
   // Status + page strip
@@ -1895,12 +2142,22 @@ begin
         C.Font.Color := $D4D4D8;
         C.TextOut(R.Left + 14, R.Bottom - 24, SubText);
 
-        // Focus ring or subtle resting border
+        // Focus ring or hover/resting border
         C.Brush.Style := bsClear;
-        if Idx = FSelPos then
+        if (FFocusZone = 1) and (Idx = FSelPos) then
         begin
           C.Pen.Color := FocusCol;
           C.Pen.Width := 4;
+        end
+        else if (FHoverZone = 1) and (FHoverIdx = Idx) then
+        begin
+          C.Pen.Color := $D4D4D8;
+          C.Pen.Width := 3;
+        end
+        else if Idx = FSelPos then
+        begin
+          C.Pen.Color := FocusCol;
+          C.Pen.Width := 2;
         end
         else
         begin
@@ -1913,50 +2170,63 @@ begin
   end;
 
   // Bottom bar buttons: [Local Image...] [Remove Cover] ... [Cancel] [Apply Cover]
-  C.Brush.Style := bsSolid;
-  C.Brush.Color := $232834;
-  C.Pen.Color := FocusCol;
-  C.Pen.Width := 2;
-  C.RoundRect(36, Height - 68, 256, Height - 18, 12, 12);
-  C.Brush.Style := bsClear;
   C.Font.Size := 14;
   C.Font.Style := [fsBold];
+
+  // Button 0: Local Image
+  IsFocusedBtn := ((FFocusZone = 2) and (FBottomFocusIdx = 0)) or ((FHoverZone = 2) and (FHoverIdx = 0));
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $232834;
+  if IsFocusedBtn then begin C.Pen.Color := clWhite; C.Pen.Width := 3; end
+  else begin C.Pen.Color := FocusCol; C.Pen.Width := 2; end;
+  C.RoundRect(36, Height - 68, 256, Height - 18, 12, 12);
+  C.Brush.Style := bsClear;
   C.Font.Color := clWhite;
   BtnLbl := I18n.T('coverBrowser.btnLocalFile');
   C.TextOut(36 + (220 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
 
+  // Button 1: Remove Cover
+  IsFocusedBtn := ((FFocusZone = 2) and (FBottomFocusIdx = 1)) or ((FHoverZone = 2) and (FHoverIdx = 1));
   C.Brush.Style := bsSolid;
   C.Brush.Color := RGBToColor(127, 29, 29);
-  C.Pen.Color := RGBToColor(225, 29, 72);
+  if IsFocusedBtn then begin C.Pen.Color := clWhite; C.Pen.Width := 3; end
+  else begin C.Pen.Color := RGBToColor(225, 29, 72); C.Pen.Width := 2; end;
   C.RoundRect(272, Height - 68, 476, Height - 18, 12, 12);
   C.Brush.Style := bsClear;
   C.Font.Color := clWhite;
   BtnLbl := I18n.T('coverBrowser.btnClearCover');
   C.TextOut(272 + (204 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
 
+  // Button 2: Cancel
+  IsFocusedBtn := ((FFocusZone = 2) and (FBottomFocusIdx = 2)) or ((FHoverZone = 2) and (FHoverIdx = 2));
   C.Brush.Style := bsSolid;
   C.Brush.Color := $27272A;
-  C.Pen.Color := $52525B;
+  if IsFocusedBtn then begin C.Pen.Color := clWhite; C.Pen.Width := 3; end
+  else begin C.Pen.Color := $52525B; C.Pen.Width := 2; end;
   C.RoundRect(Width - 446, Height - 68, Width - 266, Height - 18, 12, 12);
   C.Brush.Style := bsClear;
   C.Font.Color := clWhite;
   BtnLbl := I18n.T('coverBrowser.btnCancel');
   C.TextOut(Width - 446 + (180 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
 
+  // Button 3: Apply Cover
+  IsFocusedBtn := ((FFocusZone = 2) and (FBottomFocusIdx = 3)) or ((FHoverZone = 2) and (FHoverIdx = 3));
   C.Brush.Style := bsSolid;
   if Length(FResults) > 0 then
   begin
     C.Brush.Color := clWhite;
-    C.Pen.Color := clWhite;
     C.Font.Color := clBlack;
   end
   else
   begin
     C.Brush.Color := $27272A;
-    C.Pen.Color := $3F3F46;
     C.Font.Color := $71717A;
   end;
+  if IsFocusedBtn then begin C.Pen.Color := FocusCol; C.Pen.Width := 4; end
+  else if Length(FResults) > 0 then begin C.Pen.Color := clWhite; C.Pen.Width := 2; end
+  else begin C.Pen.Color := $3F3F46; C.Pen.Width := 2; end;
   C.RoundRect(Width - 250, Height - 68, Width - 36, Height - 18, 12, 12);
+  C.Pen.Width := 2;
   C.Brush.Style := bsClear;
   BtnLbl := I18n.T('coverBrowser.btnDownload');
   C.TextOut(Width - 250 + (214 - C.TextWidth(BtnLbl)) div 2, Height - 53, BtnLbl);
