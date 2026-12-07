@@ -668,9 +668,6 @@ const
   );
 var
   PreferWayland: Boolean;
-  UDev: TUInputUserDev;
-  DevName: AnsiString;
-  I: Integer;
 
   procedure TryInitXTest;
   begin
@@ -710,6 +707,9 @@ var
   procedure TryInitUInput;
   var
     FD: cint;
+    UDev: TUInputUserDev;
+    DevName: AnsiString;
+    I: Integer;
   begin
     if FUInputTried then Exit;
     FUInputTried := True;
