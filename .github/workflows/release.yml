@@ -41,7 +41,7 @@ jobs:
       - name: Install Lazarus, FPC, and Qt5 dependencies for Debian/Ubuntu
         run: |
           sudo apt-get update
-          sudo apt-get install -y lazarus fpc lcl-qt5 lcl-units lcl-utils libqt5pas-dev qtbase5-dev qt5-qmake libqt5x11extras5-dev qtwayland5 libx11-dev dpkg-dev desktop-file-utils librsvg2-bin patchelf curl wget file
+          sudo apt-get install -y lazarus fpc lcl-qt5 lcl-units lcl-utils libqt5pas-dev qtbase5-dev qt5-qmake libqt5x11extras5-dev qtwayland5 libx11-dev dpkg-dev desktop-file-utils librsvg2-bin patchelf curl wget file zsync
 
       - name: Build Qt5 Release with lazbuild
         run: |
@@ -166,7 +166,13 @@ jobs:
           EOF
           chmod +x "$APPDIR/AppRun"
 
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool "$APPDIR" "out/PlayOnTV-${VER}-x86_64.AppImage"
+          UPDATE_INFO="gh-releases-zsync|nightranger73|PlayOnTV|latest|PlayOnTV-*-x86_64.AppImage.zsync"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool -u "$UPDATE_INFO" "$APPDIR" "out/PlayOnTV-${VER}-x86_64.AppImage"
+          if [ -f "PlayOnTV-${VER}-x86_64.AppImage.zsync" ]; then
+            mv "PlayOnTV-${VER}-x86_64.AppImage.zsync" "out/"
+          elif [ ! -f "out/PlayOnTV-${VER}-x86_64.AppImage.zsync" ] && command -v zsyncmake >/dev/null 2>&1; then
+            (cd out && zsyncmake -u "PlayOnTV-${VER}-x86_64.AppImage" "PlayOnTV-${VER}-x86_64.AppImage")
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
