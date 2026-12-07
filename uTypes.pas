@@ -12,7 +12,7 @@ type
 
   TLauncherItemKind = (likNative, likPWA, likSubmenu);
 
-  TInputPolicy = (ipSuspendInput, ipAntiMicroX, ipPWA);
+  TInputPolicy = (ipSuspendInput, ipPWA);
 
   TFolderCategoryDef = record
     IconKey: string;
@@ -56,7 +56,6 @@ type
     IconPath: string;
     AccentColorHex: string;
     InputPolicy: TInputPolicy;
-    AntiMicroXProfile: string;
     CachedBitmap: TBitmap;
     CachedIconPath: string;
     CachedIconSize: Integer;
@@ -419,7 +418,7 @@ begin
   ForceDirectories(UserDir + 'assets' + PathDelim + 'cover_gallery');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'wallpapers');
 
-  // Seed missing bundled assets (wallpapers, AntiMicroX profile, icons) into user data folder
+  // Seed missing bundled assets (wallpapers, icons) into user data folder
   BundledAssets := FindBundledResourcePath('assets');
   if (BundledAssets <> '') and DirectoryExists(BundledAssets) then
     CopyDirMissingFiles(BundledAssets, UserDir + 'assets');
@@ -466,7 +465,6 @@ end;
 function PolicyToStr(APolicy: TInputPolicy): string;
 begin
   case APolicy of
-    ipAntiMicroX: Result := 'antimicrox';
     ipPWA: Result := 'pwa';
     else Result := 'suspend';
   end;
@@ -480,9 +478,11 @@ begin
 end;
 
 function ParsePolicy(const S: string): TInputPolicy;
+var
+  LowS: string;
 begin
-  if LowerCase(S) = 'antimicrox' then Result := ipAntiMicroX
-  else if LowerCase(S) = 'pwa' then Result := ipPWA
+  LowS := LowerCase(Trim(S));
+  if (LowS = 'pwa') or (LowS = 'antimicrox') then Result := ipPWA
   else Result := ipSuspendInput;
 end;
 
@@ -506,7 +506,6 @@ begin
   Result.Add('iconPath', Item.IconPath);
   Result.Add('accentColor', Item.AccentColorHex);
   Result.Add('inputPolicy', PolicyToStr(Item.InputPolicy));
-  Result.Add('antimicroxProfile', Item.AntiMicroXProfile);
 
   ChildArr := TJSONArray.Create;
   for I := 0 to High(Item.Children) do
@@ -534,7 +533,6 @@ begin
   Result.IconPath := Obj.Get('iconPath', '');
   Result.AccentColorHex := Obj.Get('accentColor', '#38bdf8');
   Result.InputPolicy := ParsePolicy(Obj.Get('inputPolicy', 'suspend'));
-  Result.AntiMicroXProfile := Obj.Get('antimicroxProfile', '');
 
   Arr := Obj.Find('children') as TJSONArray;
   if Assigned(Arr) then

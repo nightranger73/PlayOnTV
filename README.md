@@ -5,10 +5,11 @@
 A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
 
 ## Features
-- **10-Foot Resizable Bento Tile Grid (v1.4.3)**: Fullscreen dense Bento grid with per-tile sizes (`1x1`, `2x1`, `1x2`, `2x2`), 2D spatial D-pad/arrow navigation, customizable categories, submenus, wallpapers, tile scale, accent color, target TV monitor, and discreet header status indicators (date, network, gamepad).
+- **10-Foot Resizable Bento Tile Grid (v1.5.1)**: Fullscreen dense Bento grid with per-tile sizes (`1x1`, `2x1`, `1x2`, `2x2`), 2D spatial D-pad/arrow navigation, customizable categories, submenus, wallpapers, tile scale, accent color, target TV monitor, and discreet header status indicators (date, network, gamepad).
 - **Full-Bleed Cover Art & Online Image Search Studio**: Displays edge-to-edge cover artwork with gradient scrims directly on tiles; browse a 3×2 visual thumbnail preview grid with dedicated **Logo** (`<name> logo`), **Banner** (`<name> banner`), **Icon** (`<name> icon`), and **Gallery** tabs (all navigable via gamepad D-Pad/LB/RB, keyboard arrows/Q/E, and mouse), or import local PNG/JPG images from inside the 10-foot editor.
-- **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles), with selectable input handling: native suspend, built-in **AntiMicroX Mouse & Keyboard (PWA Profile)** emulation, or a custom `.amgp` profile.
-- **Web Apps (PWA) with Gamepad Mouse**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and automatic [**AntiMicroX**](https://github.com/AntiMicroX/antimicrox) gamepad-to-mouse control.
+- **Built-in Gamepad & TV Remote (CEC/IR) Mouse Emulation**: Native 60 Hz mouse & keyboard engine built directly into PlayOnTV (Windows `SendInput`, Linux X11 `XTest` & Wayland `/dev/uinput`) with **zero external mapper dependencies** — controls Web Apps / PWAs (and opt-in Native Apps) smoothly with either a **Gamepad** (sticks + clicks) or a **TV Remote** (CEC/IR arrows move mouse by **16 px** with hold acceleration, **CH+ / CH-** scroll vertically, **OK** clicks).
+- **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles).
+- **Web Apps (PWA) in Fullscreen Kiosk Mode**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and seamless built-in gamepad & remote cursor control.
 - **10-Foot Virtual Keyboard**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch.
 - **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
 - **Autostart at Boot**: Optional automatic startup on Windows and Linux, configurable both during installation and from in-app Settings.
@@ -40,23 +41,35 @@ Download the latest package for your system from the **Releases** page:
   - `PlayOnTV --kill-browser` (or `-k`): Closes the active PWA/external app and returns focus to PlayOnTV.
   - `PlayOnTV --virtual-keyboard` (or `--osk`): Opens the 10-foot Virtual Keyboard over the active window.
 
-## AntiMicroX Mouse & Gamepad Cheatsheet (PWA Mode)
+## Built-in Gamepad & TV Remote Mouse Cheatsheet (PWA & Desktop Apps)
 
-When launching a Web App / PWA, PlayOnTV automatically starts [**AntiMicroX**](https://github.com/AntiMicroX/antimicrox) (if installed) using `assets/antimicrox_pwa.gamecontroller.amgp`. See also the printable guide in [`ANTIMICROX_CHEATSHEET.md`](ANTIMICROX_CHEATSHEET.md).
+PlayOnTV natively translates both **Gamepad** and **TV Remote (HDMI-CEC & IR/USB)** inputs into mouse movement, vertical scrolling, clicks, keyboard keys, and system volume — no external tools needed. Active by default on Web Apps / PWAs and toggleable per-tile for any Native App. See also [`GAMEPAD_MOUSE_CHEATSHEET.md`](GAMEPAD_MOUSE_CHEATSHEET.md).
 
-| Gamepad Control (Xbox / PlayStation) | Action in Browser / PWA | Details |
+### Gamepad Controls
+| Gamepad Control (Xbox / PlayStation) | Action in Browser / App | Details |
 | :--- | :--- | :--- |
-| **Left Stick** | **Move Mouse Cursor** | Speed `38`, deadzone `4500` |
-| **Right Stick Up / Down** | **Mouse Scroll Up / Down** | Mouse wheel up/down, deadzone `6000` |
-| **A / Cross (×)** | **Left Mouse Click** | Primary click |
-| **Y / Triangle (△)** | **Right Mouse Click** | Context menu click |
+| **Left Stick** | **Move Mouse Cursor** | Smooth quadratic curve, deadzone `4500` |
+| **Right Stick Up / Down** | **Mouse Scroll Up / Down** | Continuous vertical wheel, deadzone `6500` |
+| **A / Cross (×)** | **Left Mouse Click** | Supports click, hold & drag |
+| **Y / Triangle (△)** | **Right Mouse Click** | Context menu click & hold |
 | **D-Pad** | **Arrow Keys** | `Up / Right / Down / Left` |
 | **X / Square (□)** | **Enter** | Submit / Play / Select |
 | **B / Circle (○)** | **Escape** | Back / Close modal / Exit fullscreen |
 | **LB / L1** · **RB / R1** | **Page Up / Page Down** | Fast page navigation |
 | **LT / L2** · **RT / R2** | **Volume Down / Volume Up** | System media volume keys |
-| **Start / Options** (or **L3**) | **10-Foot Virtual Keyboard** | Opens Virtual Keyboard (`!@#`, `***`, `SEND+↵`) |
-| **Guide / PS** (or **Hold Back+Start**) | **Close Browser & Return** | Closes browser and restores PlayOnTV |
+| **Start / Options** (tap) or **L3** | **10-Foot Virtual Keyboard** | Opens Virtual Keyboard (`!@#`, `***`, `SEND+↵`) |
+| **Guide / PS** (or **Hold Back+Start**) | **Close App & Return** | Closes browser/app and restores PlayOnTV |
+
+### TV Remote Controls (HDMI-CEC & IR / USB)
+| TV Remote Button | Action in Browser / App | Details |
+| :--- | :--- | :--- |
+| **Arrows (↑ / ↓ / ← / →)** | **Move Mouse Cursor** | **16 px** precision on single tap; gentle hold acceleration up to **36–44 px** |
+| **CH+ / CH-** (or **Page Up / Down**) | **Scroll Page Up / Down** | Vertical mouse wheel scroll (±3 notches) |
+| **OK / Select / Enter** | **Left Mouse Click** | Clicks under cursor (press **F8** to toggle IR/keyboard remote mouse on/off) |
+| **Red / Menu / F2** | **Right Mouse Click** | Context menu click |
+| **Back / Return** | **Escape / Back** | Exit fullscreen / go back |
+| **Yellow / Green / Info / F3 / F4** | **10-Foot Virtual Keyboard** | Opens Virtual Keyboard over browser |
+| **Exit / Stop / Home / Blue / F1** | **Close App & Return** | Closes browser/app and restores PlayOnTV |
 
 ## Configuration & User Data
 On first launch, PlayOnTV copies the default configuration template and bundled assets into your user data folder so updates never overwrite your customizations:
@@ -80,7 +93,7 @@ PlayOnTV is built with **Lazarus / Free Pascal**:
 - **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (no external runtime DLLs required; optional Pulse-Eight `libCEC` for HDMI-CEC).
 - **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`).
 - **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`).
-- **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `antimicrox` (PWA gamepad mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input.
+- **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input.
 
 ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
 PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.
@@ -108,6 +121,6 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
 - **Arch Linux ARM / Manjaro ARM (Pinebook / Raspberry Pi)**: Install `widevine-aarch64` from AUR and run its browser registration helper (`register_widevine_chromium` / `register_widevine_firefox`).
 - *Note*: Linux ARM64 uses Widevine L3 (software decoding — Raspberry Pi 4/5 or RK3399/RK3566+ recommended; some streaming portals may also require a desktop/ChromeOS User-Agent).
 
-### AntiMicroX, Wayland & HDMI-CEC on ARM64
-- **AntiMicroX**: Available natively for `aarch64` (`sudo pacman -S antimicrox` on Arch/Manjaro ARM; `apt` or Pi-Apps on Raspberry Pi OS). On Wayland desktops (default on recent Raspberry Pi OS and many Pine64 images), use an X11 session or enable `uinput` in AntiMicroX for reliable cursor/key injection inside PWAs.
-- **HDMI-CEC**: Raspberry Pi HDMI ports support HDMI-CEC directly with `cec-utils` (`libcec`) — no external USB-CEC adapter required.
+### Built-in Gamepad & Remote Mouse, Wayland & HDMI-CEC on ARM64
+- **Gamepad & Remote Mouse (X11 & Wayland)**: Built directly into PlayOnTV with zero external apps. Works out of the box on X11 via `libXtst` and on Wayland (including Raspberry Pi OS Wayfire/labwc and Pine64 images) via `/dev/uinput` + `evdev` IR detection (add your user to the `input` group if `/dev/uinput` or `/dev/input/event*` requires permission).
+- **HDMI-CEC**: Raspberry Pi HDMI ports support HDMI-CEC directly with `cec-utils` (`libcec`) — no external USB-CEC adapter required, including full remote mouse movement (16 px + hold acceleration), OK click, and CH+/CH- vertical scrolling inside PWAs.

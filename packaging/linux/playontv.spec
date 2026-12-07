@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.3.0}
+%{!?pkg_version: %define pkg_version 1.5.0}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -10,15 +10,15 @@ Source0:        playontv.tar.gz
 
 %if 0%{?suse_version}
 Requires:       libQt6Gui6, libX11-6
-Recommends:     curl, rsvg-convert, libcec-utils, antimicrox, xdotool, wtype
+Recommends:     curl, rsvg-convert, libcec-utils, libXtst6, xdotool, wtype
 %else
 Requires:       qt6pas, qt6-qtbase-gui, libX11
-Recommends:     curl, librsvg2-tools, cec-utils, antimicrox, xdotool, wtype
+Recommends:     curl, librsvg2-tools, cec-utils, libXtst, xdotool, wtype
 %endif
 
 %description
 Fullscreen 10-foot media launcher for TVs optimized for remotes, gamepads,
-and keyboards with TV-friendly configuration, PWA web apps, and automatic input suspension.
+and keyboards with TV-friendly configuration, PWA web apps, built-in gamepad mouse & keyboard emulation, and automatic input suspension.
 
 %prep
 %setup -q -n playontv-%{pkg_version}
@@ -43,8 +43,8 @@ fi
 if [ -f launcher_config.json ]; then
   install -m 644 launcher_config.json %{buildroot}/usr/share/playontv/launcher_config.json
 fi
-if [ -f ANTIMICROX_CHEATSHEET.md ]; then
-  install -m 644 ANTIMICROX_CHEATSHEET.md %{buildroot}/usr/share/playontv/ANTIMICROX_CHEATSHEET.md
+if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then
+  install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md %{buildroot}/usr/share/playontv/GAMEPAD_MOUSE_CHEATSHEET.md
 fi
 if [ -f README.md ]; then
   install -m 644 README.md %{buildroot}/usr/share/playontv/README.md

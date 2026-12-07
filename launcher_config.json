@@ -1,6 +1,6 @@
 {
   "appName": "PlayOnTV",
-  "version": "1.4.0",
+  "version": "1.5.1",
   "settings": {
     "language": "auto",
     "wallpaperId": "gamepad-dark",
@@ -37,7 +37,6 @@
           "iconFormat": "builtin",
           "accentColor": "#dc2626",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -56,7 +55,6 @@
           "iconFormat": "builtin",
           "accentColor": "#ef4444",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -75,7 +73,6 @@
           "iconFormat": "builtin",
           "accentColor": "#0284c7",
           "inputPolicy": "suspend",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -94,7 +91,6 @@
           "iconFormat": "builtin",
           "accentColor": "#1d4ed8",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -113,7 +109,6 @@
           "iconFormat": "builtin",
           "accentColor": "#0284c7",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -132,7 +127,6 @@
           "iconFormat": "builtin",
           "accentColor": "#d97706",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -151,7 +145,6 @@
           "iconFormat": "builtin",
           "accentColor": "#16a34a",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         }
       ]
@@ -176,7 +169,6 @@
           "iconFormat": "builtin",
           "accentColor": "#1d4ed8",
           "inputPolicy": "suspend",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -195,7 +187,6 @@
           "iconFormat": "builtin",
           "accentColor": "#d97706",
           "inputPolicy": "suspend",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -214,7 +205,6 @@
           "iconFormat": "builtin",
           "accentColor": "#dc2626",
           "inputPolicy": "suspend",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -233,7 +223,6 @@
           "iconFormat": "builtin",
           "accentColor": "#ea580c",
           "inputPolicy": "suspend",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -252,7 +241,6 @@
           "iconFormat": "builtin",
           "accentColor": "#16a34a",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -271,7 +259,6 @@
           "iconFormat": "builtin",
           "accentColor": "#4f46e5",
           "inputPolicy": "suspend",
-          "antimicroxProfile": "",
           "children": []
         }
       ]
@@ -295,8 +282,7 @@
           "iconPath": "",
           "iconFormat": "builtin",
           "accentColor": "#ea580c",
-          "inputPolicy": "antimicrox",
-          "antimicroxProfile": "",
+          "inputPolicy": "pwa",
           "children": []
         },
         {
@@ -315,7 +301,6 @@
           "iconFormat": "builtin",
           "accentColor": "#7c3aed",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -334,7 +319,6 @@
           "iconFormat": "builtin",
           "accentColor": "#0369a1",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         }
       ]
@@ -359,7 +343,6 @@
           "iconFormat": "builtin",
           "accentColor": "#4f46e5",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         },
         {
@@ -378,7 +361,6 @@
           "iconFormat": "builtin",
           "accentColor": "#7c3aed",
           "inputPolicy": "pwa",
-          "antimicroxProfile": "",
           "children": []
         }
       ]

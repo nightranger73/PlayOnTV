@@ -65,7 +65,7 @@ jobs:
           if [ -d assets ]; then cp -r assets/* "$PKG_DIR/usr/share/${{ env.APP_NAME }}/assets/"; fi
           if [ -d locales ]; then cp -r locales/* "$PKG_DIR/usr/share/${{ env.APP_NAME }}/locales/"; fi
           if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$PKG_DIR/usr/share/${{ env.APP_NAME }}/launcher_config.json"; fi
-          if [ -f ANTIMICROX_CHEATSHEET.md ]; then install -m 644 ANTIMICROX_CHEATSHEET.md "$PKG_DIR/usr/share/${{ env.APP_NAME }}/ANTIMICROX_CHEATSHEET.md"; fi
+          if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md "$PKG_DIR/usr/share/${{ env.APP_NAME }}/GAMEPAD_MOUSE_CHEATSHEET.md"; fi
           if [ -f README.md ]; then install -m 644 README.md "$PKG_DIR/usr/share/${{ env.APP_NAME }}/README.md"; fi
           install -m 644 packaging/linux/playontv.desktop "$PKG_DIR/usr/share/applications/${{ env.APP_NAME }}.desktop"
           if [ -f packaging/linux/playontv-autostart.desktop ]; then
@@ -82,7 +82,7 @@ jobs:
             install -m 644 assets/app_icon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/${{ env.APP_NAME }}.svg"
           fi
 
-          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6\nRecommends: curl, librsvg2-bin, cec-utils, antimicrox, xdotool, wtype\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with remote, gamepad, and PWA support (Qt5)\n' "${{ env.APP_NAME }}" "${VER}" > "$PKG_DIR/DEBIAN/control"
+          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${{ env.APP_NAME }}" "${VER}" > "$PKG_DIR/DEBIAN/control"
 
           mkdir -p out
           dpkg-deb --build "$PKG_DIR" "out/PlayOnTV-${VER}-linux-amd64.deb"
@@ -106,7 +106,7 @@ jobs:
           if [ -d assets ]; then cp -r assets/* "$APPDIR/usr/share/${{ env.APP_NAME }}/assets/"; fi
           if [ -d locales ]; then cp -r locales/* "$APPDIR/usr/share/${{ env.APP_NAME }}/locales/"; fi
           if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$APPDIR/usr/share/${{ env.APP_NAME }}/launcher_config.json"; fi
-          if [ -f ANTIMICROX_CHEATSHEET.md ]; then install -m 644 ANTIMICROX_CHEATSHEET.md "$APPDIR/usr/share/${{ env.APP_NAME }}/ANTIMICROX_CHEATSHEET.md"; fi
+          if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md "$APPDIR/usr/share/${{ env.APP_NAME }}/GAMEPAD_MOUSE_CHEATSHEET.md"; fi
 
           ICON_SRC="/tmp/playontv.png"
           if [ -f packaging/linux/icon.png ]; then
@@ -196,7 +196,7 @@ jobs:
           lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
-          for item in bin assets locales launcher_config.json packaging ANTIMICROX_CHEATSHEET.md README.md; do
+          for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md; do
             if [ -e "$item" ]; then cp -r "$item" "playontv-${VER}/"; fi
           done
           tar -czf "$HOME/rpmbuild/SOURCES/playontv.tar.gz" "playontv-${VER}"
@@ -235,7 +235,7 @@ jobs:
           lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
-          for item in bin assets locales launcher_config.json packaging ANTIMICROX_CHEATSHEET.md README.md; do
+          for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md; do
             if [ -e "$item" ]; then cp -r "$item" "playontv-${VER}/"; fi
           done
           tar -czf "$HOME/rpmbuild/SOURCES/playontv.tar.gz" "playontv-${VER}"
@@ -293,7 +293,7 @@ jobs:
           if (Test-Path "assets") { Copy-Item "assets/*" "packaging/windows/staging/assets/" -Recurse }
           if (Test-Path "locales") { Copy-Item "locales/*" "packaging/windows/staging/locales/" -Recurse }
           if (Test-Path "launcher_config.json") { Copy-Item "launcher_config.json" "packaging/windows/staging/" }
-          if (Test-Path "ANTIMICROX_CHEATSHEET.md") { Copy-Item "ANTIMICROX_CHEATSHEET.md" "packaging/windows/staging/" }
+          if (Test-Path "GAMEPAD_MOUSE_CHEATSHEET.md") { Copy-Item "GAMEPAD_MOUSE_CHEATSHEET.md" "packaging/windows/staging/" }
           if (Test-Path "README.md") { Copy-Item "README.md" "packaging/windows/staging/" }
 
           New-Item -ItemType Directory -Force -Path "out" | Out-Null

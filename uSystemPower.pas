@@ -15,21 +15,16 @@ type
   TPowerAction = (paCloseApp, paSleep, paReboot, paShutdown);
   TPtrUIntArray = array of PtrUInt;
 
-function LaunchAntiMicroXByProfile(const RequestedProfile: string): Integer;
-
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
-  const DefaultBrowser: string;
-  out AntiMicroXPid: Integer
+  const DefaultBrowser: string
 ): TProcess;
 
 procedure TerminateExternalProcessTree(
   Proc: TProcess;
-  const RawCommandLine: string;
-  AntiMicroXPid: Integer
+  const RawCommandLine: string
 );
 
-procedure StopAntiMicroXIfRunning(Pid: Integer);
 function IsWaylandSession: Boolean;
 function IsExternalProcessAlive(Pid: Integer): Boolean;
 function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
@@ -42,10 +37,10 @@ procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
 procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
 function IsWindowInSnapshot(aWnd: PtrUInt; const aWnds: TPtrUIntArray): Boolean;
 function FindProcessWindowHandle(aPid: Integer): PtrUInt;
-function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
-function GetActiveExternalWindowIfTrackable(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer): PtrUInt;
+function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
+function GetActiveExternalWindowIfTrackable(aLauncherHandle: PtrUInt): PtrUInt;
 function GetWindowPid(aWnd: PtrUInt): Integer;
-function FindLiveChildProcessId(aParentPid, aExcludePid: Integer): Integer;
+function FindLiveChildProcessId(aParentPid: Integer): Integer;
 function CaptureActiveExternalWindowHandle(aLauncherHandle: PtrUInt): PtrUInt;
 function IsExternalWindowHandleAlive(aWnd: PtrUInt): Boolean;
 function IsExternalWindowMinimized(aWnd: PtrUInt): Boolean;
@@ -63,15 +58,25 @@ function ExecuteSystemPower(aAction: TPowerAction): Boolean;
 
 implementation
 
-const
-  DEFAULT_PWA_ANTIMICROX_PROFILE = 'assets/antimicrox_pwa.gamecontroller.amgp';
+function StripOuterQuotes(const S: string): string;
+begin
+  Result := Trim(S);
+  if (Length(Result) >= 2) and
+     (((Result[1] = '"') and (Result[Length(Result)] = '"')) or
+      ((Result[1] = '''') and (Result[Length(Result)] = ''''))) then
+    Result := Copy(Result, 2, Length(Result) - 2);
+end;
 
 function SplitCmdLineTokens(const RawCmd: string; OutParams: TStrings): string;
 var
   I, Len: Integer;
   Ch, QuoteCh: Char;
-  Tok: string;
+  Tok, Trimmed, Unquoted: string;
   FirstDone: Boolean;
+  {$IFDEF WINDOWS}
+  ExePos: Integer;
+  CandExe, RestArgs: string;
+  {$ENDIF}
 
   procedure CommitTok;
   begin
@@ -88,13 +93,41 @@ var
 
 begin
   Result := '';
+  Trimmed := Trim(RawCmd);
+  if Trimmed = '' then Exit;
+
+  // Preserve full executable paths that contain spaces (e.g. C:\Program Files\...\chrome.exe)
+  Unquoted := StripOuterQuotes(Trimmed);
+  if (Unquoted <> '') and FileExists(Unquoted) then
+    Exit(Unquoted);
+
+  {$IFDEF WINDOWS}
+  // Handle unquoted Windows executable paths with spaces followed by arguments
+  if (Trimmed[1] <> '"') and (Trimmed[1] <> '''') then
+  begin
+    ExePos := Pos('.exe ', LowerCase(Trimmed));
+    if ExePos > 0 then
+    begin
+      CandExe := Copy(Trimmed, 1, ExePos + 3);
+      if FileExists(CandExe) then
+      begin
+        Result := CandExe;
+        RestArgs := Trim(Copy(Trimmed, ExePos + 5, MaxInt));
+        if (RestArgs <> '') and Assigned(OutParams) then
+          SplitCmdLineTokens('dummy ' + RestArgs, OutParams);
+        Exit;
+      end;
+    end;
+  end;
+  {$ENDIF}
+
   FirstDone := False;
   Tok := '';
   QuoteCh := #0;
-  Len := Length(RawCmd);
+  Len := Length(Trimmed);
   for I := 1 to Len do
   begin
-    Ch := RawCmd[I];
+    Ch := Trimmed[I];
     if QuoteCh <> #0 then
     begin
       if Ch = QuoteCh then QuoteCh := #0
@@ -108,34 +141,6 @@ begin
       Tok := Tok + Ch;
   end;
   CommitTok;
-end;
-
-function PrepareRuntimeAntiMicroXProfile(const SrcProfile: string): string;
-var
-  SL: TStringList;
-  RuntimeFile, ExePathEscaped: string;
-begin
-  Result := SrcProfile;
-  SL := TStringList.Create;
-  try
-    try
-      SL.LoadFromFile(SrcProfile);
-      if Pos('__LAUNCHER_EXE__', SL.Text) > 0 then
-      begin
-        ExePathEscaped := StringReplace(ParamStr(0), '&', '&amp;', [rfReplaceAll]);
-        ExePathEscaped := StringReplace(ExePathEscaped, '<', '&lt;', [rfReplaceAll]);
-        ExePathEscaped := StringReplace(ExePathEscaped, '>', '&gt;', [rfReplaceAll]);
-        SL.Text := StringReplace(SL.Text, '__LAUNCHER_EXE__', ExePathEscaped, [rfReplaceAll]);
-        RuntimeFile := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'tvl_antimicrox_pwa.amgp';
-        SL.SaveToFile(RuntimeFile);
-        Result := RuntimeFile;
-      end;
-    except
-      Result := SrcProfile;
-    end;
-  finally
-    SL.Free;
-  end;
 end;
 
 {$IFDEF WINDOWS}
@@ -219,7 +224,6 @@ type
   PEnumSnapshotState = ^TEnumSnapshotState;
   TEnumNewWinState = record
     LauncherHandle: PtrUInt;
-    AntiMicroXPid: Integer;
     PreLaunchWnds: TPtrUIntArray;
     FoundWnd: Windows.HWND;
   end;
@@ -293,7 +297,6 @@ end;
 function IsTrackableExternalWindow(
   hWnd: Windows.HWND;
   aLauncherHandle: PtrUInt;
-  aAntiMicroXPid: Integer;
   aStrictSizeAndStyle: Boolean
 ): Boolean;
 var
@@ -313,7 +316,6 @@ begin
   Pid := 0;
   GetWindowThreadProcessId(hWnd, @Pid);
   if (Pid = 0) or (Pid = GetCurrentProcessId) then Exit;
-  if (aAntiMicroXPid > 0) and (Pid = DWORD(aAntiMicroXPid)) then Exit;
 
   if aStrictSizeAndStyle then
   begin
@@ -403,173 +405,12 @@ begin
   Result := True;
   State := PEnumNewWinState(PtrUInt(lParam));
   if State = nil then Exit;
-  if not IsTrackableExternalWindow(hWnd, State^.LauncherHandle, State^.AntiMicroXPid, True) then Exit;
+  if not IsTrackableExternalWindow(hWnd, State^.LauncherHandle, True) then Exit;
   if IsWndInArray(PtrUInt(hWnd), State^.PreLaunchWnds) then Exit;
   State^.FoundWnd := hWnd;
   Result := False;
 end;
-
-function LaunchAntiMicroXWindowsWithParams(const AMXExe, RawParams: string; AllowElevatedFallback: Boolean; ForceShellExecute: Boolean = False): Integer;
-var
-  SI: TStartupInfoW;
-  PI: TProcessInformation;
-  SEI: TWinShellExecuteInfoW;
-  WExe, WCmd, WParams, WDir, WCompatName, WRunAsInvoker: WideString;
-  OldCompatBuf: array[0..511] of WideChar;
-  OldCompatLen: DWORD;
-  HadCompat: Boolean;
-  PWorkDir: PWideChar;
-  WorkDir: string;
-begin
-  Result := -1;
-  if (AMXExe = '') or (not FileExists(AMXExe)) or DirectoryExists(AMXExe) then Exit;
-
-  WorkDir := ExtractFileDir(AMXExe);
-  WExe := UTF8Decode(AMXExe);
-  WParams := UTF8Decode(RawParams);
-  WCmd := UTF8Decode('"' + AMXExe + '" ' + RawParams);
-  UniqueString(WCmd);
-
-  if (WorkDir <> '') and DirectoryExists(WorkDir) then
-  begin
-    WDir := UTF8Decode(WorkDir);
-    PWorkDir := PWideChar(WDir);
-  end
-  else
-  begin
-    WDir := '';
-    PWorkDir := nil;
-  end;
-
-  // 1. Try direct CreateProcessW with __COMPAT_LAYER=RunAsInvoker so AntiMicroX launches at the
-  //    same (non-elevated) integrity level as the launcher & browser: no UAC prompt on TV and
-  //    taskkill can cleanly close AntiMicroX when exiting the browser.
-  if not ForceShellExecute then
-  begin
-    WCompatName := '__COMPAT_LAYER';
-    WRunAsInvoker := 'RunAsInvoker';
-    FillChar(OldCompatBuf, SizeOf(OldCompatBuf), 0);
-    OldCompatLen := WinGetEnvironmentVariableW(PWideChar(WCompatName), @OldCompatBuf[0], Length(OldCompatBuf));
-    HadCompat := (OldCompatLen > 0) and (OldCompatLen < Length(OldCompatBuf));
-
-    WinSetEnvironmentVariableW(PWideChar(WCompatName), PWideChar(WRunAsInvoker));
-    try
-      FillChar(SI, SizeOf(SI), 0);
-      SI.cb := SizeOf(SI);
-      SI.dwFlags := STARTF_USESHOWWINDOW;
-      SI.wShowWindow := SW_HIDE;
-      FillChar(PI, SizeOf(PI), 0);
-
-      if WinCreateProcessW(
-        PWideChar(WExe),
-        PWideChar(WCmd),
-        nil, nil, False, 0, nil,
-        PWorkDir,
-        @SI, @PI
-      ) then
-      begin
-        Result := Integer(PI.dwProcessId);
-        if PI.hThread <> 0 then CloseHandle(PI.hThread);
-        if PI.hProcess <> 0 then CloseHandle(PI.hProcess);
-        Exit;
-      end;
-    finally
-      if HadCompat then
-        WinSetEnvironmentVariableW(PWideChar(WCompatName), @OldCompatBuf[0])
-      else
-        WinSetEnvironmentVariableW(PWideChar(WCompatName), nil);
-    end;
-  end;
-
-  if not AllowElevatedFallback then Exit;
-
-  // 2. Fallback to ShellExecuteExW (handles elevated manifests / shims if RunAsInvoker is blocked)
-  FillChar(SEI, SizeOf(SEI), 0);
-  SEI.cbSize := SizeOf(SEI);
-  SEI.fMask := WIN_SEE_MASK_NOCLOSEPROCESS or WIN_SEE_MASK_FLAG_NO_UI;
-  SEI.lpVerb := nil;
-  SEI.lpFile := PWideChar(WExe);
-  SEI.lpParameters := PWideChar(WParams);
-  SEI.lpDirectory := PWorkDir;
-  SEI.nShow := SW_HIDE;
-
-  if WinShellExecuteExW(SEI) then
-  begin
-    if SEI.hProcess <> 0 then
-    begin
-      Result := Integer(WinGetProcessId(SEI.hProcess));
-      CloseHandle(SEI.hProcess);
-    end;
-  end;
-end;
-
-function LaunchAntiMicroXWindows(const AMXExe, RuntimeProfile: string): Integer;
-begin
-  Result := LaunchAntiMicroXWindowsWithParams(
-    AMXExe,
-    '--tray --hidden --profile "' + RuntimeProfile + '"',
-    True
-  );
-end;
 {$ENDIF}
-
-function FindAntiMicroXExecutable: string;
-var
-  ExeDir: string;
-{$IFDEF WINDOWS}
-  EnvDir, Candidate: string;
-
-  function IsValidExe(const P: string): Boolean;
-  begin
-    Result := (P <> '') and FileExists(P) and (not DirectoryExists(P));
-  end;
-
-  function CheckBaseDir(const BaseDir, RelPath: string): string;
-  begin
-    Result := '';
-    if Trim(BaseDir) = '' then Exit;
-    Candidate := IncludeTrailingPathDelimiter(BaseDir) + RelPath;
-    if IsValidExe(Candidate) then Result := Candidate;
-  end;
-{$ENDIF}
-begin
-  Result := '';
-  ExeDir := ExtractFilePath(ParamStr(0));
-  {$IFDEF WINDOWS}
-  if IsValidExe(ExeDir + 'antimicrox.exe') then
-    Exit(ExeDir + 'antimicrox.exe');
-  Candidate := FindDefaultExecutablePath('antimicrox.exe');
-  if IsValidExe(Candidate) then Exit(Candidate);
-
-  EnvDir := SysUtils.GetEnvironmentVariable('ProgramFiles');
-  Result := CheckBaseDir(EnvDir, 'AntiMicroX\bin\antimicrox.exe');
-  if Result <> '' then Exit;
-  Result := CheckBaseDir(EnvDir, 'AntiMicroX\antimicrox.exe');
-  if Result <> '' then Exit;
-
-  EnvDir := SysUtils.GetEnvironmentVariable('ProgramFiles(x86)');
-  Result := CheckBaseDir(EnvDir, 'AntiMicroX\bin\antimicrox.exe');
-  if Result <> '' then Exit;
-  Result := CheckBaseDir(EnvDir, 'AntiMicroX\antimicrox.exe');
-  if Result <> '' then Exit;
-
-  EnvDir := SysUtils.GetEnvironmentVariable('LOCALAPPDATA');
-  Result := CheckBaseDir(EnvDir, 'Programs\AntiMicroX\bin\antimicrox.exe');
-  if Result <> '' then Exit;
-  Result := CheckBaseDir(EnvDir, 'Programs\AntiMicroX\antimicrox.exe');
-  if Result <> '' then Exit;
-  {$ELSE}
-  Result := FindDefaultExecutablePath('antimicrox');
-  if Result <> '' then Exit;
-  if FileExists('/usr/bin/antimicrox') then Exit('/usr/bin/antimicrox');
-  if FileExists('/usr/local/bin/antimicrox') then Exit('/usr/local/bin/antimicrox');
-  {$ENDIF}
-end;
-
-function ResolveAntiMicroXProfilePath(const RelOrAbsPath: string): string;
-begin
-  Result := ResolveAssetPath(RelOrAbsPath);
-end;
 
 function IsGeckoBrowserCmd(const Browser: string): Boolean;
 var
@@ -581,41 +422,6 @@ begin
             (Pos('floorp', LowB) > 0) or
             (Pos('waterfox', LowB) > 0) or
             (Pos('zen', LowB) > 0);
-end;
-
-function LaunchAntiMicroXByProfile(const RequestedProfile: string): Integer;
-var
-  AMXExe, ResolvedProfile, RuntimeProfile: string;
-{$IFNDEF WINDOWS}
-  AMXProc: TProcess;
-{$ENDIF}
-begin
-  Result := -1;
-  if Trim(RequestedProfile) = '' then Exit;
-  AMXExe := FindAntiMicroXExecutable;
-  ResolvedProfile := ResolveAntiMicroXProfilePath(RequestedProfile);
-  if (AMXExe <> '') and (ResolvedProfile <> '') then
-  begin
-    RuntimeProfile := PrepareRuntimeAntiMicroXProfile(ResolvedProfile);
-    {$IFDEF WINDOWS}
-    Result := LaunchAntiMicroXWindows(AMXExe, RuntimeProfile);
-    {$ELSE}
-    AMXProc := TProcess.Create(nil);
-    try
-      AMXProc.Executable := AMXExe;
-      AMXProc.Parameters.Add('--tray');
-      AMXProc.Parameters.Add('--hidden');
-      AMXProc.Parameters.Add('--profile');
-      AMXProc.Parameters.Add(RuntimeProfile);
-      AMXProc.Options := [poNoConsole];
-      AMXProc.Execute;
-      Result := AMXProc.ProcessID;
-    except
-      Result := -1;
-    end;
-    AMXProc.Free;
-    {$ENDIF}
-  end;
 end;
 
 function IsWaylandSession: Boolean;
@@ -1053,28 +859,175 @@ begin
   ForceDirectories(Result);
 end;
 
+function ResolvePwaBrowserCmd(
+  const Preferred, Fallback: string;
+  OutParams: TStrings
+): string;
+
+  function TryResolveCandidate(const RawCand: string): string;
+  var
+    TmpParams: TStringList;
+    ExeTok, Found: string;
+    I: Integer;
+  begin
+    Result := '';
+    if Trim(RawCand) = '' then Exit;
+    TmpParams := TStringList.Create;
+    try
+      ExeTok := SplitCmdLineTokens(RawCand, TmpParams);
+      if ExeTok = '' then Exit;
+      if FileExists(ExeTok) then
+      begin
+        Result := ExeTok;
+        if Assigned(OutParams) then
+          for I := 0 to TmpParams.Count - 1 do
+            OutParams.Add(TmpParams[I]);
+        Exit;
+      end;
+      Found := FindDefaultExecutablePath(ExeTok);
+      {$IFDEF WINDOWS}
+      if (Found = '') and (ExtractFileExt(ExeTok) = '') then
+        Found := FindDefaultExecutablePath(ExeTok + '.exe');
+      {$ENDIF}
+      if Found <> '' then
+      begin
+        Result := Found;
+        if Assigned(OutParams) then
+          for I := 0 to TmpParams.Count - 1 do
+            OutParams.Add(TmpParams[I]);
+      end;
+    finally
+      TmpParams.Free;
+    end;
+  end;
+
+  {$IFDEF WINDOWS}
+  function TryWinAppPath(const ExeName: string): string;
+  var
+    Reg: TRegistry;
+    Val: string;
+  begin
+    Result := '';
+    Reg := TRegistry.Create(KEY_READ);
+    try
+      Reg.RootKey := HKEY_LOCAL_MACHINE;
+      if Reg.OpenKeyReadOnly('SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + ExeName) then
+      begin
+        Val := StripOuterQuotes(Reg.ReadString(''));
+        Reg.CloseKey;
+        if (Val <> '') and FileExists(Val) then Exit(Val);
+      end;
+      Reg.RootKey := HKEY_CURRENT_USER;
+      if Reg.OpenKeyReadOnly('SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\' + ExeName) then
+      begin
+        Val := StripOuterQuotes(Reg.ReadString(''));
+        Reg.CloseKey;
+        if (Val <> '') and FileExists(Val) then Exit(Val);
+      end;
+    finally
+      Reg.Free;
+    end;
+  end;
+
+  function FindInstalledWindowsBrowser: string;
+  const
+    APP_NAMES: array[0..5] of string = (
+      'chrome.exe', 'msedge.exe', 'brave.exe', 'firefox.exe', 'vivaldi.exe', 'opera.exe'
+    );
+  var
+    PF, PF86, LocalApp, Cand: string;
+    Paths: array[0..11] of string;
+    I: Integer;
+  begin
+    Result := '';
+    PF := GetEnvironmentVariable('ProgramFiles');
+    PF86 := GetEnvironmentVariable('ProgramFiles(x86)');
+    LocalApp := GetEnvironmentVariable('LOCALAPPDATA');
+
+    if PF <> '' then
+    begin
+      Paths[0] := PF + '\Google\Chrome\Application\chrome.exe';
+      Paths[4] := PF + '\Microsoft\Edge\Application\msedge.exe';
+      Paths[5] := PF + '\BraveSoftware\Brave-Browser\Application\brave.exe';
+      Paths[7] := PF + '\Mozilla Firefox\firefox.exe';
+      Paths[10] := PF + '\Vivaldi\Application\vivaldi.exe';
+    end;
+    if PF86 <> '' then
+    begin
+      Paths[1] := PF86 + '\Google\Chrome\Application\chrome.exe';
+      Paths[3] := PF86 + '\Microsoft\Edge\Application\msedge.exe';
+      Paths[8] := PF86 + '\Mozilla Firefox\firefox.exe';
+    end;
+    if LocalApp <> '' then
+    begin
+      Paths[2] := LocalApp + '\Google\Chrome\Application\chrome.exe';
+      Paths[6] := LocalApp + '\BraveSoftware\Brave-Browser\Application\brave.exe';
+      Paths[9] := LocalApp + '\Vivaldi\Application\vivaldi.exe';
+      Paths[11] := LocalApp + '\Programs\Opera\opera.exe';
+    end;
+
+    for I := 0 to High(Paths) do
+      if (Paths[I] <> '') and FileExists(Paths[I]) then
+        Exit(Paths[I]);
+
+    for I := 0 to High(APP_NAMES) do
+    begin
+      Cand := TryWinAppPath(APP_NAMES[I]);
+      if Cand <> '' then Exit(Cand);
+    end;
+  end;
+  {$ELSE}
+  function FindInstalledLinuxBrowser: string;
+  const
+    LINUX_BROWSERS: array[0..7] of string = (
+      'chromium', 'chromium-browser', 'google-chrome', 'google-chrome-stable',
+      'microsoft-edge', 'brave-browser', 'vivaldi', 'firefox'
+    );
+  var
+    I: Integer;
+    Found: string;
+  begin
+    Result := '';
+    for I := 0 to High(LINUX_BROWSERS) do
+    begin
+      Found := FindDefaultExecutablePath(LINUX_BROWSERS[I]);
+      if Found <> '' then Exit(Found);
+    end;
+  end;
+  {$ENDIF}
+
+var
+  RawFallback: string;
+begin
+  Result := TryResolveCandidate(Preferred);
+  if Result <> '' then Exit;
+
+  Result := TryResolveCandidate(Fallback);
+  if Result <> '' then Exit;
+
+  {$IFDEF WINDOWS}
+  Result := FindInstalledWindowsBrowser;
+  {$ELSE}
+  Result := FindInstalledLinuxBrowser;
+  {$ENDIF}
+  if Result <> '' then Exit;
+
+  RawFallback := Trim(Preferred);
+  if RawFallback = '' then RawFallback := Trim(Fallback);
+  if RawFallback = '' then RawFallback := 'chromium';
+  Result := SplitCmdLineTokens(RawFallback, OutParams);
+end;
+
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
-  const DefaultBrowser: string;
-  out AntiMicroXPid: Integer
+  const DefaultBrowser: string
 ): TProcess;
 var
-  RequestedProfile: string;
   BrowserExe, WorkDir, ProfileDir: string;
   IsFlatpak, IsShellAppsFolder: Boolean;
 begin
   Result := nil;
-  AntiMicroXPid := -1;
   IsShellAppsFolder := False;
-
-  RequestedProfile := '';
-  if (Item.InputPolicy = ipAntiMicroX) and (Trim(Item.AntiMicroXProfile) <> '') then
-    RequestedProfile := Trim(Item.AntiMicroXProfile)
-  else if (Item.Kind = likPWA) or (Item.InputPolicy = ipPWA) or (Item.InputPolicy = ipAntiMicroX) then
-    RequestedProfile := DEFAULT_PWA_ANTIMICROX_PROFILE;
-
-  if RequestedProfile <> '' then
-    AntiMicroXPid := LaunchAntiMicroXByProfile(RequestedProfile);
 
   {$IFDEF WINDOWS}
   WinAllowSetForegroundWindow(WIN_ASFW_ANY);
@@ -1083,13 +1036,13 @@ begin
   Result := TProcess.Create(nil);
   if Item.Kind = likPWA then
   begin
-    BrowserExe := Trim(Item.PwaBrowser);
-    if BrowserExe = '' then BrowserExe := Trim(DefaultBrowser);
-    if BrowserExe = '' then BrowserExe := 'chromium';
-    IsFlatpak := Pos('flatpak', LowerCase(BrowserExe)) > 0;
-    Result.Executable := SplitCmdLineTokens(BrowserExe, Result.Parameters);
+    BrowserExe := ResolvePwaBrowserCmd(Item.PwaBrowser, DefaultBrowser, Result.Parameters);
+    Result.Executable := BrowserExe;
+    IsFlatpak := (Pos('flatpak', LowerCase(BrowserExe)) > 0) or
+                 (Pos('flatpak', LowerCase(Item.PwaBrowser)) > 0) or
+                 ((Trim(Item.PwaBrowser) = '') and (Pos('flatpak', LowerCase(DefaultBrowser)) > 0));
 
-    if IsGeckoBrowserCmd(BrowserExe) then
+    if IsGeckoBrowserCmd(BrowserExe + ' ' + Result.Parameters.Text) then
     begin
       if (not IsFlatpak) and Item.PwaIsolatedProfile then
       begin
@@ -1109,6 +1062,7 @@ begin
       begin
         ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
         Result.Parameters.Add('--user-data-dir=' + ProfileDir);
+        Result.Parameters.Add('--profile-directory=Default');
         Result.Parameters.Add('--no-first-run');
         Result.Parameters.Add('--no-default-browser-check');
       end;
@@ -1140,62 +1094,28 @@ begin
   {$ENDIF}
 end;
 
-procedure StopAntiMicroXIfRunning(Pid: Integer);
-var
-  KillProc: TProcess;
-{$IFDEF WINDOWS}
-  AMXExe: string;
-{$ENDIF}
-begin
-  if Pid <= 0 then Exit;
-  KillProc := TProcess.Create(nil);
-  try
-    try
-      {$IFDEF WINDOWS}
-      KillProc.Executable := 'taskkill';
-      KillProc.Parameters.Add('/PID');
-      KillProc.Parameters.Add(IntToStr(Pid));
-      KillProc.Parameters.Add('/T');
-      KillProc.Parameters.Add('/F');
-      {$ELSE}
-      KillProc.Executable := 'kill';
-      KillProc.Parameters.Add(IntToStr(Pid));
-      {$ENDIF}
-      KillProc.Options := [poWaitOnExit, poNoConsole];
-      KillProc.Execute;
-    except
-      // Ignore if the AntiMicroX process was already closed manually
-    end;
-  finally
-    KillProc.Free;
-  end;
-
-  {$IFDEF WINDOWS}
-  // If AntiMicroX is still alive (e.g. elevated via UAC so taskkill got Access Denied),
-  // instruct the running instance to unload the active PWA profile so gamepad mappings are cleared.
-  if IsExternalProcessAlive(Pid) then
-  begin
-    AMXExe := FindAntiMicroXExecutable;
-    if AMXExe <> '' then
-      LaunchAntiMicroXWindowsWithParams(AMXExe, '--tray --hidden --unload', True, True);
-  end;
-  {$ENDIF}
-end;
-
 procedure TerminateExternalProcessTree(
   Proc: TProcess;
-  const RawCommandLine: string;
-  AntiMicroXPid: Integer
+  const RawCommandLine: string
 );
 var
   KillProc: TProcess;
   Tokens: TStringList;
-  I: Integer;
+  I, WaitMs: Integer;
   FlatpakAppId: string;
+  {$IFDEF WINDOWS}
+  ProcWnd: PtrUInt;
+  {$ENDIF}
 begin
   {$IFDEF WINDOWS}
   if Assigned(Proc) and (Proc.ProcessID > 0) then
   begin
+    // 1. Graceful shutdown FIRST (WM_CLOSE) so browsers (Chrome/Edge/Firefox) flush
+    //    SQLite login cookies, Local State, and session storage to disk before exiting.
+    ProcWnd := FindProcessWindowHandle(Proc.ProcessID);
+    if ProcWnd <> 0 then
+      CloseExternalWindowHandle(ProcWnd);
+
     KillProc := TProcess.Create(nil);
     try
       try
@@ -1203,7 +1123,6 @@ begin
         KillProc.Parameters.Add('/PID');
         KillProc.Parameters.Add(IntToStr(Proc.ProcessID));
         KillProc.Parameters.Add('/T');
-        KillProc.Parameters.Add('/F');
         KillProc.Options := [poWaitOnExit, poNoConsole];
         KillProc.Execute;
       except
@@ -1211,44 +1130,93 @@ begin
     finally
       KillProc.Free;
     end;
+
+    // Give the browser/app up to 3 seconds to commit cookies/settings and exit cleanly
+    WaitMs := 0;
+    while (WaitMs < 3000) and IsExternalProcessAlive(Proc.ProcessID) do
+    begin
+      Sleep(100);
+      Inc(WaitMs, 100);
+    end;
+
+    // 2. Force-kill ONLY if the process is still hung after graceful close timeout
+    if IsExternalProcessAlive(Proc.ProcessID) then
+    begin
+      KillProc := TProcess.Create(nil);
+      try
+        try
+          KillProc.Executable := 'taskkill';
+          KillProc.Parameters.Add('/PID');
+          KillProc.Parameters.Add(IntToStr(Proc.ProcessID));
+          KillProc.Parameters.Add('/T');
+          KillProc.Parameters.Add('/F');
+          KillProc.Options := [poWaitOnExit, poNoConsole];
+          KillProc.Execute;
+        except
+        end;
+      finally
+        KillProc.Free;
+      end;
+    end;
   end;
   {$ELSE}
-  if Pos('flatpak', LowerCase(RawCommandLine)) > 0 then
+  // 1. Send SIGTERM to the main browser/app process FIRST (do NOT kill child NetworkService
+  //    processes prematurely so Chromium/Firefox can flush login cookies to disk).
+  if Assigned(Proc) and (Proc.ProcessID > 0) then
   begin
-    Tokens := TStringList.Create;
     try
-      SplitCmdLineTokens(RawCommandLine, Tokens);
-      FlatpakAppId := '';
-      for I := 0 to Tokens.Count - 1 do
-      begin
-        if (Pos('.', Tokens[I]) > 0) and (Pos('-', Tokens[I]) <> 1) and (Pos('/', Tokens[I]) = 0) then
-        begin
-          FlatpakAppId := Tokens[I];
-          Break;
-        end;
-      end;
-      if FlatpakAppId <> '' then
-      begin
-        KillProc := TProcess.Create(nil);
-        try
-          try
-            KillProc.Executable := 'flatpak';
-            KillProc.Parameters.Add('kill');
-            KillProc.Parameters.Add(FlatpakAppId);
-            KillProc.Options := [poWaitOnExit, poNoConsole];
-            KillProc.Execute;
-          except
-          end;
-        finally
-          KillProc.Free;
-        end;
-      end;
-    finally
-      Tokens.Free;
+      if Proc.Running then Proc.Terminate(0);
+    except
+    end;
+    WaitMs := 0;
+    while (WaitMs < 3000) and Proc.Running do
+    begin
+      Sleep(100);
+      Inc(WaitMs, 100);
     end;
   end;
 
-  if Assigned(Proc) and (Proc.ProcessID > 0) then
+  // 2. Fallback for Flatpak apps that did not exit after graceful SIGTERM
+  if Pos('flatpak', LowerCase(RawCommandLine)) > 0 then
+  begin
+    if (not Assigned(Proc)) or Proc.Running then
+    begin
+      Tokens := TStringList.Create;
+      try
+        SplitCmdLineTokens(RawCommandLine, Tokens);
+        FlatpakAppId := '';
+        for I := 0 to Tokens.Count - 1 do
+        begin
+          if (Pos('.', Tokens[I]) > 0) and (Pos('-', Tokens[I]) <> 1) and (Pos('/', Tokens[I]) = 0) then
+          begin
+            FlatpakAppId := Tokens[I];
+            Break;
+          end;
+        end;
+        if FlatpakAppId <> '' then
+        begin
+          KillProc := TProcess.Create(nil);
+          try
+            try
+              KillProc.Executable := 'flatpak';
+              KillProc.Parameters.Add('kill');
+              KillProc.Parameters.Add(FlatpakAppId);
+              KillProc.Options := [poWaitOnExit, poNoConsole];
+              KillProc.Execute;
+            except
+            end;
+          finally
+            KillProc.Free;
+          end;
+        end;
+      finally
+        Tokens.Free;
+      end;
+    end;
+  end;
+
+  // 3. Force-kill ONLY if the process is still alive after the 3-second graceful timeout
+  if Assigned(Proc) and (Proc.ProcessID > 0) and Proc.Running then
   begin
     KillProc := TProcess.Create(nil);
     try
@@ -1264,11 +1232,7 @@ begin
     finally
       KillProc.Free;
     end;
-    try
-      if Proc.Running then Proc.Terminate(0);
-    except
-    end;
-    Sleep(200);
+    Sleep(250);
     if Proc.Running then
     begin
       KillProc := TProcess.Create(nil);
@@ -1287,7 +1251,6 @@ begin
     end;
   end;
   {$ENDIF}
-  StopAntiMicroXIfRunning(AntiMicroXPid);
 end;
 
 procedure MinimizeLauncherWindowNoActivate(aWinHandle: PtrUInt);
@@ -1372,7 +1335,7 @@ begin
 end;
 {$ENDIF}
 
-function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
+function FindNewExternalWindowHandle(aLauncherHandle: PtrUInt; const aPreLaunchWnds: TPtrUIntArray): PtrUInt;
 {$IFDEF WINDOWS}
 var
   FgWnd: Windows.HWND;
@@ -1380,13 +1343,12 @@ var
 begin
   Result := 0;
   FgWnd := GetForegroundWindow;
-  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, aAntiMicroXPid, False) and
+  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, False) and
      (not IsWndInArray(PtrUInt(FgWnd), aPreLaunchWnds)) then
     Exit(PtrUInt(FgWnd));
 
   State := Default(TEnumNewWinState);
   State.LauncherHandle := aLauncherHandle;
-  State.AntiMicroXPid := aAntiMicroXPid;
   State.PreLaunchWnds := aPreLaunchWnds;
   State.FoundWnd := 0;
   WinEnumWindows(@EnumNewExternalWindowCallback, LPARAM(PtrUInt(@State)));
@@ -1394,24 +1356,24 @@ begin
 end;
 {$ELSE}
 begin
-  if (aLauncherHandle = 0) and (aAntiMicroXPid = 0) and (Length(aPreLaunchWnds) = 0) then ;
+  if (aLauncherHandle = 0) and (Length(aPreLaunchWnds) = 0) then ;
   Result := 0;
 end;
 {$ENDIF}
 
-function GetActiveExternalWindowIfTrackable(aLauncherHandle: PtrUInt; aAntiMicroXPid: Integer): PtrUInt;
+function GetActiveExternalWindowIfTrackable(aLauncherHandle: PtrUInt): PtrUInt;
 {$IFDEF WINDOWS}
 var
   FgWnd: Windows.HWND;
 begin
   Result := 0;
   FgWnd := GetForegroundWindow;
-  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, aAntiMicroXPid, False) then
+  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, False) then
     Result := PtrUInt(FgWnd);
 end;
 {$ELSE}
 begin
-  if (aLauncherHandle = 0) and (aAntiMicroXPid = 0) then ;
+  if aLauncherHandle = 0 then ;
   Result := 0;
 end;
 {$ENDIF}
@@ -1434,7 +1396,7 @@ begin
 end;
 {$ENDIF}
 
-function FindLiveChildProcessId(aParentPid, aExcludePid: Integer): Integer;
+function FindLiveChildProcessId(aParentPid: Integer): Integer;
 {$IFDEF WINDOWS}
 const
   TH32CS_SNAPPROCESS = $00000002;
@@ -1458,14 +1420,12 @@ begin
         if (PE.th32ParentProcessID = DWORD(aParentPid)) and
            (PE.th32ProcessID <> 0) and
            (PE.th32ProcessID <> CurPid) and
-           (PE.th32ProcessID <> DWORD(aParentPid)) and
-           ((aExcludePid <= 0) or (PE.th32ProcessID <> DWORD(aExcludePid))) then
+           (PE.th32ProcessID <> DWORD(aParentPid)) then
         begin
           ExeLow := LowerCase(UTF8Encode(WideString(PWideChar(@PE.szExeFile[0]))));
           if (ExeLow <> 'conhost.exe') and
              (ExeLow <> 'werfault.exe') and
              (ExeLow <> 'crashpad_handler.exe') and
-             (ExeLow <> 'antimicrox.exe') and
              IsExternalProcessAlive(Integer(PE.th32ProcessID)) then
           begin
             Result := Integer(PE.th32ProcessID);
@@ -1480,7 +1440,7 @@ begin
 end;
 {$ELSE}
 begin
-  if (aParentPid = 0) and (aExcludePid = 0) then ;
+  if aParentPid = 0 then ;
   Result := 0;
 end;
 {$ENDIF}
@@ -1492,7 +1452,7 @@ var
 begin
   Result := 0;
   FgWnd := GetForegroundWindow;
-  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, 0, False) then
+  if IsTrackableExternalWindow(FgWnd, aLauncherHandle, False) then
     Result := PtrUInt(FgWnd);
 end;
 {$ELSE}

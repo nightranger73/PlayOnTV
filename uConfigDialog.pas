@@ -187,9 +187,9 @@ type
     FBrowsers: TDiscoveredBrowserArray;
     FBrowserIdx: Integer;
     FFolderIconIdx: Integer;
-    FAppTitle, FAppCmd, FAppArgs, FAppIcon, FAppAMX: string;
+    FAppTitle, FAppCmd, FAppArgs, FAppIcon: string;
     FAppPolicyIdx: Integer;
-    FUrlTitle, FPwaURL, FUrlIcon, FUrlAMX: string;
+    FUrlTitle, FPwaURL, FUrlIcon: string;
     FPwaIsolatedProfile: Boolean;
     FUrlPolicyIdx: Integer;
     FSubTitle: string;
@@ -2305,7 +2305,7 @@ end;
 function TItemEditor10FootForm.GetLastFieldRow: Integer;
 begin
   case FTabIndex of
-    0: if FAppPolicyIdx = 2 then Result := 8 else Result := 7;
+    0: Result := 7;
     1: Result := 8;
     else Result := 3;
   end;
@@ -2496,8 +2496,7 @@ begin
       4: CycleEditorTileSize(1);
       5: OpenCoverBrowserPicker;
       6: BrowseLocalIcon(FAppIcon);
-      7: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 3;
-      8: if FAppPolicyIdx = 2 then RunVirtualKeyboard(I18n.T('editor.promptAmx'), FAppAMX);
+      7: FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2;
     end;
   end
   else if FTabIndex = 1 then
@@ -2575,7 +2574,7 @@ begin
         else if (FTabIndex = 0) and (FFocusRow = 4) then
           CycleEditorTileSize(-1)
         else if (FTabIndex = 0) and (FFocusRow = 7) then
-          FAppPolicyIdx := (FAppPolicyIdx + 2) mod 3
+          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
         else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx > 0) then
           Dec(FBrowserIdx)
         else if (FTabIndex = 1) and (FFocusRow = 4) then
@@ -2601,7 +2600,7 @@ begin
         else if (FTabIndex = 0) and (FFocusRow = 4) then
           CycleEditorTileSize(1)
         else if (FTabIndex = 0) and (FFocusRow = 7) then
-          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 3
+          FAppPolicyIdx := (FAppPolicyIdx + 1) mod 2
         else if (FTabIndex = 1) and (FFocusRow = 3) and (FBrowserIdx < High(FBrowsers)) then
           Inc(FBrowserIdx)
         else if (FTabIndex = 1) and (FFocusRow = 4) then
@@ -2827,11 +2826,8 @@ begin
     DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldIcon'), FAppIcon, I18n.T('editor.actionBrowseFile'));
 
     if FAppPolicyIdx = 1 then PolicyText := I18n.T('editor.policyPwaMouse')
-    else if FAppPolicyIdx = 2 then PolicyText := I18n.T('editor.policyAmx')
     else PolicyText := I18n.T('editor.policySuspend');
     DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
-    if FAppPolicyIdx = 2 then
-      DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldAmx'), FAppAMX, I18n.T('editor.actionKeyboard'));
   end
   else if FTabIndex = 1 then
   begin
@@ -2846,7 +2842,7 @@ begin
     if FPwaIsolatedProfile then ProfileText := I18n.T('editor.pwaProfileIsolated')
     else ProfileText := I18n.T('editor.pwaProfileShared');
     DrawFieldRow(4, FIELD_TOP + 4 * FIELD_STEP, I18n.T('editor.fieldPwaProfile'), ProfileText, I18n.T('editor.actionSwitchMode'));
-    if FUrlPolicyIdx = 1 then PolicyText := I18n.T('editor.pwaPolicyAmx')
+    if FUrlPolicyIdx = 1 then PolicyText := I18n.T('editor.pwaPolicySuspend')
     else PolicyText := I18n.T('editor.pwaPolicyDefault');
     DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldPwaPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
     DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
@@ -3706,8 +3702,7 @@ begin
             for I := 0 to High(F.FBrowsers) do
               if LowerCase(F.FBrowsers[I].Executable) = LowerCase(Item.PwaBrowser) then
                 F.FBrowserIdx := I;
-            if Item.InputPolicy = ipAntiMicroX then F.FUrlPolicyIdx := 1 else F.FUrlPolicyIdx := 0;
-            F.FUrlAMX := Item.AntiMicroXProfile;
+            if Item.InputPolicy = ipSuspendInput then F.FUrlPolicyIdx := 1 else F.FUrlPolicyIdx := 0;
           end;
         likSubmenu:
           begin
@@ -3725,9 +3720,7 @@ begin
             F.FAppArgs := Item.Args;
             F.FAppIcon := Item.IconPath;
             if Item.InputPolicy = ipPWA then F.FAppPolicyIdx := 1
-            else if Item.InputPolicy = ipAntiMicroX then F.FAppPolicyIdx := 2
             else F.FAppPolicyIdx := 0;
-            F.FAppAMX := Item.AntiMicroXProfile;
           end;
       end;
     end;
@@ -3764,15 +3757,9 @@ begin
             Item.Subtitle := Item.PwaURL;
             Item.IconPath := Trim(F.FUrlIcon);
             if F.FUrlPolicyIdx = 1 then
-            begin
-              Item.InputPolicy := ipAntiMicroX;
-              Item.AntiMicroXProfile := Trim(F.FUrlAMX);
-            end
+              Item.InputPolicy := ipSuspendInput
             else
-            begin
               Item.InputPolicy := ipPWA;
-              Item.AntiMicroXProfile := '';
-            end;
           end;
         2:
           begin
@@ -3786,7 +3773,6 @@ begin
             Item.IconPath := FolderCategoryDefs[F.FFolderIconIdx].IconKey;
             Item.AccentColorHex := FolderCategoryDefs[F.FFolderIconIdx].ColorHex;
             Item.InputPolicy := ipSuspendInput;
-            Item.AntiMicroXProfile := '';
           end;
         else
           begin
@@ -3799,20 +3785,9 @@ begin
             Item.Subtitle := Item.Command;
             Item.IconPath := Trim(F.FAppIcon);
             if F.FAppPolicyIdx = 1 then
-            begin
-              Item.InputPolicy := ipPWA;
-              Item.AntiMicroXProfile := '';
-            end
-            else if F.FAppPolicyIdx = 2 then
-            begin
-              Item.InputPolicy := ipAntiMicroX;
-              Item.AntiMicroXProfile := Trim(F.FAppAMX);
-            end
+              Item.InputPolicy := ipPWA
             else
-            begin
               Item.InputPolicy := ipSuspendInput;
-              Item.AntiMicroXProfile := '';
-            end;
           end;
       end;
 

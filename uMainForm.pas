@@ -75,8 +75,6 @@ type
     FLastMonL, FLastMonT, FLastMonW, FLastMonH: Integer;
     FRestoreTimer: TTimer;
     FRestoreReinforceCount: Integer;
-    FActiveAntiMicroXProfile: string;
-    FAntiMicroXPid: Integer;
     FVirtualKeyboardOpen: Boolean;
     FShowPowerOverlay: Boolean;
     FPowerSelection: Integer;
@@ -378,7 +376,6 @@ begin
   FLastMonW := 0;
   FLastMonH := 0;
   FRestoreReinforceCount := 0;
-  FAntiMicroXPid := -1;
   FShowPowerOverlay := False;
   FPowerSelection := 0;
   if FConfig.Settings.ClockFormat24h then
@@ -428,7 +425,7 @@ begin
     begin
       {$IFDEF WINDOWS}
       if HandleAllocated then
-        FgExtWnd := GetActiveExternalWindowIfTrackable(PtrUInt(Handle), FAntiMicroXPid)
+        FgExtWnd := GetActiveExternalWindowIfTrackable(PtrUInt(Handle))
       else
         FgExtWnd := 0;
       if FgExtWnd <> 0 then
@@ -493,7 +490,6 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
-  StopAntiMicroXIfRunning(FAntiMicroXPid);
   FreeAndNil(FRunningProcess);
   FInputMgr.Free;
   FWallpaper.Free;
@@ -1324,17 +1320,10 @@ begin
   FLaunchTick := GetTickCount64;
   FLastSharedCheckTick := FLaunchTick;
 
-  if (Item.InputPolicy = ipAntiMicroX) and (Trim(Item.AntiMicroXProfile) <> '') then
-    FActiveAntiMicroXProfile := Trim(Item.AntiMicroXProfile)
-  else if (Item.Kind = likPWA) or (Item.InputPolicy = ipPWA) or (Item.InputPolicy = ipAntiMicroX) then
-    FActiveAntiMicroXProfile := 'assets/antimicrox_pwa.gamecontroller.amgp'
-  else
-    FActiveAntiMicroXProfile := '';
-
   PaintBoxUI.Invalidate;
   Application.ProcessMessages;
 
-  FInputMgr.SetExternalAppRunning(True, (Item.Kind = likPWA) or (Item.InputPolicy = ipPWA));
+  FInputMgr.SetExternalAppRunning(True, Item.InputPolicy = ipPWA);
   {$IFDEF WINDOWS}
   // Allow the newly launched app to take foreground focus without flashing the desktop first.
   if HandleAllocated then
@@ -1343,11 +1332,14 @@ begin
   try
     FRunningProcess := LaunchItemAndWaitGuard(
       Item,
-      FConfig.Settings.DefaultPwaBrowser,
-      FAntiMicroXPid
+      FConfig.Settings.DefaultPwaBrowser
     );
     if Assigned(FRunningProcess) then
+    begin
       FRunningProcessPid := FRunningProcess.ProcessID;
+      if (Item.Kind = likPWA) and (FRunningProcess.Executable <> '') then
+        FRunningCommandLine := FRunningProcess.Executable;
+    end;
     ProcessMonitorTimer.Interval := 150;
     ProcessMonitorTimer.Enabled := True;
   except
@@ -1496,9 +1488,6 @@ begin
   FTrackedExternalWnd := 0;
   FTrackedExternalPid := 0;
   FShellWndLostTick := 0;
-  FActiveAntiMicroXProfile := '';
-  StopAntiMicroXIfRunning(FAntiMicroXPid);
-  FAntiMicroXPid := -1;
   // Clear ExternalAppRunning BEFORE changing WindowState so FormActivate/FormWindowStateChange
   // cannot re-enter FinishExternalAppSession recursively during restore.
   FInputMgr.SetExternalAppRunning(False, False);
@@ -1534,12 +1523,6 @@ begin
   PrevWinRef := CaptureExternalForegroundWindow;
   ProcessMonitorTimer.Enabled := False;
   FInputMgr.PausePolling(True);
-  if FAntiMicroXPid > 0 then
-  begin
-    StopAntiMicroXIfRunning(FAntiMicroXPid);
-    if not IsExternalProcessAlive(FAntiMicroXPid) then
-      FAntiMicroXPid := -1;
-  end;
 
   TypedText := '';
   SendEnter := False;
@@ -1555,9 +1538,6 @@ begin
       SendTextToExternalWindow(PrevWinRef, TypedText, SendEnter)
     else
       RestoreExternalForegroundWindow(PrevWinRef);
-
-    if (FActiveAntiMicroXProfile <> '') and (not IsExternalProcessAlive(FAntiMicroXPid)) then
-      FAntiMicroXPid := LaunchAntiMicroXByProfile(FActiveAntiMicroXProfile);
 
     FInputMgr.PausePolling(False);
     if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
@@ -1576,19 +1556,21 @@ begin
   if FileExists(VkSigFile) then DeleteFile(VkSigFile);
 
   ProcessMonitorTimer.Enabled := False;
-  if FRunningShellApp then
+  if FRunningShellApp or FRunningSharedPwa then
   begin
     if (FTrackedExternalWnd = 0) and HandleAllocated then
-      FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+      FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
     if (FTrackedExternalWnd = 0) and HandleAllocated then
       FTrackedExternalWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
     if FTrackedExternalWnd <> 0 then
       CloseExternalWindowHandle(FTrackedExternalWnd);
-    StopAntiMicroXIfRunning(FAntiMicroXPid);
   end
   else
-    TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine, FAntiMicroXPid);
-  FAntiMicroXPid := -1;
+  begin
+    if FTrackedExternalWnd <> 0 then
+      CloseExternalWindowHandle(FTrackedExternalWnd);
+    TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine);
+  end;
   FinishExternalAppSession(True);
 end;
 
@@ -1625,7 +1607,7 @@ begin
     if FRunningProcessPid > 0 then
       NextWnd := FindProcessWindowHandle(FRunningProcessPid);
     if (NextWnd = 0) and HandleAllocated then
-      NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+      NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
     if NextWnd <> 0 then
     begin
       FTrackedExternalWnd := NextWnd;
@@ -1636,7 +1618,7 @@ begin
     end
     else if HandleAllocated and (not IsLauncherWindowForeground(PtrUInt(Handle))) then
     begin
-      NextWnd := GetActiveExternalWindowIfTrackable(PtrUInt(Handle), FAntiMicroXPid);
+      NextWnd := GetActiveExternalWindowIfTrackable(PtrUInt(Handle));
       if NextWnd <> 0 then
       begin
         if not IsWindowInSnapshot(NextWnd, FPreLaunchWnds) then
@@ -1706,7 +1688,7 @@ begin
       if FRunningProcessPid > 0 then
         NextWnd := FindProcessWindowHandle(FRunningProcessPid);
       if (NextWnd = 0) and HandleAllocated then
-        NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+        NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
 
       if NextWnd <> 0 then
       begin
@@ -1748,7 +1730,7 @@ begin
           if (FTrackedExternalPid > 0) and IsExternalProcessAlive(FTrackedExternalPid) then
             NextWnd := FindProcessWindowHandle(FTrackedExternalPid);
           if (NextWnd = 0) and HandleAllocated then
-            NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+            NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
 
           if NextWnd <> 0 then
           begin
@@ -1770,7 +1752,7 @@ begin
             // Tracked window closed: check if its process spawned a live child (e.g. game launcher -> game)
             ChildPid := 0;
             if FTrackedExternalPid > 0 then
-              ChildPid := FindLiveChildProcessId(FTrackedExternalPid, FAntiMicroXPid);
+              ChildPid := FindLiveChildProcessId(FTrackedExternalPid);
             if ChildPid > 0 then
             begin
               FTrackedExternalPid := ChildPid;
@@ -1806,7 +1788,7 @@ begin
       if FTrackedExternalWnd = 0 then
       begin
         if HandleAllocated then
-          FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+          FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
         if FTrackedExternalWnd <> 0 then
         begin
           FExternalAppEverShown := True;
@@ -1817,7 +1799,7 @@ begin
       begin
         NextWnd := 0;
         if HandleAllocated then
-          NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+          NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
         if NextWnd <> 0 then
         begin
           FTrackedExternalWnd := NextWnd;
@@ -1842,10 +1824,10 @@ begin
       // Check whether the exited process handed off to a NEW window or a live child process.
       NextWnd := 0;
       if HandleAllocated then
-        NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FAntiMicroXPid, FPreLaunchWnds);
+        NextWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
       ChildPid := 0;
       if FRunningProcessPid > 0 then
-        ChildPid := FindLiveChildProcessId(FRunningProcessPid, FAntiMicroXPid);
+        ChildPid := FindLiveChildProcessId(FRunningProcessPid);
 
       if NextWnd <> 0 then
       begin
@@ -1900,7 +1882,8 @@ begin
 
   if FPendingMinimize then
   begin
-    KillRunningExternalApp;
+    if GetTickCount64 - FLaunchTick >= 1500 then
+      KillRunningExternalApp;
     Exit;
   end;
 

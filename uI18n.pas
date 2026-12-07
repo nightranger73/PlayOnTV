@@ -312,7 +312,6 @@ begin
   SetTranslation('editor.fieldArgs', 'Arguments (optional)');
   SetTranslation('editor.fieldIcon', 'Icon (PNG, SVG, XPM, ICO)');
   SetTranslation('editor.fieldPolicy', 'Gamepad / Remote Policy');
-  SetTranslation('editor.fieldAmx', 'AntiMicroX Profile (.amgp)');
   SetTranslation('editor.actionKeyboard', '[Keyboard]');
   SetTranslation('editor.actionBrowseFile', '[Browse File...]');
   SetTranslation('editor.actionSwitchMode', '[Switch Mode]');
@@ -321,13 +320,11 @@ begin
   SetTranslation('editor.promptAppName', 'Application Name');
   SetTranslation('editor.promptCommand', 'Command / Executable');
   SetTranslation('editor.promptArgs', 'Launch Arguments');
-  SetTranslation('editor.promptAmx', 'AntiMicroX Profile (.amgp)');
   SetTranslation('editor.promptPwaUrl', 'Site / PWA URL');
   SetTranslation('editor.promptPwaName', 'Service / Web App Name');
   SetTranslation('editor.promptSubmenuName', 'Submenu / Folder Name');
   SetTranslation('editor.policySuspend', 'Suspend Launcher (Native Kodi/Steam)');
-  SetTranslation('editor.policyPwaMouse', 'Suspend + AntiMicroX Mouse & Keyboard (PWA Profile)');
-  SetTranslation('editor.policyAmx', 'Suspend + Custom AntiMicroX Profile (.amgp)');
+  SetTranslation('editor.policyPwaMouse', 'Built-in Gamepad Mouse & Keyboard (Stick=Mouse, D-Pad=Arrows)');
   SetTranslation('editor.pwaFetching', 'Extracting icon from website...');
   SetTranslation('editor.pwaFetchOk', 'PWA icon extracted: {file}');
   SetTranslation('editor.pwaFetchFail', 'Could not extract website icon (you can choose a local file).');
@@ -341,8 +338,8 @@ begin
   SetTranslation('editor.pwaProfileShared', 'Shared Default Profile (keeps VPN & addons)');
   SetTranslation('editor.fieldPwaPolicy', 'Browser Input Policy');
   SetTranslation('editor.fieldCustomIcon', 'Custom Icon Path (optional)');
-  SetTranslation('editor.pwaPolicyDefault', 'Suspend + PWA AntiMicroX (Stick=Mouse, D-Pad=Arrows)');
-  SetTranslation('editor.pwaPolicyAmx', 'Suspend + AntiMicroX Profile (.amgp)');
+  SetTranslation('editor.pwaPolicyDefault', 'Built-in Gamepad Mouse & Keyboard (Stick=Mouse, D-Pad=Arrows)');
+  SetTranslation('editor.pwaPolicySuspend', 'Suspend Launcher (Direct Gamepad for Cloud Gaming)');
   SetTranslation('editor.fieldSubmenuName', 'Submenu / Folder Name');
   SetTranslation('editor.chooseFolderIcon', 'Choose Folder Icon:');
   SetTranslation('editor.fieldTileSize', 'Tile Size (Bento Grid)');

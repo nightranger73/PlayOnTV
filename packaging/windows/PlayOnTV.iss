@@ -46,7 +46,7 @@ Source: "staging\locales\*"; DestDir: "{app}\locales"; Flags: ignoreversion recu
 Source: "staging\launcher_config.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\launcher_config.json"; DestDir: "{userappdata}\PlayOnTV"; Flags: onlyifdoesntexist uninsneveruninstall skipifsourcedoesntexist
 Source: "staging\assets\*"; DestDir: "{userappdata}\PlayOnTV\assets"; Flags: onlyifdoesntexist recursesubdirs createallsubdirs uninsneveruninstall skipifsourcedoesntexist
-Source: "staging\ANTIMICROX_CHEATSHEET.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "staging\GAMEPAD_MOUSE_CHEATSHEET.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
