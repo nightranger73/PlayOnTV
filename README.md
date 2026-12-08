@@ -1,6 +1,8 @@
 # PlayOnTV
 
-<img width="960" height="600" alt="Screenshot 2026-12-05 142642" src="https://github.com/user-attachments/assets/b916fb05-3e89-476a-a1aa-35332f984461" />
+
+https://github.com/user-attachments/assets/8a573e35-94ee-4014-92ce-c1dc55a8edd5
+
 
 A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
 
