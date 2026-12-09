@@ -1,4 +1,13 @@
 unit uInputManager;
+{
+  Unified 10-foot input manager and built-in mouse/keyboard emulator (zero AntiMicroX).
+  - Polls gamepads at ~60 Hz (XInput + WinMM fallback on Windows; /dev/input/js* on Linux).
+  - Monitors optional HDMI-CEC remote events via cec-client stdout stream.
+  - While an external PWA / mouse-emulated app is focused, translates gamepad sticks/buttons
+    and TV remote keys (Win32 WH_KEYBOARD_LL, Linux X11 XGrabKey/XTest, Wayland evdev/uinput)
+    into synthetic mouse movement, wheel scrolling, clicks, and system shortcuts.
+  - Enforces a Focus Guard so native games never receive duplicate launcher events.
+}
 
 {$mode objfpc}{$H+}
 
@@ -734,7 +743,8 @@ var
     FillChar(UDev, SizeOf(UDev), 0);
     DevName := 'PlayOnTV Virtual Gamepad Mouse';
     for I := 1 to Length(DevName) do
-      UDev.name[I - 1] := DevName[I];
+      if I < SizeOf(UDev.name) then
+        UDev.name[I - 1] := DevName[I];
     UDev.id_bustype := BUS_USB;
     UDev.id_vendor := $1209;
     UDev.id_product := $5054;
@@ -953,6 +963,7 @@ begin
       UngrabX11Keycode(FXGrabbedCodes[I]);
     FXGrabbedCount := 0;
     FXRemoteGrabActive := False;
+    Ev := Default(TXEventBuf);
     if Assigned(GXPending) and Assigned(GXNextEvent) then
       while GXPending(FXDisplay) > 0 do
         GXNextEvent(FXDisplay, @Ev);
@@ -970,6 +981,7 @@ var
 begin
   if FIrEvCount = 0 then Exit;
   NowTick := GetTickCount64;
+  Ev := Default(TLinuxInputEvent);
   for I := 0 to FIrEvCount - 1 do
   begin
     if FIrEvFDs[I] < 0 then Continue;
@@ -1030,6 +1042,7 @@ begin
   if FXRemoteGrabActive and (FXDisplay <> nil) and Assigned(GXPending) and Assigned(GXNextEvent) then
   begin
     NowTick := GetTickCount64;
+    Ev := Default(TXEventBuf);
     while GXPending(FXDisplay) > 0 do
     begin
       GXNextEvent(FXDisplay, @Ev);
@@ -1607,7 +1620,10 @@ end;
 
 destructor TInputManager.Destroy;
 begin
-  FPollTimer.Free;
+  // Disable and release the polling timer first so no tick can race during resource teardown
+  if Assigned(FPollTimer) then
+    FPollTimer.Enabled := False;
+  FreeAndNil(FPollTimer);
   {$IFDEF WINDOWS}
   StopWinRemoteHook;
   {$ENDIF}
@@ -1615,7 +1631,11 @@ begin
   StopCEC;
   {$IFDEF UNIX}
   CloseLinuxVirtualInput;
-  if FJoyFD >= 0 then FpClose(FJoyFD);
+  if FJoyFD >= 0 then
+  begin
+    FpClose(FJoyFD);
+    FJoyFD := -1;
+  end;
   {$ENDIF}
   inherited Destroy;
 end;
@@ -1674,6 +1694,7 @@ begin
   end;
 
   try
+    FillChar(Buf, SizeOf(Buf), 0);
     Avail := FCECProc.Output.NumBytesAvailable;
     while Avail > 0 do
     begin
@@ -1682,6 +1703,9 @@ begin
       if BytesRead <= 0 then Break;
       SetString(Line, PChar(@Buf[0]), BytesRead);
       FCECBuffer := FCECBuffer + Line;
+      // Guard against unbounded buffer growth if cec-client emits non-newline chatter
+      if Length(FCECBuffer) > 16384 then
+        Delete(FCECBuffer, 1, Length(FCECBuffer) - 4096);
       Avail := FCECProc.Output.NumBytesAvailable;
     end;
   except
@@ -2370,6 +2394,7 @@ begin
   FGamepadConnected := (FJoyFD >= 0);
   if FJoyFD >= 0 then
   begin
+    Ev := Default(TJS_Event);
     if FSyncInitialButtons then
     begin
       while FpRead(FJoyFD, Ev, SizeOf(Ev)) = SizeOf(Ev) do

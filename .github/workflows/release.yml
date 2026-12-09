@@ -34,14 +34,16 @@ jobs:
 
   build-linux-deb-appimage:
     needs: meta
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
+    container: ubuntu:22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - name: Install Lazarus, FPC, and Qt5 dependencies for Debian/Ubuntu
+      - name: Install Lazarus, FPC, and Qt5 dependencies (Ubuntu 22.04 / glibc 2.35)
         run: |
-          sudo apt-get update
-          sudo apt-get install -y lazarus fpc lcl-qt5 lcl-units lcl-utils libqt5pas-dev qtbase5-dev qt5-qmake libqt5x11extras5-dev qtwayland5 libx11-dev dpkg-dev desktop-file-utils librsvg2-bin patchelf curl wget file zsync
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update
+          apt-get install -y ca-certificates lazarus fpc lcl-qt5 lcl-units lcl-utils libqt5pas-dev qtbase5-dev qt5-qmake libqt5x11extras5-dev qtwayland5 libx11-dev dpkg-dev desktop-file-utils librsvg2-bin patchelf curl wget file zsync binutils
 
       - name: Build Qt5 Release with lazbuild
         run: |
@@ -87,8 +89,7 @@ jobs:
           mkdir -p out
           dpkg-deb --build "$PKG_DIR" "out/PlayOnTV-${VER}-linux-amd64.deb"
 
-      - name: Build AppImage x86_64 (Qt5 + bundled QPA plugins)
-        continue-on-error: true
+      - name: Build AppImage x86_64 (Qt5 + bundled QPA plugins, glibc 2.35)
         run: |
           VER="${{ needs.meta.outputs.version }}"
           APPDIR="AppDir"
@@ -166,6 +167,9 @@ jobs:
           EOF
           chmod +x "$APPDIR/AppRun"
 
+          MAX_GLIBC="$(objdump -T "$APPDIR/usr/bin/${{ env.APP_NAME }}" "$APPDIR"/usr/lib/*.so* 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu | tail -n 1 || true)"
+          echo "Max GLIBC symbol required by AppImage: ${MAX_GLIBC:-none}"
+
           UPDATE_INFO="gh-releases-zsync|nightranger73|PlayOnTV|latest|PlayOnTV-*-x86_64.AppImage.zsync"
           ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool -u "$UPDATE_INFO" "$APPDIR" "out/PlayOnTV-${VER}-x86_64.AppImage"
           if [ -f "PlayOnTV-${VER}-x86_64.AppImage.zsync" ]; then
@@ -174,7 +178,7 @@ jobs:
             (cd out && zsyncmake -u "PlayOnTV-${VER}-x86_64.AppImage" "PlayOnTV-${VER}-x86_64.AppImage")
           fi
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: linux-deb-appimage
           path: out/*
@@ -184,7 +188,7 @@ jobs:
     runs-on: ubuntu-latest
     container: fedora:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Lazarus (Qt6) and rpm-build on Fedora
         run: |
@@ -210,7 +214,7 @@ jobs:
           mkdir -p out
           cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "out/PlayOnTV-${VER}-fedora.x86_64.rpm"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: fedora-rpm
           path: out/*.rpm
@@ -220,7 +224,7 @@ jobs:
     runs-on: ubuntu-latest
     container: opensuse/tumbleweed:latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Lazarus (Qt6) and rpm-build on openSUSE
         run: |
@@ -249,7 +253,7 @@ jobs:
           mkdir -p out
           cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "out/PlayOnTV-${VER}-opensuse.x86_64.rpm"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: opensuse-rpm
           path: out/*.rpm
@@ -258,7 +262,7 @@ jobs:
     needs: meta
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: Install Lazarus and locate Inno Setup on Windows
         shell: powershell
@@ -306,7 +310,7 @@ jobs:
           # PlayOnTV.iss includes the optional Windows autostart task (HKCU\...\Run)
           iscc "/DAppVersion=$ver" "packaging/windows/PlayOnTV.iss"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: windows-installer
           path: out/*.exe
@@ -318,7 +322,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
@@ -327,7 +331,7 @@ jobs:
         run: ls -la release-assets
 
       - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           tag_name: v${{ needs.meta.outputs.version }}
           target_commitish: ${{ github.sha }}

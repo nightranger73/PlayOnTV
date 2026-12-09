@@ -1,3 +1,11 @@
+{ ============================================================================
+  uAppDiscovery.pas
+  Cross-platform installed application & browser discovery, Windows/Linux icon
+  extraction, cover art rasterization (rounded corners + bottom scrim), and
+  online cover search/download.
+  Ownership note: LoadAppIconToBitmap and LoadCoverToBitmap return newly
+  allocated Graphics.TBitmap instances owned by the caller.
+  ============================================================================ }
 unit uAppDiscovery;
 
 {$mode objfpc}{$H+}
@@ -832,6 +840,8 @@ begin
   end;
 end;
 
+// Loads an icon from a raster image, SVG, ICO, or Windows binary resource into a
+// square bitmap of TargetSize x TargetSize. Caller owns the returned TBitmap.
 function LoadAppIconToBitmap(const IconPath: string; TargetSize: Integer): Graphics.TBitmap;
 var
   CleanPath, Ext, TempPng, RsvgBin: string;
@@ -845,17 +855,21 @@ var
   function RenderWinIconHandle(aHandle: HICON): Graphics.TBitmap;
   begin
     Result := nil;
-    if aHandle = 0 then Exit;
+    if (aHandle = 0) or (TargetSize <= 0) then Exit;
     Result := Graphics.TBitmap.Create;
-    Result.SetSize(TargetSize, TargetSize);
-    Result.Canvas.Brush.Color := $181820;
-    Result.Canvas.FillRect(0, 0, TargetSize, TargetSize);
-    WinDrawIconEx(Result.Canvas.Handle, 0, 0, aHandle, TargetSize, TargetSize, 0, 0, 3);
+    try
+      Result.SetSize(TargetSize, TargetSize);
+      Result.Canvas.Brush.Color := $181820;
+      Result.Canvas.FillRect(0, 0, TargetSize, TargetSize);
+      WinDrawIconEx(Result.Canvas.Handle, 0, 0, aHandle, TargetSize, TargetSize, 0, 0, 3);
+    except
+      FreeAndNil(Result);
+    end;
   end;
 {$ENDIF}
 begin
   Result := nil;
-  if (IconPath = '') or (Pos('builtin:', IconPath) = 1) then Exit;
+  if (TargetSize <= 0) or (IconPath = '') or (Pos('builtin:', IconPath) = 1) then Exit;
 
   ParseIconPathAndIndex(IconPath, CleanPath, IconIdx);
   if (CleanPath <> '') and (not FileExists(CleanPath)) then
@@ -872,11 +886,15 @@ begin
     hSmall := 0;
     if WinExtractIconExW(PWideChar(WideString(CleanPath)), IconIdx, @hLarge, @hSmall, 1) > 0 then
     begin
-      if hLarge <> 0 then hUse := hLarge else hUse := hSmall;
-      if hUse <> 0 then
-        Result := RenderWinIconHandle(hUse);
-      if hLarge <> 0 then WinDestroyIcon(PtrUInt(hLarge));
-      if hSmall <> 0 then WinDestroyIcon(PtrUInt(hSmall));
+      try
+        if hLarge <> 0 then hUse := hLarge else hUse := hSmall;
+        if hUse <> 0 then
+          Result := RenderWinIconHandle(hUse);
+      finally
+        // Always destroy extracted GDI icon handles even if rendering fails
+        if hLarge <> 0 then WinDestroyIcon(PtrUInt(hLarge));
+        if hSmall <> 0 then WinDestroyIcon(PtrUInt(hSmall));
+      end;
     end;
     if Result = nil then
     begin
@@ -884,8 +902,11 @@ begin
       if (WinSHGetFileInfoW(PWideChar(WideString(CleanPath)), 0, SFI, SizeOf(SFI), $00000100) <> 0) and
          (SFI.hIcon <> 0) then
       begin
-        Result := RenderWinIconHandle(SFI.hIcon);
-        WinDestroyIcon(PtrUInt(SFI.hIcon));
+        try
+          Result := RenderWinIconHandle(SFI.hIcon);
+        finally
+          WinDestroyIcon(PtrUInt(SFI.hIcon));
+        end;
       end;
     end;
     Exit;
@@ -896,8 +917,11 @@ begin
     hUse := WinLoadImageW(0, PWideChar(WideString(CleanPath)), 1, TargetSize, TargetSize, $0010);
     if hUse <> 0 then
     begin
-      Result := RenderWinIconHandle(hUse);
-      WinDestroyIcon(PtrUInt(hUse));
+      try
+        Result := RenderWinIconHandle(hUse);
+      finally
+        WinDestroyIcon(PtrUInt(hUse));
+      end;
     end
     else
     begin
@@ -905,8 +929,11 @@ begin
       if (WinSHGetFileInfoW(PWideChar(WideString(CleanPath)), 0, SFI, SizeOf(SFI), $00000100) <> 0) and
          (SFI.hIcon <> 0) then
       begin
-        Result := RenderWinIconHandle(SFI.hIcon);
-        WinDestroyIcon(PtrUInt(SFI.hIcon));
+        try
+          Result := RenderWinIconHandle(SFI.hIcon);
+        finally
+          WinDestroyIcon(PtrUInt(SFI.hIcon));
+        end;
       end;
     end;
     Exit;
@@ -918,8 +945,11 @@ begin
     if (WinSHGetFileInfoW(PWideChar(WideString(CleanPath)), 0, SFI, SizeOf(SFI), $00000100) <> 0) and
        (SFI.hIcon <> 0) then
     begin
-      Result := RenderWinIconHandle(SFI.hIcon);
-      WinDestroyIcon(PtrUInt(SFI.hIcon));
+      try
+        Result := RenderWinIconHandle(SFI.hIcon);
+      finally
+        WinDestroyIcon(PtrUInt(SFI.hIcon));
+      end;
     end;
     Exit;
   end;
@@ -1063,9 +1093,11 @@ begin
         TmpBmp.Canvas.FillRect(0, 0, TargetW, TargetH);
         TmpBmp.Canvas.StretchDraw(Types.Rect(OffX, OffY, OffX + DrawW, OffY + DrawH), Pic.Graphic);
 
-        SrcIntf := TmpBmp.CreateIntfImage;
-        DstIntf := TLazIntfImage.Create(0, 0);
+        SrcIntf := nil;
+        DstIntf := nil;
         try
+          SrcIntf := TmpBmp.CreateIntfImage;
+          DstIntf := TLazIntfImage.Create(0, 0);
           Desc.Init_BPP32_B8G8R8A8_BIO_TTB(TargetW, TargetH);
           DstIntf.DataDescription := Desc;
           DstIntf.CreateData;
@@ -1400,22 +1432,25 @@ begin
         JsonStr := DecodeHtmlBasic(BlockStr);
         Parsed := nil;
         try
-          Parsed := GetJSON(JsonStr);
-          if Parsed is TJSONObject then
-          begin
-            Obj := TJSONObject(Parsed);
-            MUrl := Trim(Obj.Get('murl', ''));
-            TUrl := Trim(Obj.Get('turl', ''));
-            NameStr := Trim(Obj.Get('t', ''));
-            if Length(NameStr) > 56 then NameStr := Copy(NameStr, 1, 56);
-            if MUrl = '' then MUrl := TUrl;
-            if MUrl <> '' then
-              AddCandidate(NameStr, 'Web Images', AspectLbl, RecSize, MUrl, TUrl);
+          try
+            Parsed := GetJSON(JsonStr);
+            if Parsed is TJSONObject then
+            begin
+              Obj := TJSONObject(Parsed);
+              MUrl := Trim(Obj.Get('murl', ''));
+              TUrl := Trim(Obj.Get('turl', ''));
+              NameStr := Trim(Obj.Get('t', ''));
+              if Length(NameStr) > 56 then NameStr := Copy(NameStr, 1, 56);
+              if MUrl = '' then MUrl := TUrl;
+              if MUrl <> '' then
+                AddCandidate(NameStr, 'Web Images', AspectLbl, RecSize, MUrl, TUrl);
+            end;
+          finally
+            FreeAndNil(Parsed);
           end;
         except
-          // Ignore malformed entry
+          // Ignore malformed JSON metadata entry
         end;
-        Parsed.Free;
       end;
     end;
   end;

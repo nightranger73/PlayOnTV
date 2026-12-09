@@ -1,3 +1,10 @@
+{ ============================================================================
+  uSystemPower.pas
+  Process launching (native apps, UWP shell apps, isolated PWAs), graceful
+  process termination (WM_CLOSE/SIGTERM before force-kill so browser cookies
+  flush to disk), external window lifecycle tracking, virtual keyboard text
+  injection, OS autostart registration, and system power actions.
+  ============================================================================ }
 unit uSystemPower;
 
 {$mode objfpc}{$H+}
@@ -1018,6 +1025,9 @@ begin
   Result := SplitCmdLineTokens(RawFallback, OutParams);
 end;
 
+// Launches a native app or kiosk PWA and returns the running TProcess handle.
+// Caller owns the returned TProcess; on launch failure the instance is freed
+// automatically before the exception propagates.
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
   const DefaultBrowser: string
@@ -1027,6 +1037,7 @@ var
   IsFlatpak, IsShellAppsFolder: Boolean;
 begin
   Result := nil;
+  if Item = nil then Exit;
   IsShellAppsFolder := False;
 
   {$IFDEF WINDOWS}
@@ -1034,64 +1045,70 @@ begin
   {$ENDIF}
 
   Result := TProcess.Create(nil);
-  if Item.Kind = likPWA then
-  begin
-    BrowserExe := ResolvePwaBrowserCmd(Item.PwaBrowser, DefaultBrowser, Result.Parameters);
-    Result.Executable := BrowserExe;
-    IsFlatpak := (Pos('flatpak', LowerCase(BrowserExe)) > 0) or
-                 (Pos('flatpak', LowerCase(Item.PwaBrowser)) > 0) or
-                 ((Trim(Item.PwaBrowser) = '') and (Pos('flatpak', LowerCase(DefaultBrowser)) > 0));
-
-    if IsGeckoBrowserCmd(BrowserExe + ' ' + Result.Parameters.Text) then
+  try
+    if Item.Kind = likPWA then
     begin
-      if (not IsFlatpak) and Item.PwaIsolatedProfile then
+      BrowserExe := ResolvePwaBrowserCmd(Item.PwaBrowser, DefaultBrowser, Result.Parameters);
+      Result.Executable := BrowserExe;
+      IsFlatpak := (Pos('flatpak', LowerCase(BrowserExe)) > 0) or
+                   (Pos('flatpak', LowerCase(Item.PwaBrowser)) > 0) or
+                   ((Trim(Item.PwaBrowser) = '') and (Pos('flatpak', LowerCase(DefaultBrowser)) > 0));
+
+      if IsGeckoBrowserCmd(BrowserExe + ' ' + Result.Parameters.Text) then
       begin
-        ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
-        Result.Parameters.Add('--no-remote');
-        Result.Parameters.Add('--profile');
-        Result.Parameters.Add(ProfileDir);
+        if (not IsFlatpak) and Item.PwaIsolatedProfile then
+        begin
+          ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
+          Result.Parameters.Add('--no-remote');
+          Result.Parameters.Add('--profile');
+          Result.Parameters.Add(ProfileDir);
+        end
+        else
+          Result.Parameters.Add('--new-window');
+        Result.Parameters.Add('--kiosk');
+        Result.Parameters.Add(Item.PwaURL);
       end
       else
-        Result.Parameters.Add('--new-window');
-      Result.Parameters.Add('--kiosk');
-      Result.Parameters.Add(Item.PwaURL);
+      begin
+        if (not IsFlatpak) and Item.PwaIsolatedProfile then
+        begin
+          ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
+          Result.Parameters.Add('--user-data-dir=' + ProfileDir);
+          Result.Parameters.Add('--profile-directory=Default');
+          Result.Parameters.Add('--no-first-run');
+          Result.Parameters.Add('--no-default-browser-check');
+        end;
+        Result.Parameters.Add('--app=' + Item.PwaURL);
+        Result.Parameters.Add('--start-fullscreen');
+      end;
     end
     else
     begin
-      if (not IsFlatpak) and Item.PwaIsolatedProfile then
-      begin
-        ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
-        Result.Parameters.Add('--user-data-dir=' + ProfileDir);
-        Result.Parameters.Add('--profile-directory=Default');
-        Result.Parameters.Add('--no-first-run');
-        Result.Parameters.Add('--no-default-browser-check');
-      end;
-      Result.Parameters.Add('--app=' + Item.PwaURL);
-      Result.Parameters.Add('--start-fullscreen');
+      IsShellAppsFolder := Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1;
+      Result.Executable := SplitCmdLineTokens(Item.Command, Result.Parameters);
+      if IsShellAppsFolder then
+        Result.Parameters.Add(Trim(Item.Args))
+      else if Trim(Item.Args) <> '' then
+        SplitCmdLineTokens('dummy ' + Item.Args, Result.Parameters);
     end;
-  end
-  else
-  begin
-    IsShellAppsFolder := Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1;
-    Result.Executable := SplitCmdLineTokens(Item.Command, Result.Parameters);
-    if IsShellAppsFolder then
-      Result.Parameters.Add(Trim(Item.Args))
-    else if Trim(Item.Args) <> '' then
-      SplitCmdLineTokens('dummy ' + Item.Args, Result.Parameters);
+
+    WorkDir := ExtractFileDir(Result.Executable);
+    if (WorkDir <> '') and DirectoryExists(WorkDir) then
+      Result.CurrentDirectory := WorkDir;
+
+    Result.ShowWindow := swoShowNormal;
+    Result.Execute;
+
+    {$IFDEF WINDOWS}
+    if Result.ProcessID > 0 then
+      WinAllowSetForegroundWindow(DWORD(Result.ProcessID));
+    WinAllowSetForegroundWindow(WIN_ASFW_ANY);
+    {$ENDIF}
+  except
+    // Prevent leaking TProcess if ResolvePwaBrowserCmd or Result.Execute raises
+    FreeAndNil(Result);
+    raise;
   end;
-
-  WorkDir := ExtractFileDir(Result.Executable);
-  if (WorkDir <> '') and DirectoryExists(WorkDir) then
-    Result.CurrentDirectory := WorkDir;
-
-  Result.ShowWindow := swoShowNormal;
-  Result.Execute;
-
-  {$IFDEF WINDOWS}
-  if Result.ProcessID > 0 then
-    WinAllowSetForegroundWindow(DWORD(Result.ProcessID));
-  WinAllowSetForegroundWindow(WIN_ASFW_ANY);
-  {$ENDIF}
 end;
 
 procedure TerminateExternalProcessTree(
@@ -1574,6 +1591,7 @@ procedure RestoreExternalForegroundWindow(const WinRef: string);
 var
   TargetWnd: Windows.HWND;
   CurTid, FgTid, TargetTid: DWORD;
+  AttachedFg, AttachedTarget: Boolean;
 begin
   TargetWnd := Windows.HWND(PtrUInt(StrToQWordDef(WinRef, 0)));
   if (TargetWnd = 0) or (not IsWindow(TargetWnd)) then Exit;
@@ -1585,17 +1603,21 @@ begin
   CurTid := GetCurrentThreadId;
   FgTid := GetWindowThreadProcessId(GetForegroundWindow, nil);
   TargetTid := GetWindowThreadProcessId(TargetWnd, nil);
+  AttachedFg := False;
+  AttachedTarget := False;
+
   if (FgTid <> 0) and (FgTid <> CurTid) then
-    AttachThreadInput(CurTid, FgTid, True);
-  if (TargetTid <> 0) and (TargetTid <> CurTid) then
-    AttachThreadInput(CurTid, TargetTid, True);
+    AttachedFg := AttachThreadInput(CurTid, FgTid, True);
+  // Avoid double-attaching the same thread when foreground and target share a TID
+  if (TargetTid <> 0) and (TargetTid <> CurTid) and (TargetTid <> FgTid) then
+    AttachedTarget := AttachThreadInput(CurTid, TargetTid, True);
   try
     BringWindowToTop(TargetWnd);
     SetForegroundWindow(TargetWnd);
   finally
-    if (TargetTid <> 0) and (TargetTid <> CurTid) then
+    if AttachedTarget then
       AttachThreadInput(CurTid, TargetTid, False);
-    if (FgTid <> 0) and (FgTid <> CurTid) then
+    if AttachedFg then
       AttachThreadInput(CurTid, FgTid, False);
   end;
 end;
@@ -1788,20 +1810,24 @@ begin
   Result := False;
   Reg := TRegistry.Create(KEY_READ);
   try
-    Reg.RootKey := HKEY_CURRENT_USER;
-    if Reg.OpenKeyReadOnly(WIN_RUN_KEY) then
-    begin
-      Result := Reg.ValueExists(WIN_RUN_VALUE) and (Trim(Reg.ReadString(WIN_RUN_VALUE)) <> '');
-      Reg.CloseKey;
-    end;
-    if not Result then
-    begin
-      Reg.RootKey := HKEY_LOCAL_MACHINE;
+    try
+      Reg.RootKey := HKEY_CURRENT_USER;
       if Reg.OpenKeyReadOnly(WIN_RUN_KEY) then
       begin
         Result := Reg.ValueExists(WIN_RUN_VALUE) and (Trim(Reg.ReadString(WIN_RUN_VALUE)) <> '');
         Reg.CloseKey;
       end;
+      if not Result then
+      begin
+        Reg.RootKey := HKEY_LOCAL_MACHINE;
+        if Reg.OpenKeyReadOnly(WIN_RUN_KEY) then
+        begin
+          Result := Reg.ValueExists(WIN_RUN_VALUE) and (Trim(Reg.ReadString(WIN_RUN_VALUE)) <> '');
+          Reg.CloseKey;
+        end;
+      end;
+    except
+      Result := False;
     end;
   finally
     Reg.Free;
@@ -1815,15 +1841,19 @@ begin
   Result := False;
   Reg := TRegistry.Create(KEY_WRITE or KEY_READ);
   try
-    Reg.RootKey := HKEY_CURRENT_USER;
-    if Reg.OpenKey(WIN_RUN_KEY, True) then
-    begin
-      if aEnable then
-        Reg.WriteString(WIN_RUN_VALUE, '"' + ParamStr(0) + '"')
-      else if Reg.ValueExists(WIN_RUN_VALUE) then
-        Reg.DeleteValue(WIN_RUN_VALUE);
-      Reg.CloseKey;
-      Result := True;
+    try
+      Reg.RootKey := HKEY_CURRENT_USER;
+      if Reg.OpenKey(WIN_RUN_KEY, True) then
+      begin
+        if aEnable then
+          Reg.WriteString(WIN_RUN_VALUE, '"' + ParamStr(0) + '"')
+        else if Reg.ValueExists(WIN_RUN_VALUE) then
+          Reg.DeleteValue(WIN_RUN_VALUE);
+        Reg.CloseKey;
+        Result := True;
+      end;
+    except
+      Result := False;
     end;
   finally
     Reg.Free;
@@ -1878,12 +1908,16 @@ begin
   if not FileExists(aFile) then Exit;
   SL := TStringList.Create;
   try
-    SL.LoadFromFile(aFile);
-    for I := 0 to SL.Count - 1 do
-    begin
-      Line := LowerCase(StringReplace(Trim(SL[I]), ' ', '', [rfReplaceAll]));
-      if (Line = 'hidden=true') or (Line = 'x-gnome-autostart-enabled=false') then
-        Exit(True);
+    try
+      SL.LoadFromFile(aFile);
+      for I := 0 to SL.Count - 1 do
+      begin
+        Line := LowerCase(StringReplace(Trim(SL[I]), ' ', '', [rfReplaceAll]));
+        if (Line = 'hidden=true') or (Line = 'x-gnome-autostart-enabled=false') then
+          Exit(True);
+      end;
+    except
+      Result := False;
     end;
   finally
     SL.Free;
@@ -1914,17 +1948,21 @@ begin
     ForceDirectories(UserDir);
     SL := TStringList.Create;
     try
-      SL.Add('[Desktop Entry]');
-      SL.Add('Type=Application');
-      SL.Add('Name=PlayOnTV');
-      SL.Add('Comment=10-foot TV launcher with remote, gamepad, and PWA support');
-      SL.Add('Exec=' + GetLinuxAutostartExecLine);
-      SL.Add('Icon=playontv');
-      SL.Add('Terminal=false');
-      SL.Add('Hidden=false');
-      SL.Add('X-GNOME-Autostart-enabled=true');
-      SL.SaveToFile(UserFile);
-      Result := True;
+      try
+        SL.Add('[Desktop Entry]');
+        SL.Add('Type=Application');
+        SL.Add('Name=PlayOnTV');
+        SL.Add('Comment=10-foot TV launcher with remote, gamepad, and PWA support');
+        SL.Add('Exec=' + GetLinuxAutostartExecLine);
+        SL.Add('Icon=playontv');
+        SL.Add('Terminal=false');
+        SL.Add('Hidden=false');
+        SL.Add('X-GNOME-Autostart-enabled=true');
+        SL.SaveToFile(UserFile);
+        Result := True;
+      except
+        Result := False;
+      end;
     finally
       SL.Free;
     end;
@@ -1938,22 +1976,30 @@ begin
       ForceDirectories(UserDir);
       SL := TStringList.Create;
       try
-        SL.Add('[Desktop Entry]');
-        SL.Add('Type=Application');
-        SL.Add('Name=PlayOnTV');
-        SL.Add('Exec=' + GetLinuxAutostartExecLine);
-        SL.Add('Hidden=true');
-        SL.Add('X-GNOME-Autostart-enabled=false');
-        SL.SaveToFile(UserFile);
-        Result := True;
+        try
+          SL.Add('[Desktop Entry]');
+          SL.Add('Type=Application');
+          SL.Add('Name=PlayOnTV');
+          SL.Add('Exec=' + GetLinuxAutostartExecLine);
+          SL.Add('Hidden=true');
+          SL.Add('X-GNOME-Autostart-enabled=false');
+          SL.SaveToFile(UserFile);
+          Result := True;
+        except
+          Result := False;
+        end;
       finally
         SL.Free;
       end;
     end
     else
     begin
-      if FileExists(UserFile) then DeleteFile(UserFile);
-      Result := True;
+      try
+        if FileExists(UserFile) then DeleteFile(UserFile);
+        Result := True;
+      except
+        Result := False;
+      end;
     end;
   end;
 end;
@@ -2085,13 +2131,18 @@ begin
 
   Proc := TProcess.Create(nil);
   try
-    Proc.Executable := 'systemctl';
-    if aAction = paSleep then Proc.Parameters.Add('suspend')
-    else if aAction = paReboot then Proc.Parameters.Add('reboot')
-    else Proc.Parameters.Add('poweroff');
-    Proc.Options := [poNoConsole];
-    Proc.Execute;
-    Result := True;
+    try
+      Proc.Executable := 'systemctl';
+      if aAction = paSleep then Proc.Parameters.Add('suspend')
+      else if aAction = paReboot then Proc.Parameters.Add('reboot')
+      else Proc.Parameters.Add('poweroff');
+      Proc.Options := [poNoConsole];
+      Proc.Execute;
+      Result := True;
+    except
+      // Fail gracefully on non-systemd distributions or restricted environments
+      Result := False;
+    end;
   finally
     Proc.Free;
   end;

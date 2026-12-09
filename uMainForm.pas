@@ -1,3 +1,10 @@
+{ ============================================================================
+  uMainForm.pas
+  Main fullscreen 10-foot TV launcher window.
+  Renders the resizable Bento tile grid (1x1, 2x1, 1x2, 2x2) with translucent
+  glass backing, full-bleed cover art, 2D spatial focus navigation, external
+  process/window monitoring, and power overlay.
+  ============================================================================ }
 unit uMainForm;
 
 {$mode objfpc}{$H+}
@@ -211,52 +218,72 @@ begin
   end;
 end;
 
+// Generates an alpha-blended rounded rectangle bitmap for translucent UI cards.
+// Caller owns the returned TBitmap (returns nil if dimensions are invalid).
 function TMainForm.CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
 var
   Img: TLazIntfImage;
   Desc: TRawImageDescription;
-  X, Y, DX, DY: Integer;
+  X, Y, DX, DY, EffRadius, EffAlpha: Integer;
   Inside: Boolean;
   FPCol, TransCol: TFPColor;
   RCol, GCol, BCol: Byte;
 begin
+  Result := nil;
+  if (aW <= 0) or (aH <= 0) then Exit;
+
+  EffRadius := aRadius;
+  if EffRadius < 0 then EffRadius := 0;
+  EffAlpha := aAlphaPct;
+  if EffAlpha < 0 then EffAlpha := 0
+  else if EffAlpha > 100 then EffAlpha := 100;
+
   Result := TBitmap.Create;
-  Img := TLazIntfImage.Create(0, 0);
+  Img := nil;
   try
-    Desc.Init_BPP32_B8G8R8A8_BIO_TTB(aW, aH);
-    Img.DataDescription := Desc;
-    Img.CreateData;
+    try
+      Img := TLazIntfImage.Create(0, 0);
+      Desc.Init_BPP32_B8G8R8A8_BIO_TTB(aW, aH);
+      Img.DataDescription := Desc;
+      Img.CreateData;
 
-    RedGreenBlue(ColorToRGB(aCol), RCol, GCol, BCol);
-    FPCol.Red := RCol shl 8;
-    FPCol.Green := GCol shl 8;
-    FPCol.Blue := BCol shl 8;
-    FPCol.Alpha := Round((aAlphaPct / 100) * $FFFF);
-    TransCol.Red := 0;
-    TransCol.Green := 0;
-    TransCol.Blue := 0;
-    TransCol.Alpha := 0;
+      RedGreenBlue(ColorToRGB(aCol), RCol, GCol, BCol);
+      FPCol.Red := RCol shl 8;
+      FPCol.Green := GCol shl 8;
+      FPCol.Blue := BCol shl 8;
+      FPCol.Alpha := Round((EffAlpha / 100) * $FFFF);
+      TransCol.Red := 0;
+      TransCol.Green := 0;
+      TransCol.Blue := 0;
+      TransCol.Alpha := 0;
 
-    for Y := 0 to aH - 1 do
-      for X := 0 to aW - 1 do
-      begin
-        Inside := True;
-        if (X < aRadius) and (Y < aRadius) then
-        begin DX := aRadius - X; DY := aRadius - Y; Inside := DX * DX + DY * DY <= aRadius * aRadius; end
-        else if (X >= aW - aRadius) and (Y < aRadius) then
-        begin DX := X - (aW - 1 - aRadius); DY := aRadius - Y; Inside := DX * DX + DY * DY <= aRadius * aRadius; end
-        else if (X < aRadius) and (Y >= aH - aRadius) then
-        begin DX := aRadius - X; DY := Y - (aH - 1 - aRadius); Inside := DX * DX + DY * DY <= aRadius * aRadius; end
-        else if (X >= aW - aRadius) and (Y >= aH - aRadius) then
-        begin DX := X - (aW - 1 - aRadius); DY := Y - (aH - 1 - aRadius); Inside := DX * DX + DY * DY <= aRadius * aRadius; end;
+      for Y := 0 to aH - 1 do
+        for X := 0 to aW - 1 do
+        begin
+          Inside := True;
+          if EffRadius > 0 then
+          begin
+            if (X < EffRadius) and (Y < EffRadius) then
+            begin DX := EffRadius - X; DY := EffRadius - Y; Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end
+            else if (X >= aW - EffRadius) and (Y < EffRadius) then
+            begin DX := X - (aW - 1 - EffRadius); DY := EffRadius - Y; Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end
+            else if (X < EffRadius) and (Y >= aH - EffRadius) then
+            begin DX := EffRadius - X; DY := Y - (aH - 1 - EffRadius); Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end
+            else if (X >= aW - EffRadius) and (Y >= aH - EffRadius) then
+            begin DX := X - (aW - 1 - EffRadius); DY := Y - (aH - 1 - EffRadius); Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end;
+          end;
 
-        if Inside then Img.Colors[X, Y] := FPCol
-        else Img.Colors[X, Y] := TransCol;
-      end;
+          if Inside then Img.Colors[X, Y] := FPCol
+          else Img.Colors[X, Y] := TransCol;
+        end;
 
-    Result.LoadFromIntfImage(Img);
-  finally
-    Img.Free;
+      Result.LoadFromIntfImage(Img);
+    finally
+      Img.Free;
+    end;
+  except
+    FreeAndNil(Result);
+    raise;
   end;
 end;
 
@@ -490,17 +517,22 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
+  // Halt all timers before tearing down owned resources to prevent late callbacks
+  if Assigned(ClockTimer) then ClockTimer.Enabled := False;
+  if Assigned(ProcessMonitorTimer) then ProcessMonitorTimer.Enabled := False;
+  if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := False;
+
   FreeAndNil(FRunningProcess);
-  FInputMgr.Free;
-  FWallpaper.Free;
+  FreeAndNil(FInputMgr);
+  FreeAndNil(FWallpaper);
   FreeAndNil(FTileGlass1x1);
   FreeAndNil(FTileGlass2x1);
   FreeAndNil(FTileGlass1x2);
   FreeAndNil(FTileGlass2x2);
-  FTopBtnGlass.Free;
-  FOverlayGlass.Free;
-  FLaunchGlass.Free;
-  FConfig.Free;
+  FreeAndNil(FTopBtnGlass);
+  FreeAndNil(FOverlayGlass);
+  FreeAndNil(FLaunchGlass);
+  FreeAndNil(FConfig);
 end;
 
 procedure TMainForm.LoadApplicationIcon;
@@ -2000,10 +2032,12 @@ var
   HeaderHint, DisplayTitle, SubStr, GlyphStr, AddCatStr, SettingsStr, ExitStr, NetStr, PadStr: string;
   FocusCol, ReorderCol: TColor;
 begin
+  if not Assigned(FConfig) then Exit;
   RebuildTileGlassIfNeeded;
   C := PaintBoxUI.Canvas;
   W := PaintBoxUI.Width;
   H := PaintBoxUI.Height;
+  if (W <= 0) or (H <= 0) or (FTileGlass1x1 = nil) then Exit;
   TileSz := GetTileSize;
   TileGp := GetTileGap;
   IconSz := GetTileIconSize;

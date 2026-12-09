@@ -1,4 +1,9 @@
 program PlayOnTV;
+{
+  PlayOnTV — Native 10-foot TV launcher for Windows and Linux (Lazarus / Free Pascal).
+  Handles lightweight CLI signal flags (--kill-browser, --virtual-keyboard) before
+  initializing the LCL fullscreen UI so external hotkeys can control an active instance.
+}
 
 {$mode objfpc}{$H+}
 
@@ -22,10 +27,29 @@ uses
 
 {$R *.res}
 
+procedure WriteSignalFileSafe(const SigPath, Payload: string);
+var
+  SigF: TextFile;
+  Dir: string;
+begin
+  if SigPath = '' then Exit;
+  try
+    Dir := ExtractFileDir(SigPath);
+    if Dir <> '' then ForceDirectories(Dir);
+    AssignFile(SigF, SigPath);
+    Rewrite(SigF);
+    try
+      WriteLn(SigF, Payload);
+    finally
+      CloseFile(SigF);
+    end;
+  except
+    // Non-fatal: ignore I/O failures when signaling a background instance
+  end;
+end;
+
 var
   I: Integer;
-  SigF: TextFile;
-  SigPath: string;
 begin
   {$IFDEF WINDOWS}
   // Mask FPU/SSE exceptions so Win32 multimedia/HID/Shell DLLs cannot raise SIGFPE in FPC
@@ -37,29 +61,15 @@ begin
        (LowerCase(ParamStr(I)) = '--close-app') or
        (ParamStr(I) = '-k') then
     begin
-      SigPath := GetKillBrowserSignalFile;
-      try
-        AssignFile(SigF, SigPath);
-        Rewrite(SigF);
-        WriteLn(SigF, 'kill');
-        CloseFile(SigF);
-      except
-      end;
+      WriteSignalFileSafe(GetKillBrowserSignalFile, 'kill');
       YieldLauncherWindowToBackground(0);
       Exit;
     end;
     if (LowerCase(ParamStr(I)) = '--virtual-keyboard') or
        (LowerCase(ParamStr(I)) = '--keyboard') or
-       (LowerCase(ParamStr(I)) = '--osk') then
+       (ParamStr(I) = '--osk') then
     begin
-      SigPath := GetVirtualKeyboardSignalFile;
-      try
-        AssignFile(SigF, SigPath);
-        Rewrite(SigF);
-        WriteLn(SigF, 'vk');
-        CloseFile(SigF);
-      except
-      end;
+      WriteSignalFileSafe(GetVirtualKeyboardSignalFile, 'vk');
       YieldLauncherWindowToBackground(0);
       Exit;
     end;

@@ -1,3 +1,13 @@
+{ ============================================================================
+  uConfigDialog.pas
+  10-foot TV modal dialogs navigable via keyboard, mouse, gamepad, and HDMI-CEC:
+    - TVirtualKeyboard10FootForm (on-screen QWERTY keyboard)
+    - TAppPicker10FootForm (installed app selector with cached icon bitmaps)
+    - TCoverStudio10FootForm (online & gallery cover art picker)
+    - TItemEditor10FootForm (3-tab Native App / Web App PWA / Folder editor)
+    - TSettings10FootForm (tabs, display, wallpaper, language, autostart)
+  All modal forms own and free their cached preview bitmaps on destruction.
+  ============================================================================ }
 unit uConfigDialog;
 
 {$mode objfpc}{$H+}
@@ -3749,8 +3759,10 @@ begin
             Item.Title := Trim(F.FUrlTitle);
             if Item.Title = '' then Item.Title := I18n.T('main.defaultWebAppTitle');
             Item.PwaURL := Trim(F.FPwaURL);
-            if Length(F.FBrowsers) > 0 then Item.PwaBrowser := F.FBrowsers[F.FBrowserIdx].Executable
-            else Item.PwaBrowser := 'chromium';
+            if (F.FBrowserIdx >= 0) and (F.FBrowserIdx <= High(F.FBrowsers)) then
+              Item.PwaBrowser := F.FBrowsers[F.FBrowserIdx].Executable
+            else
+              Item.PwaBrowser := 'chromium';
             Item.PwaIsolatedProfile := F.FPwaIsolatedProfile;
             Item.Command := Item.PwaBrowser;
             Item.Args := '';
@@ -3770,8 +3782,16 @@ begin
             Item.Args := '';
             Item.PwaURL := '';
             Item.Subtitle := I18n.T('main.defaultSubmenuTitle');
-            Item.IconPath := FolderCategoryDefs[F.FFolderIconIdx].IconKey;
-            Item.AccentColorHex := FolderCategoryDefs[F.FFolderIconIdx].ColorHex;
+            if (F.FFolderIconIdx >= 0) and (F.FFolderIconIdx <= High(FolderCategoryDefs)) then
+            begin
+              Item.IconPath := FolderCategoryDefs[F.FFolderIconIdx].IconKey;
+              Item.AccentColorHex := FolderCategoryDefs[F.FFolderIconIdx].ColorHex;
+            end
+            else
+            begin
+              Item.IconPath := FolderCategoryDefs[0].IconKey;
+              Item.AccentColorHex := FolderCategoryDefs[0].ColorHex;
+            end;
             Item.InputPolicy := ipSuspendInput;
           end;
         else

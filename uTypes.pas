@@ -1,4 +1,11 @@
 unit uTypes;
+{
+  Core domain model, asset path resolution, and JSON configuration persistence.
+  Ownership rules:
+  - TLauncherConfig owns all TLauncherTab instances in Tabs[].
+  - TLauncherTab owns all TLauncherItem instances in Items[].
+  - TLauncherItem owns its recursive Children[] plus cached icon/cover TBitmaps.
+}
 
 {$mode objfpc}{$H+}
 
@@ -492,6 +499,7 @@ var
   I: Integer;
 begin
   Result := TJSONObject.Create;
+  if not Assigned(Item) then Exit;
   Result.Add('id', Item.ID);
   Result.Add('title', Item.Title);
   Result.Add('subtitle', Item.Subtitle);
@@ -509,16 +517,19 @@ begin
 
   ChildArr := TJSONArray.Create;
   for I := 0 to High(Item.Children) do
-    ChildArr.Add(ItemToJSON(Item.Children[I]));
+    if Assigned(Item.Children[I]) then
+      ChildArr.Add(ItemToJSON(Item.Children[I]));
   Result.Add('children', ChildArr);
 end;
 
 function ItemFromJSON(Obj: TJSONObject): TLauncherItem;
 var
+  ChildNode: TJSONData;
   Arr: TJSONArray;
-  I: Integer;
+  I, ValidCnt: Integer;
 begin
   Result := TLauncherItem.Create;
+  if not Assigned(Obj) then Exit;
   Result.ID := Obj.Get('id', '');
   Result.Title := Obj.Get('title', 'App');
   Result.Subtitle := Obj.Get('subtitle', '');
@@ -534,12 +545,22 @@ begin
   Result.AccentColorHex := Obj.Get('accentColor', '#38bdf8');
   Result.InputPolicy := ParsePolicy(Obj.Get('inputPolicy', 'suspend'));
 
-  Arr := Obj.Find('children') as TJSONArray;
-  if Assigned(Arr) then
+  // Use safe type checks instead of "as" casts so hand-edited/corrupt JSON never raises EInvalidCast
+  ChildNode := Obj.Find('children');
+  if ChildNode is TJSONArray then
   begin
+    Arr := TJSONArray(ChildNode);
     SetLength(Result.Children, Arr.Count);
+    ValidCnt := 0;
     for I := 0 to Arr.Count - 1 do
-      Result.Children[I] := ItemFromJSON(Arr.Objects[I]);
+    begin
+      if Arr.Items[I] is TJSONObject then
+      begin
+        Result.Children[ValidCnt] := ItemFromJSON(TJSONObject(Arr.Items[I]));
+        Inc(ValidCnt);
+      end;
+    end;
+    SetLength(Result.Children, ValidCnt);
   end;
 end;
 
@@ -552,6 +573,7 @@ begin
   PwaBrowser := 'chromium';
   PwaIsolatedProfile := True;
   InputPolicy := ipSuspendInput;
+  CachedBitmap := nil;
   CachedIconPath := '';
   CachedIconSize := 0;
   IconLoadTried := False;
@@ -765,10 +787,10 @@ function TLauncherConfig.LoadFromFile(const FileName: string): Boolean;
 var
   SL: TStringList;
   RawText: string;
-  Parsed: TJSONData;
+  Parsed, SetNode, TabsNode, ItemsNode: TJSONData;
   Root, SetObj, TabObj: TJSONObject;
   TabArr, ItemArr: TJSONArray;
-  I, J: Integer;
+  I, J, ValidTabs, ValidItems: Integer;
 begin
   Result := False;
   if not FileExists(FileName) then Exit;
@@ -779,6 +801,7 @@ begin
     try
       SL.LoadFromFile(FileName);
       RawText := SL.Text;
+      // Strip UTF-8 BOM if present (common when config is edited on Windows)
       if (Length(RawText) >= 3) and (RawText[1] = #$EF) and (RawText[2] = #$BB) and (RawText[3] = #$BF) then
         Delete(RawText, 1, 3);
       Parsed := GetJSON(RawText);
@@ -789,9 +812,10 @@ begin
       end;
       Root := TJSONObject(Parsed);
       try
-        SetObj := Root.Find('settings') as TJSONObject;
-        if Assigned(SetObj) then
+        SetNode := Root.Find('settings');
+        if SetNode is TJSONObject then
         begin
+          SetObj := TJSONObject(SetNode);
           Settings.Language := SetObj.Get('language', 'auto');
           Settings.WallpaperPath := SetObj.Get('wallpaperPath', '');
           Settings.BackdropDimPercent := SetObj.Get('backdropDimPercent', 48);
@@ -807,24 +831,38 @@ begin
           Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
         end;
 
-        TabArr := Root.Find('tabs') as TJSONArray;
-        if Assigned(TabArr) then
+        TabsNode := Root.Find('tabs');
+        if TabsNode is TJSONArray then
         begin
+          TabArr := TJSONArray(TabsNode);
           SetLength(Tabs, TabArr.Count);
+          ValidTabs := 0;
           for I := 0 to TabArr.Count - 1 do
           begin
-            TabObj := TabArr.Objects[I];
-            Tabs[I] := TLauncherTab.Create;
-            Tabs[I].ID := TabObj.Get('id', 'tab');
-            Tabs[I].LabelText := TabObj.Get('label', I18n.T('main.defaultCategoryName'));
-            ItemArr := TabObj.Find('items') as TJSONArray;
-            if Assigned(ItemArr) then
+            if not (TabArr.Items[I] is TJSONObject) then Continue;
+            TabObj := TJSONObject(TabArr.Items[I]);
+            Tabs[ValidTabs] := TLauncherTab.Create;
+            Tabs[ValidTabs].ID := TabObj.Get('id', 'tab');
+            Tabs[ValidTabs].LabelText := TabObj.Get('label', I18n.T('main.defaultCategoryName'));
+            ItemsNode := TabObj.Find('items');
+            if ItemsNode is TJSONArray then
             begin
-              SetLength(Tabs[I].Items, ItemArr.Count);
+              ItemArr := TJSONArray(ItemsNode);
+              SetLength(Tabs[ValidTabs].Items, ItemArr.Count);
+              ValidItems := 0;
               for J := 0 to ItemArr.Count - 1 do
-                Tabs[I].Items[J] := ItemFromJSON(ItemArr.Objects[J]);
+              begin
+                if ItemArr.Items[J] is TJSONObject then
+                begin
+                  Tabs[ValidTabs].Items[ValidItems] := ItemFromJSON(TJSONObject(ItemArr.Items[J]));
+                  Inc(ValidItems);
+                end;
+              end;
+              SetLength(Tabs[ValidTabs].Items, ValidItems);
             end;
+            Inc(ValidTabs);
           end;
+          SetLength(Tabs, ValidTabs);
         end;
         Result := Length(Tabs) > 0;
       finally
@@ -851,42 +889,49 @@ begin
   Root := TJSONObject.Create;
   SL := TStringList.Create;
   try
-    Root.Add('appName', 'PlayOnTV');
-    Root.Add('version', '1.4.0');
+    try
+      Root.Add('appName', 'PlayOnTV');
+      Root.Add('version', '1.5.1');
 
-    SetObj := TJSONObject.Create;
-    SetObj.Add('language', Settings.Language);
-    SetObj.Add('wallpaperPath', Settings.WallpaperPath);
-    SetObj.Add('backdropDimPercent', Settings.BackdropDimPercent);
-    SetObj.Add('accentColor', Settings.AccentColorHex);
-    SetObj.Add('clockFormat24h', Settings.ClockFormat24h);
-    SetObj.Add('defaultPwaBrowser', Settings.DefaultPwaBrowser);
-    SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
-    SetObj.Add('startOnBoot', Settings.StartOnBoot);
-    SetObj.Add('tileScale', Settings.TileScale);
-    SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
-    SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
-    Root.Add('settings', SetObj);
+      SetObj := TJSONObject.Create;
+      SetObj.Add('language', Settings.Language);
+      SetObj.Add('wallpaperPath', Settings.WallpaperPath);
+      SetObj.Add('backdropDimPercent', Settings.BackdropDimPercent);
+      SetObj.Add('accentColor', Settings.AccentColorHex);
+      SetObj.Add('clockFormat24h', Settings.ClockFormat24h);
+      SetObj.Add('defaultPwaBrowser', Settings.DefaultPwaBrowser);
+      SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
+      SetObj.Add('startOnBoot', Settings.StartOnBoot);
+      SetObj.Add('tileScale', Settings.TileScale);
+      SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
+      SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
+      Root.Add('settings', SetObj);
 
-    TabsArr := TJSONArray.Create;
-    for I := 0 to High(Tabs) do
-    begin
-      TabObj := TJSONObject.Create;
-      TabObj.Add('id', Tabs[I].ID);
-      TabObj.Add('label', Tabs[I].LabelText);
-      ItemsArr := TJSONArray.Create;
-      for J := 0 to High(Tabs[I].Items) do
-        ItemsArr.Add(ItemToJSON(Tabs[I].Items[J]));
-      TabObj.Add('items', ItemsArr);
-      TabsArr.Add(TabObj);
+      TabsArr := TJSONArray.Create;
+      for I := 0 to High(Tabs) do
+      begin
+        if not Assigned(Tabs[I]) then Continue;
+        TabObj := TJSONObject.Create;
+        TabObj.Add('id', Tabs[I].ID);
+        TabObj.Add('label', Tabs[I].LabelText);
+        ItemsArr := TJSONArray.Create;
+        for J := 0 to High(Tabs[I].Items) do
+          if Assigned(Tabs[I].Items[J]) then
+            ItemsArr.Add(ItemToJSON(Tabs[I].Items[J]));
+        TabObj.Add('items', ItemsArr);
+        TabsArr.Add(TabObj);
+      end;
+      Root.Add('tabs', TabsArr);
+
+      TargetDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FileName));
+      if TargetDir <> '' then ForceDirectories(TargetDir);
+      SL.Text := Root.FormatJSON();
+      SL.SaveToFile(FileName);
+      Result := True;
+    except
+      // Prevent unhandled I/O exceptions if user config directory is read-only or disk is full
+      Result := False;
     end;
-    Root.Add('tabs', TabsArr);
-
-    TargetDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FileName));
-    if TargetDir <> '' then ForceDirectories(TargetDir);
-    SL.Text := Root.FormatJSON();
-    SL.SaveToFile(FileName);
-    Result := True;
   finally
     SL.Free;
     Root.Free;

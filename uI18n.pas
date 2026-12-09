@@ -1,4 +1,9 @@
 unit uI18n;
+{
+  Internationalization (i18n) manager for PlayOnTV.
+  Loads nested JSON locale files (en, it, fr, de, es) flattened into dot-separated keys,
+  with automatic OS language detection and built-in English defaults as a safe fallback.
+}
 
 {$mode objfpc}{$H+}
 
@@ -94,7 +99,8 @@ begin
     ItemData := Obj.Items[I];
     if ItemData is TJSONObject then
       FlattenJSONObject(FullKey, TJSONObject(ItemData))
-    else if ItemData <> nil then
+    else if (ItemData <> nil) and (not (ItemData is TJSONArray)) and (not (ItemData is TJSONNull)) then
+      // Guard against non-scalar JSON values whose .AsString raises EConvertError
       SetTranslation(FullKey, ItemData.AsString);
   end;
 end;
@@ -131,19 +137,21 @@ begin
   if (AFilePath = '') or (not FileExists(AFilePath)) then Exit;
   SL := TStringList.Create;
   try
-    SL.LoadFromFile(AFilePath);
-    Parsed := nil;
     try
+      SL.LoadFromFile(AFilePath);
       Parsed := GetJSON(SL.Text);
-      if Parsed is TJSONObject then
-        FlattenJSONObject('', TJSONObject(Parsed));
-    finally
-      Parsed.Free;
+      try
+        if Parsed is TJSONObject then
+          FlattenJSONObject('', TJSONObject(Parsed));
+      finally
+        Parsed.Free;
+      end;
+    except
+      // Keep previously loaded English fallback if locale file is unreadable or malformed
     end;
-  except
-    // Keep previously loaded English fallback if JSON fails
+  finally
+    SL.Free;
   end;
-  SL.Free;
 end;
 
 function TI18nManager.NormalizeLang(const ALangCode: string): string;
