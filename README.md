@@ -127,3 +127,9 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
 ### Built-in Gamepad & Remote Mouse, Wayland & HDMI-CEC on ARM64
 - **Gamepad & Remote Mouse (X11 & Wayland)**: Built directly into PlayOnTV with zero external apps. Works out of the box on X11 via `libXtst` and on Wayland (including Raspberry Pi OS Wayfire/labwc and Pine64 images) via `/dev/uinput` + `evdev` IR detection (add your user to the `input` group if `/dev/uinput` or `/dev/input/event*` requires permission).
 - **HDMI-CEC**: Raspberry Pi HDMI ports support HDMI-CEC directly with `cec-utils` (`libcec`) — no external USB-CEC adapter required, including full remote mouse movement (16 px + hold acceleration), OK click, and CH+/CH- vertical scrolling inside PWAs.
+
+
+<a href="https://buymeacoffee.com/nightranger73" target="_blank">
+  <img src="https://buymeacoffee.com" alt="Buy Me A Coffee" height="50">
+</a>
+
