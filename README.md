@@ -129,7 +129,8 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
 - **HDMI-CEC**: Raspberry Pi HDMI ports support HDMI-CEC directly with `cec-utils` (`libcec`) — no external USB-CEC adapter required, including full remote mouse movement (16 px + hold acceleration), OK click, and CH+/CH- vertical scrolling inside PWAs.
 
 
+--------------------------------------------------------------------
 <a href="https://buymeacoffee.com/nightranger73" target="_blank">
-  <img src="https://buymeacoffee.com" alt="Buy Me A Coffee" height="50">
+  <img src="https://storage.ghost.io/c/82/26/8226fcac-0ba5-48ac-bc0b-f7d857cc1992/content/images/2024/04/IMG_1172.png" alt="Buy Me A Coffee" height="80">
 </a>
 
