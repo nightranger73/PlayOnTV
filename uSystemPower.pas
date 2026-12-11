@@ -16,7 +16,7 @@ uses
   Windows, Registry,
   {$ENDIF}
   {$IFDEF UNIX}
-  Unix, BaseUnix,
+  Unix, BaseUnix, dynlibs,
   {$ENDIF}
   Classes, SysUtils, Process, FileUtil, Clipbrd,
   uTypes;
@@ -28,6 +28,8 @@ type
 function AcquireSingleInstanceLock: Boolean;
 procedure ReleaseSingleInstanceLock;
 procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
+procedure SetScreenSaverInhibit(aEnable: Boolean);
+procedure PulseScreenSaverKeepAlive;
 
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
@@ -2095,6 +2097,9 @@ begin
   Result := False;
   if aAction = paCloseApp then Exit(True);
 
+  // Release screensaver/display-sleep inhibitor before suspending or shutting down
+  SetScreenSaverInhibit(False);
+
   if aAction = paSleep then
   begin
     PowrLib := LoadLibrary('powrprof.dll');
@@ -2135,17 +2140,29 @@ end;
 {$ELSE}
 var
   Proc: TProcess;
+  PowerBin, Verb: string;
 begin
   Result := False;
   if aAction = paCloseApp then Exit(True);
 
+  // Release idle inhibitor first so systemd-logind / desktop allows suspend or poweroff
+  SetScreenSaverInhibit(False);
+
+  if aAction = paSleep then Verb := 'suspend'
+  else if aAction = paReboot then Verb := 'reboot'
+  else Verb := 'poweroff';
+
+  PowerBin := FindDefaultExecutablePath('systemctl');
+  if PowerBin = '' then
+    PowerBin := FindDefaultExecutablePath('loginctl');
+  if PowerBin = '' then
+    PowerBin := 'systemctl';
+
   Proc := TProcess.Create(nil);
   try
     try
-      Proc.Executable := 'systemctl';
-      if aAction = paSleep then Proc.Parameters.Add('suspend')
-      else if aAction = paReboot then Proc.Parameters.Add('reboot')
-      else Proc.Parameters.Add('poweroff');
+      Proc.Executable := PowerBin;
+      Proc.Parameters.Add(Verb);
       SanitizeAppImageChildEnvironment(Proc);
       Proc.Options := [poNoConsole];
       Proc.Execute;
@@ -2344,5 +2361,198 @@ begin
   end;
 end;
 {$ENDIF}
+
+{$IFDEF WINDOWS}
+const
+  WIN_ES_CONTINUOUS = DWORD($80000000);
+  WIN_ES_SYSTEM_REQUIRED = DWORD($00000001);
+  WIN_ES_DISPLAY_REQUIRED = DWORD($00000002);
+
+function WinSetThreadExecutionState(esFlags: DWORD): DWORD; stdcall;
+  external 'kernel32.dll' name 'SetThreadExecutionState';
+
+var
+  GScreenInhibitActive: Boolean = False;
+
+// Prevents Windows screensaver and display/system idle sleep while PlayOnTV is active.
+procedure SetScreenSaverInhibit(aEnable: Boolean);
+begin
+  GScreenInhibitActive := aEnable;
+  try
+    if aEnable then
+      WinSetThreadExecutionState(WIN_ES_CONTINUOUS or WIN_ES_SYSTEM_REQUIRED or WIN_ES_DISPLAY_REQUIRED)
+    else
+      WinSetThreadExecutionState(WIN_ES_CONTINUOUS);
+  except
+  end;
+end;
+
+procedure PulseScreenSaverKeepAlive;
+begin
+  if not GScreenInhibitActive then Exit;
+  try
+    WinSetThreadExecutionState(WIN_ES_CONTINUOUS or WIN_ES_SYSTEM_REQUIRED or WIN_ES_DISPLAY_REQUIRED);
+  except
+  end;
+end;
+{$ELSE}
+type
+  TX11OpenDisplayFn = function(DisplayName: PChar): Pointer; cdecl;
+  TX11CloseDisplayFn = function(Display: Pointer): LongInt; cdecl;
+  TX11ResetScreenSaverFn = function(Display: Pointer): LongInt; cdecl;
+  TX11FlushFn = function(Display: Pointer): LongInt; cdecl;
+
+var
+  GScreenInhibitActive: Boolean = False;
+  GInhibitProc: TProcess = nil;
+  GKeepAliveProc: TProcess = nil;
+  GX11InhibitLib: TLibHandle = NilHandle;
+  GX11OpenDisplay: TX11OpenDisplayFn = nil;
+  GX11CloseDisplay: TX11CloseDisplayFn = nil;
+  GX11ResetScreenSaver: TX11ResetScreenSaverFn = nil;
+  GX11Flush: TX11FlushFn = nil;
+  GX11LoadTried: Boolean = False;
+
+procedure EnsureX11ScreenSaverLoaded;
+begin
+  if GX11LoadTried then Exit;
+  GX11LoadTried := True;
+  GX11InhibitLib := LoadLibrary('libX11.so.6');
+  if GX11InhibitLib = NilHandle then
+    GX11InhibitLib := LoadLibrary('libX11.so');
+  if GX11InhibitLib <> NilHandle then
+  begin
+    Pointer(GX11OpenDisplay) := GetProcedureAddress(GX11InhibitLib, 'XOpenDisplay');
+    Pointer(GX11CloseDisplay) := GetProcedureAddress(GX11InhibitLib, 'XCloseDisplay');
+    Pointer(GX11ResetScreenSaver) := GetProcedureAddress(GX11InhibitLib, 'XResetScreenSaver');
+    Pointer(GX11Flush) := GetProcedureAddress(GX11InhibitLib, 'XFlush');
+  end;
+end;
+
+procedure StartSystemdIdleInhibitor;
+var
+  InhibitBin: string;
+begin
+  if Assigned(GInhibitProc) then
+  begin
+    if GInhibitProc.Running then Exit;
+    FreeAndNil(GInhibitProc);
+  end;
+  InhibitBin := FindDefaultExecutablePath('systemd-inhibit');
+  if InhibitBin = '' then Exit;
+  GInhibitProc := TProcess.Create(nil);
+  try
+    GInhibitProc.Executable := InhibitBin;
+    GInhibitProc.Parameters.Add('--what=idle');
+    GInhibitProc.Parameters.Add('--who=PlayOnTV');
+    GInhibitProc.Parameters.Add('--why=PlayOnTV active');
+    GInhibitProc.Parameters.Add('--mode=block');
+    GInhibitProc.Parameters.Add('sleep');
+    GInhibitProc.Parameters.Add('2147483647');
+    SanitizeAppImageChildEnvironment(GInhibitProc);
+    GInhibitProc.Options := [poNoConsole];
+    GInhibitProc.Execute;
+  except
+    FreeAndNil(GInhibitProc);
+  end;
+end;
+
+procedure StopSystemdIdleInhibitor;
+begin
+  if Assigned(GInhibitProc) then
+  begin
+    try
+      if GInhibitProc.Running then
+        GInhibitProc.Terminate(0);
+    except
+    end;
+    FreeAndNil(GInhibitProc);
+  end;
+  if Assigned(GKeepAliveProc) then
+  begin
+    try
+      if GKeepAliveProc.Running then
+        GKeepAliveProc.Terminate(0);
+    except
+    end;
+    FreeAndNil(GKeepAliveProc);
+  end;
+end;
+
+// Resets X11 screensaver/DPMS natively and pokes org.freedesktop.ScreenSaver on Wayland/DEs.
+procedure PulseScreenSaverKeepAlive;
+var
+  Dpy: Pointer;
+  DbusBin: string;
+begin
+  if not GScreenInhibitActive then Exit;
+
+  // Keep systemd-logind idle lock alive if available
+  StartSystemdIdleInhibitor;
+
+  // 1. Native X11 XResetScreenSaver (instant, zero subprocesses; resets X11 DPMS & screensaver)
+  if Trim(SysUtils.GetEnvironmentVariable('DISPLAY')) <> '' then
+  begin
+    EnsureX11ScreenSaverLoaded;
+    if Assigned(GX11OpenDisplay) and Assigned(GX11ResetScreenSaver) and Assigned(GX11CloseDisplay) then
+    try
+      Dpy := GX11OpenDisplay(nil);
+      if Dpy <> nil then
+      try
+        GX11ResetScreenSaver(Dpy);
+        if Assigned(GX11Flush) then GX11Flush(Dpy);
+      finally
+        GX11CloseDisplay(Dpy);
+      end;
+    except
+    end;
+  end;
+
+  // 2. Non-blocking D-Bus SimulateUserActivity for KDE Plasma / GNOME / Wayland sessions
+  if Assigned(GKeepAliveProc) and (not GKeepAliveProc.Running) then
+    FreeAndNil(GKeepAliveProc);
+  if GKeepAliveProc = nil then
+  begin
+    DbusBin := FindDefaultExecutablePath('dbus-send');
+    if DbusBin <> '' then
+    begin
+      GKeepAliveProc := TProcess.Create(nil);
+      try
+        GKeepAliveProc.Executable := DbusBin;
+        GKeepAliveProc.Parameters.Add('--session');
+        GKeepAliveProc.Parameters.Add('--dest=org.freedesktop.ScreenSaver');
+        GKeepAliveProc.Parameters.Add('--type=method_call');
+        GKeepAliveProc.Parameters.Add('/ScreenSaver');
+        GKeepAliveProc.Parameters.Add('org.freedesktop.ScreenSaver.SimulateUserActivity');
+        SanitizeAppImageChildEnvironment(GKeepAliveProc);
+        GKeepAliveProc.Options := [poNoConsole];
+        GKeepAliveProc.Execute;
+      except
+        FreeAndNil(GKeepAliveProc);
+      end;
+    end;
+  end;
+end;
+
+// Enables or disables Linux screensaver and display-sleep prevention.
+procedure SetScreenSaverInhibit(aEnable: Boolean);
+begin
+  GScreenInhibitActive := aEnable;
+  if aEnable then
+    PulseScreenSaverKeepAlive
+  else
+    StopSystemdIdleInhibitor;
+end;
+{$ENDIF}
+
+finalization
+  SetScreenSaverInhibit(False);
+  {$IFNDEF WINDOWS}
+  if GX11InhibitLib <> NilHandle then
+  begin
+    UnloadLibrary(GX11InhibitLib);
+    GX11InhibitLib := NilHandle;
+  end;
+  {$ENDIF}
 
 end.

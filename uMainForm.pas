@@ -90,6 +90,12 @@ type
     FNetConnected: Boolean;
     FLastNetCheckTick: QWord;
     FLastGamepadConnected: Boolean;
+    FLastKeepAliveTick: QWord;
+    FSleepTimerActive: Boolean;
+    FSleepTimerPresetIdx: Integer;
+    FSleepTimerEndTick: QWord;
+    FSleepTimerAction: TPowerAction;
+    FLastTimerDispSec: Int64;
     FTabRects: array of TRect;
     FAddCatRect, FSettingsRect, FExitRect: TRect;
     function CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
@@ -125,6 +131,10 @@ type
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
     procedure KillRunningExternalApp;
+    function GetSleepTimerRemainingSec: Int64;
+    function FormatSleepTimerValue: string;
+    procedure CycleSleepTimerPreset(Delta: Integer);
+    procedure CancelSleepTimer;
     procedure ExecutePowerChoice(aIdx: Integer);
     procedure DrawBottomHints(aCanvas: TCanvas; aW, aH: Integer);
     procedure DrawPowerOverlay(aCanvas: TCanvas; aW, aH: Integer);
@@ -385,7 +395,7 @@ begin
   FTileGlassSize := 0;
   RebuildTileGlassIfNeeded;
   FTopBtnGlass := CreateTranslucentRoundedBitmap(128, 40, 10, RGBToColor(24, 24, 30), 60);
-  FOverlayGlass := CreateTranslucentRoundedBitmap(560, 458, 20, RGBToColor(16, 16, 20), 84);
+  FOverlayGlass := CreateTranslucentRoundedBitmap(560, 500, 20, RGBToColor(16, 16, 20), 86);
   FLaunchGlass := CreateTranslucentRoundedBitmap(560, 176, 20, RGBToColor(16, 16, 22), 88);
 
   FActiveTabIndex := 0;
@@ -423,6 +433,12 @@ begin
   FNetConnected := IsNetworkConnected;
   FLastNetCheckTick := GetTickCount64;
   FLastGamepadConnected := False;
+  FLastKeepAliveTick := GetTickCount64;
+  FSleepTimerActive := False;
+  FSleepTimerPresetIdx := 0;
+  FSleepTimerEndTick := 0;
+  FSleepTimerAction := paShutdown;
+  FLastTimerDispSec := -1;
 
   FRestoreTimer := TTimer.Create(Self);
   FRestoreTimer.Enabled := False;
@@ -434,6 +450,9 @@ begin
   FInputMgr.OnDeviceChanged := @HandleDeviceChanged;
   FInputMgr.OnFocusGuardChanged := @HandleFocusGuardChanged;
   FLastGamepadConnected := FInputMgr.GamepadConnected;
+
+  // Prevent OS screensaver and display sleep while PlayOnTV is running (when enabled)
+  SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
 
   OnShow := @FormShow;
   OnActivate := @FormActivate;
@@ -527,10 +546,11 @@ end;
 
 procedure TMainForm.FormDestroy(Sender: TObject);
 begin
-  // Halt all timers before tearing down owned resources to prevent late callbacks
+  // Halt all timers and release screensaver inhibition before tearing down resources
   if Assigned(ClockTimer) then ClockTimer.Enabled := False;
   if Assigned(ProcessMonitorTimer) then ProcessMonitorTimer.Enabled := False;
   if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := False;
+  SetScreenSaverInhibit(False);
 
   FreeAndNil(FRunningProcess);
   FreeAndNil(FInputMgr);
@@ -621,9 +641,43 @@ var
   NowStr, DateStr: string;
   NowTick: QWord;
   NeedPaint, NewNet, NewPad: Boolean;
+  RemSec: Int64;
+  TimerAct: TPowerAction;
 begin
   HandleActivateSignalIfPresent;
   NeedPaint := False;
+  NowTick := GetTickCount64;
+
+  // Periodically reset OS screensaver idle timer while PlayOnTV is active
+  if NowTick - FLastKeepAliveTick >= 45000 then
+  begin
+    FLastKeepAliveTick := NowTick;
+    if FConfig.Settings.PreventScreenSleep then
+      PulseScreenSaverKeepAlive;
+  end;
+
+  // Tick scheduled sleep / power-off timer and trigger action when countdown expires
+  if FSleepTimerActive then
+  begin
+    RemSec := GetSleepTimerRemainingSec;
+    if RemSec <= 0 then
+    begin
+      TimerAct := FSleepTimerAction;
+      CancelSleepTimer;
+      // Gracefully close any running PWA / external app before sleep or shutdown
+      if Assigned(FRunningProcess) or FRunningSharedPwa or FRunningShellApp then
+        KillRunningExternalApp;
+      ExecuteSystemPower(TimerAct);
+      if TimerAct = paSleep then
+        SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+      PaintBoxUI.Invalidate;
+      Exit;
+    end;
+    if (RemSec <= 60) or ((RemSec div 60) <> (FLastTimerDispSec div 60)) or FShowPowerOverlay then
+      NeedPaint := True;
+    FLastTimerDispSec := RemSec;
+  end;
+
   if FConfig.Settings.ClockFormat24h then
     NowStr := FormatDateTime('hh:nn', Now)
   else
@@ -643,7 +697,6 @@ begin
 
   if FConfig.Settings.ShowHeaderStatus then
   begin
-    NowTick := GetTickCount64;
     if NowTick - FLastNetCheckTick >= 15000 then
     begin
       FLastNetCheckTick := NowTick;
@@ -926,6 +979,68 @@ begin
   PaintBoxUI.Invalidate;
 end;
 
+function TMainForm.GetSleepTimerRemainingSec: Int64;
+var
+  NowTick: QWord;
+begin
+  if not FSleepTimerActive then Exit(0);
+  NowTick := GetTickCount64;
+  if NowTick >= FSleepTimerEndTick then
+    Result := 0
+  else
+    Result := Int64((FSleepTimerEndTick - NowTick + 999) div 1000);
+end;
+
+function TMainForm.FormatSleepTimerValue: string;
+var
+  RemSec, RemMin: Int64;
+  ActStr: string;
+begin
+  if not FSleepTimerActive then
+    Exit(I18n.T('main.powerTimerOff'));
+  RemSec := GetSleepTimerRemainingSec;
+  RemMin := (RemSec + 59) div 60;
+  if RemMin < 1 then RemMin := 1;
+  if FSleepTimerAction = paSleep then
+    ActStr := I18n.T('main.powerTimerActSleep')
+  else
+    ActStr := I18n.T('main.powerTimerActOff');
+  Result := I18n.Fmt('main.powerTimerPreset', ['action', ActStr, 'min', IntToStr(RemMin)]);
+end;
+
+// Cycles through scheduled power presets:
+// 0 = Off, 1..4 = Power Off (30/60/90/120 min), 5..7 = Standby (30/60/90 min).
+procedure TMainForm.CycleSleepTimerPreset(Delta: Integer);
+const
+  PRESET_COUNT = 8;
+  PRESET_MINS: array[0..PRESET_COUNT - 1] of Integer = (0, 30, 60, 90, 120, 30, 60, 90);
+var
+  Mins: Integer;
+begin
+  FSleepTimerPresetIdx := (FSleepTimerPresetIdx + Delta + PRESET_COUNT) mod PRESET_COUNT;
+  Mins := PRESET_MINS[FSleepTimerPresetIdx];
+  if Mins <= 0 then
+  begin
+    CancelSleepTimer;
+    Exit;
+  end;
+  if FSleepTimerPresetIdx >= 5 then
+    FSleepTimerAction := paSleep
+  else
+    FSleepTimerAction := paShutdown;
+  FSleepTimerEndTick := GetTickCount64 + QWord(Mins) * 60000;
+  FSleepTimerActive := True;
+  FLastTimerDispSec := Int64(Mins) * 60;
+end;
+
+procedure TMainForm.CancelSleepTimer;
+begin
+  FSleepTimerActive := False;
+  FSleepTimerPresetIdx := 0;
+  FSleepTimerEndTick := 0;
+  FLastTimerDispSec := -1;
+end;
+
 procedure TMainForm.ExecutePowerChoice(aIdx: Integer);
 begin
   case aIdx of
@@ -935,9 +1050,12 @@ begin
         FShowPowerOverlay := False;
         PaintBoxUI.Invalidate;
         ExecuteSystemPower(paSleep);
+        // Re-arm screensaver inhibition after waking from standby
+        SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
       end;
     2: ExecuteSystemPower(paReboot);
     3: ExecuteSystemPower(paShutdown);
+    4: CycleSleepTimerPreset(1);
     else FShowPowerOverlay := False;
   end;
 end;
@@ -1026,6 +1144,7 @@ begin
       if FActiveTabIndex >= Length(FConfig.Tabs) then
         FActiveTabIndex := High(FConfig.Tabs);
       FConfig.SaveToFile(FConfigFile);
+      SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
     end;
   finally
     FInputMgr.PausePolling(False);
@@ -1088,15 +1207,38 @@ begin
   if FShowPowerOverlay then
   begin
     case aAction of
-      naUp, naLeft: FPowerSelection := (FPowerSelection + 4) mod 5;
-      naDown, naRight: FPowerSelection := (FPowerSelection + 1) mod 5;
-      naBack, naPowerOpt4: FShowPowerOverlay := False;
+      naUp: FPowerSelection := (FPowerSelection + 5) mod 6;
+      naDown: FPowerSelection := (FPowerSelection + 1) mod 6;
+      naLeft:
+        if FPowerSelection = 4 then
+          CycleSleepTimerPreset(-1)
+        else
+          FPowerSelection := (FPowerSelection + 5) mod 6;
+      naRight:
+        if FPowerSelection = 4 then
+          CycleSleepTimerPreset(1)
+        else
+          FPowerSelection := (FPowerSelection + 1) mod 6;
+      naBack, naPowerOpt5: FShowPowerOverlay := False;
       naConfirm: ExecutePowerChoice(FPowerSelection);
       naPowerOpt0: ExecutePowerChoice(0);
       naPowerOpt1: ExecutePowerChoice(1);
       naPowerOpt2: ExecutePowerChoice(2);
       naPowerOpt3: ExecutePowerChoice(3);
+      naPowerOpt4:
+        begin
+          FPowerSelection := 4;
+          CycleSleepTimerPreset(1);
+        end;
     end;
+    PaintBoxUI.Invalidate;
+    Exit;
+  end;
+
+  // Allow Esc / B to cancel an imminent sleep or shutdown timer during its final 60 seconds
+  if (aAction = naBack) and FSleepTimerActive and (GetSleepTimerRemainingSec <= 60) then
+  begin
+    CancelSleepTimer;
     PaintBoxUI.Invalidate;
     Exit;
   end;
@@ -1960,12 +2102,13 @@ begin
 
   if FShowPowerOverlay then
   begin
-    BoxR := Rect(W div 2 - 280, H div 2 - 229, W div 2 + 280, H div 2 + 229);
-    for I := 0 to 4 do
+    BoxR := Rect(W div 2 - 280, H div 2 - 250, W div 2 + 280, H div 2 + 250);
+    for I := 0 to 5 do
     begin
-      R := Rect(BoxR.Left + 32, BoxR.Top + 88 + I * 68, BoxR.Right - 32, BoxR.Top + 144 + I * 68);
+      R := Rect(BoxR.Left + 32, BoxR.Top + 88 + I * 64, BoxR.Right - 32, BoxR.Top + 142 + I * 64);
       if PtInRect(R, Point(X, Y)) then
       begin
+        FPowerSelection := I;
         ExecutePowerChoice(I);
         PaintBoxUI.Invalidate;
         Exit;
@@ -2060,7 +2203,7 @@ var
   C: TCanvas;
   W, H, I, VisRow, Cols, VisRows, TotalRows, StartX, StartY, IconX, IconY, TextX: Integer;
   TileSz, TileGp, IconSz, EffIconSz, TileW, TileH, TitleFontSz, IconTopPad, TitleBottomOff: Integer;
-  CurX, TabW, ClockW, ClockX, ClockY, DateW, ExitW, SetW, AddCatW, StatusX, NetTxtW, PadTxtW: Integer;
+  CurX, TabW, ClockW, ClockX, ClockY, DateW, ExitW, SetW, AddCatW, StatusX, NetTxtW, PadTxtW, TimerTxtW: Integer;
   AvailTabsW, UsedTabsW, FirstVisTab, LastVisTab, TabCount: Integer;
   TabWidths: array of Integer;
   R, IconR: TRect;
@@ -2068,8 +2211,9 @@ var
   Placements: TBentoPlacementArray;
   P: TBentoPlacement;
   HasCover, IsSelected: Boolean;
-  HeaderHint, DisplayTitle, SubStr, GlyphStr, AddCatStr, SettingsStr, ExitStr, NetStr, PadStr: string;
+  HeaderHint, DisplayTitle, SubStr, GlyphStr, AddCatStr, SettingsStr, ExitStr, NetStr, PadStr, TimerStr: string;
   FocusCol, ReorderCol: TColor;
+  TimerRemSec, TimerRemMin: Int64;
 begin
   if not Assigned(FConfig) then Exit;
   RebuildTileGlassIfNeeded;
@@ -2153,6 +2297,7 @@ begin
   DrawOutlinedText(C, FExitRect.Left + (ExitW - C.TextWidth(ExitStr)) div 2, 38, ExitStr, clWhite);
 
   // Discreet optional status indicators (Network + Connected Gamepad) to the left of Settings
+  StatusX := FSettingsRect.Left - 18;
   if FConfig.Settings.ShowHeaderStatus and (FSettingsRect.Left > 320) then
   begin
     C.Font.Size := 11;
@@ -2162,7 +2307,7 @@ begin
     else
       NetStr := I18n.T('main.statusOffline');
     NetTxtW := C.TextWidth(NetStr);
-    StatusX := FSettingsRect.Left - 18 - NetTxtW;
+    StatusX := StatusX - NetTxtW;
     DrawOutlinedText(C, StatusX, 40, NetStr, $E4E4E7);
 
     // Subtle colored dot left of network text
@@ -2187,7 +2332,39 @@ begin
       C.Brush.Color := clBlack;
       C.Pixels[StatusX - 18, 48] := clBlack;
       C.Pixels[StatusX - 10, 48] := clBlack;
+      StatusX := StatusX - 34;
     end;
+  end;
+
+  // Always show active Sleep / Power-Off countdown badge in the top bar
+  if FSleepTimerActive and (StatusX > 260) then
+  begin
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    TimerRemSec := GetSleepTimerRemainingSec;
+    if TimerRemSec <= 60 then
+    begin
+      if FSleepTimerAction = paSleep then
+        TimerStr := 'ZZZ 0:' + Format('%.2d', [TimerRemSec])
+      else
+        TimerStr := 'OFF 0:' + Format('%.2d', [TimerRemSec]);
+    end
+    else
+    begin
+      TimerRemMin := (TimerRemSec + 59) div 60;
+      if FSleepTimerAction = paSleep then
+        TimerStr := I18n.Fmt('main.statusTimerSleep', ['min', IntToStr(TimerRemMin)])
+      else
+        TimerStr := I18n.Fmt('main.statusTimerOff', ['min', IntToStr(TimerRemMin)]);
+    end;
+    TimerTxtW := C.TextWidth(TimerStr);
+    StatusX := StatusX - TimerTxtW;
+    DrawOutlinedText(C, StatusX, 40, TimerStr, RGBToColor(251, 191, 36));
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := RGBToColor(251, 191, 36);
+    C.Pen.Color := clBlack;
+    C.Pen.Width := 1;
+    C.Ellipse(StatusX - 15, 44, StatusX - 5, 54);
   end;
 
   // 3. Dedicated Header Row 2: Full-width Category Tabs strip below the title + "+ Category" button
@@ -2528,7 +2705,8 @@ end;
 
 procedure TMainForm.DrawBottomHints(aCanvas: TCanvas; aW, aH: Integer);
 var
-  HintLine: string;
+  HintLine, ActStr: string;
+  RemSec: Int64;
 begin
   aCanvas.Font.Size := 13;
   aCanvas.Font.Style := [fsBold];
@@ -2540,6 +2718,22 @@ begin
       HintLine := I18n.T('main.reorderTileBanner');
     DrawOutlinedText(aCanvas, 64, aH - 48, HintLine, RGBToColor(251, 191, 36));
     Exit;
+  end;
+
+  // Highlight an imminent scheduled sleep / power-off countdown during the final 60 seconds
+  if FSleepTimerActive then
+  begin
+    RemSec := GetSleepTimerRemainingSec;
+    if RemSec <= 60 then
+    begin
+      if FSleepTimerAction = paSleep then
+        ActStr := I18n.T('main.powerTimerActSleep')
+      else
+        ActStr := I18n.T('main.powerTimerActOff');
+      HintLine := I18n.Fmt('main.powerTimerBanner', ['action', ActStr, 'sec', IntToStr(RemSec)]);
+      DrawOutlinedText(aCanvas, 64, aH - 48, HintLine, RGBToColor(251, 191, 36));
+      Exit;
+    end;
   end;
 
   case FInputMgr.ActiveMode of
@@ -2555,19 +2749,20 @@ end;
 
 procedure TMainForm.DrawPowerOverlay(aCanvas: TCanvas; aW, aH: Integer);
 var
-  Labels: array[0..4] of string;
+  Labels: array[0..5] of string;
   BoxR, RowR: TRect;
   I: Integer;
-  FocusCol: TColor;
+  FocusCol, TextCol: TColor;
 begin
   Labels[0] := I18n.T('main.powerOpt0');
   Labels[1] := I18n.T('main.powerOpt1');
   Labels[2] := I18n.T('main.powerOpt2');
   Labels[3] := I18n.T('main.powerOpt3');
-  Labels[4] := I18n.T('main.powerOpt4');
+  Labels[4] := I18n.Fmt('main.powerOpt4', ['value', FormatSleepTimerValue]);
+  Labels[5] := I18n.T('main.powerOpt5');
 
   FocusCol := HexToColorDef(FConfig.Settings.AccentColorHex, RGBToColor(56, 189, 248));
-  BoxR := Rect(aW div 2 - 280, aH div 2 - 229, aW div 2 + 280, aH div 2 + 229);
+  BoxR := Rect(aW div 2 - 280, aH div 2 - 250, aW div 2 + 280, aH div 2 + 250);
   aCanvas.Draw(BoxR.Left, BoxR.Top, FOverlayGlass);
   aCanvas.Brush.Style := bsClear;
   aCanvas.Pen.Color := $71717A;
@@ -2580,9 +2775,9 @@ begin
 
   aCanvas.Font.Size := 15;
   aCanvas.Font.Style := [fsBold];
-  for I := 0 to 4 do
+  for I := 0 to 5 do
   begin
-    RowR := Rect(BoxR.Left + 32, BoxR.Top + 88 + I * 68, BoxR.Right - 32, BoxR.Top + 144 + I * 68);
+    RowR := Rect(BoxR.Left + 32, BoxR.Top + 88 + I * 64, BoxR.Right - 32, BoxR.Top + 142 + I * 64);
     aCanvas.Brush.Style := bsSolid;
     if I = FPowerSelection then
     begin
@@ -2596,7 +2791,11 @@ begin
     end;
     aCanvas.Pen.Width := 2;
     aCanvas.RoundRect(RowR, 12, 12);
-    DrawOutlinedText(aCanvas, RowR.Left + 20, RowR.Top + 15, Labels[I], clWhite);
+    if (I = 4) and FSleepTimerActive then
+      TextCol := RGBToColor(251, 191, 36)
+    else
+      TextCol := clWhite;
+    DrawOutlinedText(aCanvas, RowR.Left + 20, RowR.Top + 14, Labels[I], TextCol);
   end;
 end;
 

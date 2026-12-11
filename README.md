@@ -37,7 +37,7 @@ Download the latest package for your system from the **Releases** page:
 - **R** / **L3** (Gamepad) / **F5**: Toggle **Reorder Mode** (move tiles with Arrows/D-Pad, move a tile to another category with **Q / E** or **LB / RB**, or reorder category tabs when focused).
 - **M**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**) with **Tile Size** and **Online Cover Studio**.
 - **Delete**: Remove selected item · **C**: New Category · **S**: Settings.
-- **P**: Power Menu (**0** Exit App, **1** Sleep / Standby, **2** Reboot, **3** Power Off, **4 / Esc** Cancel).
+- **P**: Power Menu (**0** Exit App, **1** Sleep / Standby, **2** Reboot, **3** Power Off, **4** Scheduled Sleep Timer, **5 / Esc** Cancel).
 - **Hold Back + Start (1s)** (Gamepad): Emergency shortcut from any running game or background state to bring PlayOnTV back to fullscreen and reclaim gamepad control (without closing the game).
 - **CLI Utilities**:
   - `PlayOnTV --kill-browser` (or `-k`): Closes the active PWA/external app and returns focus to PlayOnTV.

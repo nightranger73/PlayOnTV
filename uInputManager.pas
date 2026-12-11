@@ -30,7 +30,7 @@ type
     naConfirm, naBack,
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naPowerMenu,
-    naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4,
+    naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
     naKillExternalApp, naReturnToLauncher, naVirtualKeyboard
   );
 
@@ -2649,6 +2649,7 @@ begin
     Ord('2'), VK_NUMPAD2: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt2; end;
     Ord('3'), VK_NUMPAD3: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt3; end;
     Ord('4'), VK_NUMPAD4: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt4; end;
+    Ord('5'), VK_NUMPAD5: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt5; end;
 
     VK_MEDIA_PLAY_PAUSE, VK_SELECT:
       begin SetActiveMode(idmRemote); lAction := naConfirm; end;

@@ -262,7 +262,15 @@ begin
   SetTranslation('main.powerOpt1', '[1]  Sleep / Standby');
   SetTranslation('main.powerOpt2', '[2]  Reboot System');
   SetTranslation('main.powerOpt3', '[3]  Power Off TV / PC');
-  SetTranslation('main.powerOpt4', '[4 / Esc]  Cancel');
+  SetTranslation('main.powerOpt4', '[4]  Sleep Timer: {value}');
+  SetTranslation('main.powerOpt5', '[5 / Esc]  Cancel');
+  SetTranslation('main.powerTimerOff', 'Off');
+  SetTranslation('main.powerTimerPreset', '{action} in {min} min');
+  SetTranslation('main.powerTimerActOff', 'Power Off');
+  SetTranslation('main.powerTimerActSleep', 'Standby');
+  SetTranslation('main.powerTimerBanner', '{action} in {sec}s  ·  [Esc / B] Cancel');
+  SetTranslation('main.statusTimerOff', 'OFF');
+  SetTranslation('main.statusTimerSleep', 'ZZZ');
   SetTranslation('main.launchingTitle', 'Launching {title}...');
   SetTranslation('main.launchingHint', 'Waiting for application window  ·  [Esc / B] Cancel');
   SetTranslation('main.reorderTileBanner', 'REORDER MODE: [Arrows/D-Pad] Move  ·  [Q/E or LB/RB] Move to Tab  ·  [Enter / (A) / R] Done');
@@ -396,6 +404,7 @@ begin
   SetTranslation('settings.monitorItem', 'Display {idx} ({w}x{h})');
   SetTranslation('settings.headerStatusLabel', 'Header Status (Date, Gamepad & Network):');
   SetTranslation('settings.autostartLabel', 'Start automatically at system boot:');
+  SetTranslation('settings.preventSleepLabel', 'Prevent screen sleep & screensaver:');
   SetTranslation('settings.autostartEnabled', 'Enabled');
   SetTranslation('settings.autostartDisabled', 'Disabled');
   SetTranslation('settings.autostartToggleHint', '[Enter / Left / Right]');

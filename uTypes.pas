@@ -105,6 +105,7 @@ type
     TileScale: string;
     TargetMonitorIndex: Integer;
     ShowHeaderStatus: Boolean;
+    PreventScreenSleep: Boolean;
   end;
 
   TLauncherConfig = class
@@ -723,6 +724,7 @@ begin
   Settings.TileScale := 'medium';
   Settings.TargetMonitorIndex := -1;
   Settings.ShowHeaderStatus := True;
+  Settings.PreventScreenSleep := True;
 end;
 
 destructor TLauncherConfig.Destroy;
@@ -842,6 +844,7 @@ begin
             Settings.TileScale := 'medium';
           Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
           Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
+          Settings.PreventScreenSleep := SetObj.Get('preventScreenSleep', True);
         end;
 
         TabsNode := Root.Find('tabs');
@@ -941,6 +944,7 @@ begin
       SetObj.Add('tileScale', Settings.TileScale);
       SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
       SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
+      SetObj.Add('preventScreenSleep', Settings.PreventScreenSleep);
       Root.Add('settings', SetObj);
 
       TabsArr := TJSONArray.Create;

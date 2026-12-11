@@ -234,7 +234,7 @@ type
     FBrowserIdx: Integer;
     FChanged: Boolean;
     FStartOnBoot: Boolean;
-    FFocusIdx: Integer; // 0..7 settings rows, 8: category list, 9: category action buttons, 10: Apply & Close
+    FFocusIdx: Integer; // 0..8 settings rows, 9: category list, 10: category action buttons, 11: Apply & Close
     FSettingsScroll: Integer;
     FSelectedTabRow: Integer;
     FCatBtnIdx: Integer; // 0: + New, 1: Move Up, 2: Move Down, 3: Delete
@@ -245,6 +245,7 @@ type
     procedure CycleTargetMonitor(Delta: Integer);
     procedure ToggleHeaderStatus;
     procedure ToggleAutostart;
+    procedure TogglePreventScreenSleep;
     procedure EnsureSettingsRowVisible;
     procedure OnShowSettings(Sender: TObject);
     procedure HandleNav(Sender: TObject; aAction: TNavAction);
@@ -2977,7 +2978,7 @@ const
     'Sky Blue', 'Emerald', 'Amber Gold', 'Rose',
     'Violet', 'Pink', 'Teal', 'Crimson', 'White'
   );
-  SETTINGS_ROW_COUNT = 8;
+  SETTINGS_ROW_COUNT = 9;
   SETTINGS_VIS_ROWS = 5;
   SETTINGS_MAX_VIS_TABS = 4;
 
@@ -3164,6 +3165,13 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TSettings10FootForm.TogglePreventScreenSleep;
+begin
+  FConfig.Settings.PreventScreenSleep := not FConfig.Settings.PreventScreenSleep;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
 procedure TSettings10FootForm.ActivateChoice;
 var
   Dlg: TOpenDialog;
@@ -3198,8 +3206,9 @@ begin
     5: CycleTargetMonitor(1);
     6: ToggleHeaderStatus;
     7: ToggleAutostart;
-    8: FFocusIdx := 9;
-    9:
+    8: TogglePreventScreenSleep;
+    9: FFocusIdx := 10;
+    10:
       case FCatBtnIdx of
         0:
           begin
@@ -3246,7 +3255,7 @@ begin
             FChanged := True;
           end;
       end;
-    10:
+    11:
       ModalResult := mrOk;
   end;
   FPaintBox.Invalidate;
@@ -3262,7 +3271,7 @@ begin
       end;
     naDown:
       begin
-        if FFocusIdx < 10 then Inc(FFocusIdx);
+        if FFocusIdx < 11 then Inc(FFocusIdx);
         EnsureSettingsRowVisible;
       end;
     naLeft:
@@ -3274,8 +3283,9 @@ begin
         5: CycleTargetMonitor(-1);
         6: ToggleHeaderStatus;
         7: ToggleAutostart;
-        8: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
-        9: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
+        8: TogglePreventScreenSleep;
+        9: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
+        10: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
       end;
     naRight:
       case FFocusIdx of
@@ -3286,8 +3296,9 @@ begin
         5: CycleTargetMonitor(1);
         6: ToggleHeaderStatus;
         7: ToggleAutostart;
-        8: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
-        9: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
+        8: TogglePreventScreenSleep;
+        9: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
+        10: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
       end;
     naConfirm: ActivateChoice;
     naBack: ModalResult := mrOk;
@@ -3352,7 +3363,7 @@ begin
     if (I >= 0) and (I <= High(FConfig.Tabs)) then
     begin
       FSelectedTabRow := I;
-      FFocusIdx := 8;
+      FFocusIdx := 9;
     end;
     FPaintBox.Invalidate;
     Exit;
@@ -3365,7 +3376,7 @@ begin
     BtnIdx := (X - 36) div (BtnW + 12);
     if BtnIdx < 0 then BtnIdx := 0;
     if BtnIdx > 3 then BtnIdx := 3;
-    FFocusIdx := 9;
+    FFocusIdx := 10;
     FCatBtnIdx := BtnIdx;
     ActivateChoice;
     Exit;
@@ -3374,7 +3385,7 @@ begin
   // Apply & Close button
   if Y >= Height - 74 then
   begin
-    FFocusIdx := 10;
+    FFocusIdx := 11;
     ActivateChoice;
   end;
   FPaintBox.Invalidate;
@@ -3407,7 +3418,7 @@ begin
   C.Font.Color := clWhite;
   C.TextOut(36, 18, I18n.T('settings.title'));
 
-  // Scrollable Settings Viewport (5 visible rows out of 8)
+  // Scrollable Settings Viewport (5 visible rows out of 9)
   for SlotIdx := 0 to SETTINGS_VIS_ROWS - 1 do
   begin
     RowIdx := FSettingsScroll + SlotIdx;
@@ -3521,6 +3532,21 @@ begin
             StateCol := $D4D4D8;
           end;
         end;
+      8:
+        begin
+          LabelTxt := I18n.T('settings.preventSleepLabel');
+          HintTxt := I18n.T('settings.autostartToggleHint');
+          if FConfig.Settings.PreventScreenSleep then
+          begin
+            ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+            StateCol := RGBToColor(74, 222, 128);
+          end
+          else
+          begin
+            ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+            StateCol := $D4D4D8;
+          end;
+        end;
     end;
 
     C.Brush.Style := bsClear;
@@ -3573,7 +3599,7 @@ begin
   // Scrollable Categories list (up to 4 visible rows)
   C.Font.Size := 13;
   C.Font.Style := [fsBold];
-  if FFocusIdx = 8 then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
+  if FFocusIdx = 9 then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
   C.TextOut(36, 362, I18n.T('settings.categoriesLabel'));
 
   StartIdx := 0;
@@ -3591,7 +3617,7 @@ begin
     begin
       C.Brush.Color := $232834;
       C.Pen.Color := FocusCol;
-      if FFocusIdx = 8 then C.Pen.Width := 2 else C.Pen.Width := 1;
+      if FFocusIdx = 9 then C.Pen.Width := 2 else C.Pen.Width := 1;
     end
     else
     begin
@@ -3613,7 +3639,7 @@ begin
     C.TextOut(54, R.Top + 6, IntToStr(I + 1) + '.  ' + FConfig.Tabs[I].LabelText + '   (' + CountStr + ')');
   end;
 
-  // Row 9: 4 Category action buttons (+ New | Move Up | Move Down | Delete)
+  // Row 10: 4 Category action buttons (+ New | Move Up | Move Down | Delete)
   CatBtnLabels[0] := I18n.T('settings.btnNewCategory');
   CatBtnLabels[1] := I18n.T('settings.btnMoveUp');
   CatBtnLabels[2] := I18n.T('settings.btnMoveDown');
@@ -3625,7 +3651,7 @@ begin
     BX := 36 + I * (BtnW + 12);
     R := Rect(BX, 558, BX + BtnW, 606);
     C.Brush.Style := bsSolid;
-    if (FFocusIdx = 9) and (FCatBtnIdx = I) then
+    if (FFocusIdx = 10) and (FCatBtnIdx = I) then
     begin
       if I = 3 then
       begin
@@ -3656,9 +3682,9 @@ begin
     C.TextOut(R.Left + (BtnW - C.TextWidth(BtnLbl)) div 2, R.Top + 13, BtnLbl);
   end;
 
-  // Row 10: Apply & Close
+  // Row 11: Apply & Close
   C.Brush.Style := bsSolid;
-  if FFocusIdx = 10 then
+  if FFocusIdx = 11 then
   begin
     C.Brush.Color := FocusCol;
     C.Pen.Color := clWhite;
