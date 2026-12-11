@@ -15,12 +15,19 @@ uses
   {$IFDEF WINDOWS}
   Windows, Registry,
   {$ENDIF}
+  {$IFDEF UNIX}
+  Unix, BaseUnix,
+  {$ENDIF}
   Classes, SysUtils, Process, FileUtil, Clipbrd,
   uTypes;
 
 type
   TPowerAction = (paCloseApp, paSleep, paReboot, paShutdown);
   TPtrUIntArray = array of PtrUInt;
+
+function AcquireSingleInstanceLock: Boolean;
+procedure ReleaseSingleInstanceLock;
+procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
 
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
@@ -1096,6 +1103,9 @@ begin
     if (WorkDir <> '') and DirectoryExists(WorkDir) then
       Result.CurrentDirectory := WorkDir;
 
+    // Strip AppImage Qt5/linker overrides so host Qt6/GTK apps & browsers run cleanly
+    SanitizeAppImageChildEnvironment(Result);
+
     Result.ShowWindow := swoShowNormal;
     Result.Execute;
 
@@ -2136,6 +2146,7 @@ begin
       if aAction = paSleep then Proc.Parameters.Add('suspend')
       else if aAction = paReboot then Proc.Parameters.Add('reboot')
       else Proc.Parameters.Add('poweroff');
+      SanitizeAppImageChildEnvironment(Proc);
       Proc.Options := [poNoConsole];
       Proc.Execute;
       Result := True;
@@ -2145,6 +2156,191 @@ begin
     end;
   finally
     Proc.Free;
+  end;
+end;
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+var
+  GInstanceMutex: THandle = 0;
+
+function AcquireSingleInstanceLock: Boolean;
+begin
+  Result := True;
+  if GInstanceMutex <> 0 then Exit;
+  // Local\ namespace keeps lock per interactive user session; nil security
+  // attributes guarantee bInheritHandle = False so child apps never inherit it.
+  GInstanceMutex := CreateMutexW(nil, True, PWideChar(WideString('Local\PlayOnTV_SingleInstance_Mutex')));
+  if GInstanceMutex = 0 then Exit(True);
+  if GetLastError = ERROR_ALREADY_EXISTS then
+  begin
+    CloseHandle(GInstanceMutex);
+    GInstanceMutex := 0;
+    Exit(False);
+  end;
+end;
+
+procedure ReleaseSingleInstanceLock;
+begin
+  if GInstanceMutex <> 0 then
+  begin
+    ReleaseMutex(GInstanceMutex);
+    CloseHandle(GInstanceMutex);
+    GInstanceMutex := 0;
+  end;
+end;
+
+procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
+begin
+  // Not applicable on Windows
+  if Proc = nil then Exit;
+end;
+{$ELSE}
+const
+  UNIX_FD_CLOEXEC = 1;
+  UNIX_LOCK_EX = 2;
+  UNIX_LOCK_NB = 4;
+  UNIX_LOCK_UN = 8;
+
+var
+  GInstanceLockFD: LongInt = -1;
+
+// Acquires a non-blocking kernel flock on ~/.config/PlayOnTV/playontv.lock.
+// Sets FD_CLOEXEC so launched games/browsers never inherit the lock descriptor.
+function AcquireSingleInstanceLock: Boolean;
+var
+  LockDir, LockPath: string;
+  FdFlags: LongInt;
+begin
+  Result := True;
+  if GInstanceLockFD >= 0 then Exit;
+  try
+    LockDir := ExcludeTrailingPathDelimiter(GetUserDataDir);
+    if LockDir <> '' then ForceDirectories(LockDir);
+    LockPath := IncludeTrailingPathDelimiter(GetUserDataDir) + 'playontv.lock';
+    GInstanceLockFD := FpOpen(LockPath, O_Creat or O_RdWr, &600);
+    if GInstanceLockFD < 0 then Exit(True); // Fail-open on read-only filesystem
+    if FpFlock(GInstanceLockFD, UNIX_LOCK_EX or UNIX_LOCK_NB) <> 0 then
+    begin
+      FpClose(GInstanceLockFD);
+      GInstanceLockFD := -1;
+      Exit(False);
+    end;
+    FdFlags := FpFcntl(GInstanceLockFD, F_GetFd);
+    if FdFlags >= 0 then
+      FpFcntl(GInstanceLockFD, F_SetFd, FdFlags or UNIX_FD_CLOEXEC);
+  except
+    Result := True;
+  end;
+end;
+
+procedure ReleaseSingleInstanceLock;
+begin
+  if GInstanceLockFD >= 0 then
+  begin
+    FpFlock(GInstanceLockFD, UNIX_LOCK_UN);
+    FpClose(GInstanceLockFD);
+    GInstanceLockFD := -1;
+  end;
+end;
+
+// When running inside a PlayOnTV AppImage, restores LD_LIBRARY_PATH and Qt5
+// plugin variables back to their pre-AppRun host values for child processes so
+// host Qt6/GTK/Electron apps and system browsers never load PlayOnTV's Qt5 libs.
+procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
+const
+  RESTORE_KEYS: array[0..3] of string = (
+    'LD_LIBRARY_PATH',
+    'QT_PLUGIN_PATH',
+    'QT_QPA_PLATFORM_PLUGIN_PATH',
+    'QT_QPA_PLATFORM'
+  );
+var
+  InAppImage, AppDirVal, Entry, Key, Val, OrigVal, CleanLd: string;
+  I, K, EqPos: Integer;
+  IsManaged: Boolean;
+
+  function StripAppDirFromColonList(const RawList, PrefixDir: string): string;
+  var
+    Parts: TStringList;
+    Idx: Integer;
+    Item: string;
+  begin
+    Result := '';
+    if RawList = '' then Exit;
+    Parts := TStringList.Create;
+    try
+      Parts.StrictDelimiter := True;
+      Parts.Delimiter := ':';
+      Parts.DelimitedText := RawList;
+      for Idx := 0 to Parts.Count - 1 do
+      begin
+        Item := Trim(Parts[Idx]);
+        if Item = '' then Continue;
+        if (PrefixDir <> '') and (Pos(PrefixDir, Item) = 1) then Continue;
+        if Result <> '' then Result := Result + ':';
+        Result := Result + Item;
+      end;
+    finally
+      Parts.Free;
+    end;
+  end;
+
+begin
+  if Proc = nil then Exit;
+  InAppImage := Trim(SysUtils.GetEnvironmentVariable('PLAYONTV_IN_APPIMAGE'));
+  AppDirVal := ExcludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDIR')));
+  if (InAppImage <> '1') and (AppDirVal = '') and (Trim(SysUtils.GetEnvironmentVariable('APPIMAGE')) = '') then
+    Exit;
+
+  Proc.Environment.Clear;
+  for I := 1 to GetEnvironmentVariableCount do
+  begin
+    Entry := GetEnvironmentString(I);
+    EqPos := Pos('=', Entry);
+    if EqPos <= 1 then Continue;
+    Key := Copy(Entry, 1, EqPos - 1);
+    Val := Copy(Entry, EqPos + 1, Length(Entry));
+
+    // Never leak internal AppImage/PlayOnTV helper variables to launched child apps
+    if (Key = 'PLAYONTV_IN_APPIMAGE') or (Pos('PLAYONTV_ORIG_', Key) = 1) or
+       (Key = 'APPIMAGE') or (Key = 'APPDIR') or (Key = 'ARGV0') then
+      Continue;
+
+    IsManaged := False;
+    for K := 0 to High(RESTORE_KEYS) do
+      if Key = RESTORE_KEYS[K] then
+      begin
+        IsManaged := True;
+        Break;
+      end;
+    if IsManaged then Continue;
+
+    Proc.Environment.Add(Key + '=' + Val);
+  end;
+
+  for K := 0 to High(RESTORE_KEYS) do
+  begin
+    Key := RESTORE_KEYS[K];
+    if InAppImage = '1' then
+    begin
+      OrigVal := SysUtils.GetEnvironmentVariable('PLAYONTV_ORIG_' + Key);
+      if (OrigVal <> '') and (OrigVal <> '__UNSET__') then
+        Proc.Environment.Add(Key + '=' + OrigVal);
+    end
+    else
+    begin
+      // Fallback when running under a generic AppRun without PLAYONTV_ORIG_* snapshots
+      Val := SysUtils.GetEnvironmentVariable(Key);
+      if Key = 'LD_LIBRARY_PATH' then
+      begin
+        CleanLd := StripAppDirFromColonList(Val, AppDirVal);
+        if CleanLd <> '' then
+          Proc.Environment.Add(Key + '=' + CleanLd);
+      end
+      else if (Val <> '') and ((AppDirVal = '') or (Pos(AppDirVal, Val) <> 1)) then
+        Proc.Environment.Add(Key + '=' + Val);
+    end;
   end;
 end;
 {$ENDIF}

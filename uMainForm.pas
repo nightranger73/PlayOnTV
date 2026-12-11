@@ -121,6 +121,7 @@ type
     procedure LaunchSelected;
     procedure CompleteDeferredMinimize(aFocusExternalWnd: PtrUInt);
     procedure RestoreLauncherToForeground;
+    procedure HandleActivateSignalIfPresent;
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
     procedure KillRunningExternalApp;
@@ -352,6 +353,8 @@ begin
   // Seed user data directory (%APPDATA%\PlayOnTV on Windows, ~/.config/PlayOnTV on Linux)
   // with bundled assets and template launcher_config.json on first run
   FConfigFile := EnsureUserDataInitialized;
+  if FileExists(GetActivateSignalFile) then
+    DeleteFile(GetActivateSignalFile);
   LoadApplicationIcon;
 
   FConfig := TLauncherConfig.Create;
@@ -359,6 +362,13 @@ begin
     I18n.LoadLanguage(FConfig.Settings.Language)
   else
   begin
+    // Preserve an unreadable config file before regenerating defaults so user data is never lost
+    if FileExists(FConfigFile) then
+    begin
+      if FileExists(FConfigFile + '.corrupt') then
+        DeleteFile(FConfigFile + '.corrupt');
+      RenameFile(FConfigFile, FConfigFile + '.corrupt');
+    end;
     I18n.LoadLanguage('auto');
     FConfig.EnsureDefaults;
     FConfig.SaveToFile(FConfigFile);
@@ -612,6 +622,7 @@ var
   NowTick: QWord;
   NeedPaint, NewNet, NewPad: Boolean;
 begin
+  HandleActivateSignalIfPresent;
   NeedPaint := False;
   if FConfig.Settings.ClockFormat24h then
     NowStr := FormatDateTime('hh:nn', Now)
@@ -1462,6 +1473,31 @@ begin
   PaintBoxUI.Invalidate;
 end;
 
+// Handles a secondary PlayOnTV launch signaling this primary instance to come to foreground.
+procedure TMainForm.HandleActivateSignalIfPresent;
+var
+  ActSigFile: string;
+begin
+  ActSigFile := GetActivateSignalFile;
+  if not FileExists(ActSigFile) then Exit;
+  DeleteFile(ActSigFile);
+
+  if ProcessMonitorTimer.Enabled or
+     (Assigned(FInputMgr) and FInputMgr.ExternalAppRunning) or
+     Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa then
+  begin
+    FinishExternalAppSession(True);
+  end
+  else
+  begin
+    RestoreLauncherToForeground;
+    FRestoreReinforceCount := 3;
+    if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := True;
+    if Assigned(FInputMgr) and (not FVirtualKeyboardOpen) then
+      FInputMgr.PausePolling(False);
+  end;
+end;
+
 procedure TMainForm.RestoreTimerTimer(Sender: TObject);
 var
   NeedReinforce: Boolean;
@@ -1614,6 +1650,9 @@ var
   ChildPid: Integer;
   ShouldRestore, ProcRunning: Boolean;
 begin
+  HandleActivateSignalIfPresent;
+  if not ProcessMonitorTimer.Enabled then Exit;
+
   SigFile := GetKillBrowserSignalFile;
   if FileExists(SigFile) then
   begin

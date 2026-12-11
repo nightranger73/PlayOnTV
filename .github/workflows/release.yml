@@ -153,6 +153,28 @@ jobs:
           cat > "$APPDIR/AppRun" <<'EOF'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
+          # Snapshot host linker/Qt variables so PlayOnTV can restore them for launched child apps
+          export PLAYONTV_IN_APPIMAGE=1
+          if [ -n "${LD_LIBRARY_PATH+x}" ]; then
+            export PLAYONTV_ORIG_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+          else
+            export PLAYONTV_ORIG_LD_LIBRARY_PATH="__UNSET__"
+          fi
+          if [ -n "${QT_PLUGIN_PATH+x}" ]; then
+            export PLAYONTV_ORIG_QT_PLUGIN_PATH="$QT_PLUGIN_PATH"
+          else
+            export PLAYONTV_ORIG_QT_PLUGIN_PATH="__UNSET__"
+          fi
+          if [ -n "${QT_QPA_PLATFORM_PLUGIN_PATH+x}" ]; then
+            export PLAYONTV_ORIG_QT_QPA_PLATFORM_PLUGIN_PATH="$QT_QPA_PLATFORM_PLUGIN_PATH"
+          else
+            export PLAYONTV_ORIG_QT_QPA_PLATFORM_PLUGIN_PATH="__UNSET__"
+          fi
+          if [ -n "${QT_QPA_PLATFORM+x}" ]; then
+            export PLAYONTV_ORIG_QT_QPA_PLATFORM="$QT_QPA_PLATFORM"
+          else
+            export PLAYONTV_ORIG_QT_QPA_PLATFORM="__UNSET__"
+          fi
           export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
           export QT_PLUGIN_PATH="$HERE/usr/plugins"
           export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"

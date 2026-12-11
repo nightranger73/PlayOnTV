@@ -75,11 +75,23 @@ begin
     end;
   end;
 
-  RequireDerivedFormResource := True;
-  Application.Title := 'PlayOnTV';
-  Application.Scaled := True;
-  Application.MainFormOnTaskBar := True;
-  Application.Initialize;
-  Application.CreateForm(TMainForm, MainForm);
-  Application.Run;
+  // Single-instance guard: if another PlayOnTV instance is already running,
+  // signal it to restore/focus itself and exit without touching shared state.
+  if not AcquireSingleInstanceLock then
+  begin
+    WriteSignalFileSafe(GetActivateSignalFile, 'activate');
+    Exit;
+  end;
+
+  try
+    RequireDerivedFormResource := True;
+    Application.Title := 'PlayOnTV';
+    Application.Scaled := True;
+    Application.MainFormOnTaskBar := True;
+    Application.Initialize;
+    Application.CreateForm(TMainForm, MainForm);
+    Application.Run;
+  finally
+    ReleaseSingleInstanceLock;
+  end;
 end.

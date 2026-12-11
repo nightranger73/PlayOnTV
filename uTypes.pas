@@ -108,6 +108,8 @@ type
   end;
 
   TLauncherConfig = class
+  private
+    function LoadSingleFile(const AFileName: string): Boolean;
   public
     Settings: TLauncherSettings;
     Tabs: array of TLauncherTab;
@@ -128,6 +130,7 @@ procedure GetTileSpan(const ATileSize: string; out ColSpan, RowSpan: Integer);
 function HexToColorDef(const HexStr: string; DefaultColor: TColor): TColor;
 function GetKillBrowserSignalFile: string;
 function GetVirtualKeyboardSignalFile: string;
+function GetActivateSignalFile: string;
 function GetUserDataDir: string;
 function FindBundledResourcePath(const RelPath: string): string;
 function ResolveAssetPath(const RelOrAbsPath: string): string;
@@ -209,12 +212,21 @@ begin
   Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_vk.sig';
 end;
 
+function GetActivateSignalFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'playontv_activate.sig';
+end;
+
 {$IFDEF WINDOWS}
 const
   WIN_CSIDL_APPDATA_CREATE = $801A; // CSIDL_APPDATA ($001A) or CSIDL_FLAG_CREATE ($8000)
+  WIN_MOVEFILE_REPLACE_EXISTING = $00000001;
+  WIN_MOVEFILE_WRITE_THROUGH = $00000008;
 
 function WinSHGetFolderPathW(hwndOwner: THandle; nFolder: LongInt; hToken: THandle;
   dwFlags: LongWord; pszPath: PWideChar): LongInt; stdcall; external 'shell32.dll' name 'SHGetFolderPathW';
+function WinMoveFileExW(lpExistingFileName, lpNewFileName: PWideChar;
+  dwFlags: LongWord): LongBool; stdcall; external 'kernel32.dll' name 'MoveFileExW';
 {$ENDIF}
 
 function GetUserDataDir: string;
@@ -431,8 +443,9 @@ begin
     CopyDirMissingFiles(BundledAssets, UserDir + 'assets');
 
   Result := UserDir + 'launcher_config.json';
-  // On first launch, copy template launcher_config.json from install/project directory into %APPDATA%/PlayOnTV (or ~/.config/PlayOnTV)
-  if not FileExists(Result) then
+  // On first launch (when neither primary config nor .bak backup exists), copy template
+  // launcher_config.json from install/project directory into %APPDATA%/PlayOnTV (or ~/.config/PlayOnTV)
+  if (not FileExists(Result)) and (not FileExists(Result + '.bak')) then
   begin
     TemplateCfg := FindBundledResourcePath('launcher_config.json');
     if (TemplateCfg <> '') and FileExists(TemplateCfg) then
@@ -783,7 +796,7 @@ begin
   AddTab(I18n.T('tabs.social'));
 end;
 
-function TLauncherConfig.LoadFromFile(const FileName: string): Boolean;
+function TLauncherConfig.LoadSingleFile(const AFileName: string): Boolean;
 var
   SL: TStringList;
   RawText: string;
@@ -793,13 +806,13 @@ var
   I, J, ValidTabs, ValidItems: Integer;
 begin
   Result := False;
-  if not FileExists(FileName) then Exit;
+  if not FileExists(AFileName) then Exit;
 
   Clear;
   SL := TStringList.Create;
   try
     try
-      SL.LoadFromFile(FileName);
+      SL.LoadFromFile(AFileName);
       RawText := SL.Text;
       // Strip UTF-8 BOM if present (common when config is edited on Windows)
       if (Length(RawText) >= 3) and (RawText[1] = #$EF) and (RawText[2] = #$BB) and (RawText[3] = #$BF) then
@@ -877,15 +890,38 @@ begin
   end;
 end;
 
+// Loads configuration from FileName, automatically recovering from FileName.bak
+// if the primary file is missing or corrupted (e.g. after a sudden power loss).
+function TLauncherConfig.LoadFromFile(const FileName: string): Boolean;
+var
+  BakFile: string;
+begin
+  Result := LoadSingleFile(FileName);
+  if Result then Exit;
+
+  BakFile := FileName + '.bak';
+  if FileExists(BakFile) and LoadSingleFile(BakFile) then
+  begin
+    // Restore the primary file from the valid backup
+    SaveToFile(FileName);
+    Result := True;
+  end;
+end;
+
+// Atomically persists configuration: writes to .tmp first, keeps the previous
+// valid file in .bak, and replaces FileName via MoveFileExW (Windows) or rename (Unix).
 function TLauncherConfig.SaveToFile(const FileName: string): Boolean;
 var
   SL: TStringList;
   Root, SetObj, TabObj: TJSONObject;
   TabsArr, ItemsArr: TJSONArray;
-  TargetDir: string;
+  TargetDir, TmpFile, BakFile: string;
   I, J: Integer;
+  Replaced: Boolean;
 begin
   Result := False;
+  TmpFile := FileName + '.tmp';
+  BakFile := FileName + '.bak';
   Root := TJSONObject.Create;
   SL := TStringList.Create;
   try
@@ -925,11 +961,36 @@ begin
 
       TargetDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FileName));
       if TargetDir <> '' then ForceDirectories(TargetDir);
+
       SL.Text := Root.FormatJSON();
-      SL.SaveToFile(FileName);
-      Result := True;
+      if Length(Trim(SL.Text)) < 2 then Exit;
+
+      // 1. Write complete JSON payload to temporary sibling file
+      SL.SaveToFile(TmpFile);
+
+      // 2. Preserve existing primary config as .bak before replacing it
+      if FileExists(FileName) then
+        CopySingleFileSimple(FileName, BakFile);
+
+      // 3. Atomically move .tmp over FileName
+      {$IFDEF WINDOWS}
+      Replaced := WinMoveFileExW(
+        PWideChar(WideString(TmpFile)),
+        PWideChar(WideString(FileName)),
+        WIN_MOVEFILE_REPLACE_EXISTING or WIN_MOVEFILE_WRITE_THROUGH
+      );
+      if not Replaced then
+      begin
+        if FileExists(FileName) then DeleteFile(FileName);
+        Replaced := RenameFile(TmpFile, FileName);
+      end;
+      {$ELSE}
+      Replaced := RenameFile(TmpFile, FileName);
+      {$ENDIF}
+      Result := Replaced;
     except
       // Prevent unhandled I/O exceptions if user config directory is read-only or disk is full
+      if FileExists(TmpFile) then DeleteFile(TmpFile);
       Result := False;
     end;
   finally
