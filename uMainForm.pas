@@ -1068,11 +1068,12 @@ begin
   Item := GetCurrentItem(FSelectedTileIndex);
   FInputMgr.PausePolling(True);
   try
-    if MessageDlg(
+    if ShowMessage10FootDialog(
+         Self,
          I18n.T('main.removeTitle'),
          I18n.Fmt('main.removeConfirm', ['title', Item.Title]),
-         mtConfirmation, [mbYes, mbNo], 0
-       ) = mrYes then
+         mtConfirmation, True
+       ) then
     begin
       if Length(FSubmenuStack) > 0 then
         FSubmenuStack[High(FSubmenuStack)].RemoveChild(FSelectedTileIndex)
@@ -1137,12 +1138,19 @@ begin
   try
     if ShowSettingsAndTabsDialog(Self, FConfig) then
     begin
+      // Reset submenu stack and clamp indices in case tabs/tiles were deleted or restored from backup
+      SetLength(FSubmenuStack, 0);
       I18n.LoadLanguage(FConfig.Settings.Language);
       ReloadWallpaper;
       RebuildTileGlassIfNeeded;
       ApplyTargetMonitorBounds;
       if FActiveTabIndex >= Length(FConfig.Tabs) then
         FActiveTabIndex := High(FConfig.Tabs);
+      if FActiveTabIndex < 0 then
+        FActiveTabIndex := 0;
+      if FSelectedTileIndex > GetCurrentItemsCount then
+        FSelectedTileIndex := 0;
+      FScrollRow := 0;
       FConfig.SaveToFile(FConfigFile);
       SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
     end;

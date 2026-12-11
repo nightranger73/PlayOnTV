@@ -15,6 +15,7 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - **10-Foot Virtual Keyboard**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch.
 - **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
 - **Autostart at Boot**: Optional automatic startup on Windows and Linux, configurable both during installation and from in-app Settings.
+- **Full Backup & Quick Restore**: Export and restore all settings, categories, tiles, wallpapers, covers, and custom icons in a single `.zip` (Windows) or `.tar.gz` (Linux) archive directly from Settings, with one-click quick restore of recent backups.
 - **Multi-Language UI**: Automatic system language detection with support for English, Italian, French, German, and Spanish.
 
 <img width="480" height="300" alt="screenshot_20261201_163853" src="https://github.com/user-attachments/assets/94774d8a-bd1f-4a7a-a05b-400aa2ca8075" />

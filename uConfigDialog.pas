@@ -42,11 +42,89 @@ function ShowSettingsAndTabsDialog(
   Config: TLauncherConfig
 ): Boolean;
 
+function ShowMessage10FootDialog(
+  AOwner: TComponent;
+  const ATitle, AMessage: string;
+  ADlgType: TMsgDlgType = mtInformation;
+  AIsConfirm: Boolean = False
+): Boolean;
+
+function ShowFilePicker10FootDialog(
+  AOwner: TComponent;
+  const ATitle, AInitialDir, AExtensions: string;
+  out SelectedFile: string
+): Boolean;
+
+function ShowFolderPicker10FootDialog(
+  AOwner: TComponent;
+  const ATitle, AInitialDir, AAutoFileName: string;
+  out SelectedDir: string
+): Boolean;
+
 implementation
 
 {$IFDEF WINDOWS}
 function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'user32.dll' name 'SetForegroundWindow';
+function WinGetLogicalDrives: LongWord; stdcall; external 'kernel32.dll' name 'GetLogicalDrives';
 {$ENDIF}
+
+// Configures a 10-foot modal overlay so it stays cleanly above fullscreen PlayOnTV
+// and chains WM_TRANSIENT_FOR / PopupParent on both Linux (X11/Wayland Qt5) and Windows.
+procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
+begin
+  aForm.BorderStyle := bsNone;
+  if not Application.Icon.Empty then aForm.Icon.Assign(Application.Icon);
+  if aOwner is TCustomForm then
+  begin
+    aForm.PopupMode := pmExplicit;
+    aForm.PopupParent := TCustomForm(aOwner);
+    aForm.Position := poOwnerFormCenter;
+  end
+  else
+  begin
+    aForm.PopupMode := pmAuto;
+    aForm.Position := poScreenCenter;
+  end;
+  aForm.FormStyle := fsStayOnTop;
+end;
+
+procedure ActivateModalOverlayForm(aForm: TForm);
+begin
+  if not Assigned(aForm) then Exit;
+  aForm.BringToFront;
+  {$IFDEF WINDOWS}
+  if aForm.HandleAllocated then WinSetForegroundWindow(aForm.Handle);
+  {$ENDIF}
+  if aForm.CanFocus then aForm.SetFocus;
+end;
+
+// Temporarily lowers a StayOnTop parent to fsNormal while a child modal is open so only
+// the topmost active dialog holds fsStayOnTop, preventing Z-order inversion on Linux/Windows.
+function ShowModalOverOwner(aOwner: TComponent; aChild: TForm): TModalResult;
+var
+  OwnerForm: TForm;
+  PrevStyle: TFormStyle;
+begin
+  OwnerForm := nil;
+  PrevStyle := fsNormal;
+  if aOwner is TForm then
+  begin
+    OwnerForm := TForm(aOwner);
+    PrevStyle := OwnerForm.FormStyle;
+    if PrevStyle <> fsNormal then
+      OwnerForm.FormStyle := fsNormal;
+  end;
+  try
+    Result := aChild.ShowModal;
+  finally
+    if Assigned(OwnerForm) then
+    begin
+      if PrevStyle <> fsNormal then
+        OwnerForm.FormStyle := PrevStyle;
+      ActivateModalOverlayForm(OwnerForm);
+    end;
+  end;
+end;
 
 const
   KB_ROWS = 5;
@@ -234,10 +312,14 @@ type
     FBrowserIdx: Integer;
     FChanged: Boolean;
     FStartOnBoot: Boolean;
-    FFocusIdx: Integer; // 0..8 settings rows, 9: category list, 10: category action buttons, 11: Apply & Close
+    FFocusIdx: Integer; // 0..10 settings rows, 11: category list, 12: category action buttons, 13: Apply & Close
     FSettingsScroll: Integer;
     FSelectedTabRow: Integer;
     FCatBtnIdx: Integer; // 0: + New, 1: Move Up, 2: Move Down, 3: Delete
+    FBackups: TBackupFileList;
+    FBackupSelIdx: Integer; // 0..High(FBackups): saved archive, Length(FBackups): Browse archive...
+    procedure RefreshBackupsList;
+    procedure SyncBrowserIndex;
     procedure CycleLanguage(Delta: Integer);
     procedure CycleAccentColor(Delta: Integer);
     procedure CycleTileScale(Delta: Integer);
@@ -246,6 +328,9 @@ type
     procedure ToggleHeaderStatus;
     procedure ToggleAutostart;
     procedure TogglePreventScreenSleep;
+    procedure CycleRestoreChoice(Delta: Integer);
+    procedure RunFullBackup;
+    procedure RunQuickRestore;
     procedure EnsureSettingsRowVisible;
     procedure OnShowSettings(Sender: TObject);
     procedure HandleNav(Sender: TObject; aAction: TNavAction);
@@ -260,6 +345,1615 @@ type
     destructor Destroy; override;
     property Changed: Boolean read FChanged;
   end;
+
+  // 10-foot gamepad/remote/keyboard/mouse confirmation & message overlay.
+  // Replaces desktop MessageDlg so dialogs never fall behind fullscreen PlayOnTV on Linux or Windows.
+  TMessage10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FTitle: string;
+    FMessage: string;
+    FDlgType: TMsgDlgType;
+    FIsConfirm: Boolean;
+    FBtnIdx: Integer; // 0: Yes/OK, 1: No
+    FBtnRects: array[0..1] of TRect;
+    function BuildWrappedLines(C: TCanvas; MaxW: Integer): TStringList;
+    procedure OnShowMsg(Sender: TObject);
+    procedure HandleNavMsg(Sender: TObject; aAction: TNavAction);
+    procedure OnPaintMsg(Sender: TObject);
+    procedure OnMouseMsg(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnKeyDownMsg(Sender: TObject; var Key: Word; Shift: TShiftState);
+  public
+    constructor CreateMsg(AOwner: TComponent; const ATitle, AMessage: string;
+      ADlgType: TMsgDlgType; AIsConfirm: Boolean);
+    destructor Destroy; override;
+  end;
+
+  TFbPlaceItem = record
+    LabelText: string;
+    Path: string;
+    Tag: string;
+  end;
+
+  TFbEntryItem = record
+    Name: string;
+    FullPath: string;
+    IsDir: Boolean;
+    IsParent: Boolean;
+    FileSize: Int64;
+  end;
+
+  // 10-foot gamepad/remote/keyboard/mouse File & Folder Browser overlay.
+  // Replaces desktop TOpenDialog / TSaveDialog so couch users never need a mouse or virtual
+  // keyboard to pick backups, folders, covers, wallpapers, or icons, with guaranteed Z-order.
+  TFileBrowser10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FTitle: string;
+    FFolderMode: Boolean;
+    FAutoFileName: string;
+    FAllowedExts: TStringList;
+    FCurrentDir: string;
+    FSelectedPath: string;
+    FPlaces: array of TFbPlaceItem;
+    FPlaceIdx: Integer;
+    FPlaceScroll: Integer;
+    FEntries: array of TFbEntryItem;
+    FEntryIdx: Integer;
+    FEntryScroll: Integer;
+    FFocusZone: Integer;     // 0: Quick Places, 1: Folder/File List, 2: Bottom Buttons
+    FBottomBtnIdx: Integer;  // 0: Save Here / Open Selected, 1: Cancel
+    FBtnRects: array[0..1] of TRect;
+    function NormalizeBrowserDir(const ADir: string): string;
+    function MatchesAllowedExt(const AFileName: string): Boolean;
+    function FormatFileSizeShort(ASize: Int64): string;
+    function TruncateMiddlePath(C: TCanvas; const APath: string; MaxW: Integer): string;
+    function TruncateEndText(C: TCanvas; const AText: string; MaxW: Integer): string;
+    procedure AddPlaceIfValid(const ALabel, APath, ATag: string);
+    procedure BuildQuickPlaces;
+    procedure SyncPlaceHighlight;
+    procedure LoadDirectory(const ADir: string);
+    procedure NavigateUp;
+    procedure EnsurePlaceVisible;
+    procedure EnsureEntryVisible;
+    procedure ActivateEntry(AIdx: Integer);
+    procedure ConfirmPrimaryAction;
+    procedure OnShowBrowser(Sender: TObject);
+    procedure HandleNavBrowser(Sender: TObject; aAction: TNavAction);
+    procedure OnKeyDownBrowser(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure OnMouseDownBrowser(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseWheelBrowser(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
+    procedure OnPaintBrowser(Sender: TObject);
+  public
+    constructor CreateBrowser(AOwner: TComponent; const ATitle, AInitialDir, AExtensions,
+      AAutoFileName: string; AFolderMode: Boolean);
+    destructor Destroy; override;
+    property SelectedPath: string read FSelectedPath;
+  end;
+
+{ TMessage10FootForm }
+
+constructor TMessage10FootForm.CreateMsg(AOwner: TComponent; const ATitle, AMessage: string;
+  ADlgType: TMsgDlgType; AIsConfirm: Boolean);
+begin
+  inherited CreateNew(AOwner);
+  FTitle := ATitle;
+  FMessage := AMessage;
+  FDlgType := ADlgType;
+  FIsConfirm := AIsConfirm;
+  FBtnIdx := 0;
+  FBtnRects[0] := Rect(0, 0, 0, 0);
+  FBtnRects[1] := Rect(0, 0, 0, 0);
+
+  ConfigureModalOverlayForm(Self, AOwner);
+  Caption := ATitle;
+  Width := 780;
+  Height := 380;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintMsg;
+  FPaintBox.OnMouseDown := @OnMouseMsg;
+
+  OnShow := @OnShowMsg;
+  OnKeyDown := @OnKeyDownMsg;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNavMsg;
+  FInput.PausePolling(True);
+end;
+
+destructor TMessage10FootForm.Destroy;
+begin
+  FInput.Free;
+  inherited Destroy;
+end;
+
+procedure TMessage10FootForm.OnShowMsg(Sender: TObject);
+begin
+  ActivateModalOverlayForm(Self);
+  FInput.PausePolling(False);
+end;
+
+function TMessage10FootForm.BuildWrappedLines(C: TCanvas; MaxW: Integer): TStringList;
+var
+  RawSL: TStringList;
+  I, P, K: Integer;
+  Para, WordTok, CurLine, Cand, Chunk: string;
+begin
+  Result := TStringList.Create;
+  RawSL := TStringList.Create;
+  try
+    RawSL.Text := StringReplace(FMessage, #13#10, #10, [rfReplaceAll]);
+    for I := 0 to RawSL.Count - 1 do
+    begin
+      Para := RawSL[I];
+      if Trim(Para) = '' then
+      begin
+        Result.Add('');
+        Continue;
+      end;
+      CurLine := '';
+      while Para <> '' do
+      begin
+        P := Pos(' ', Para);
+        if P > 0 then
+        begin
+          WordTok := Copy(Para, 1, P - 1);
+          Delete(Para, 1, P);
+        end
+        else
+        begin
+          WordTok := Para;
+          Para := '';
+        end;
+        if CurLine = '' then Cand := WordTok
+        else Cand := CurLine + ' ' + WordTok;
+        if C.TextWidth(Cand) <= MaxW then
+          CurLine := Cand
+        else
+        begin
+          if CurLine <> '' then
+          begin
+            Result.Add(CurLine);
+            CurLine := '';
+          end;
+          if C.TextWidth(WordTok) <= MaxW then
+            CurLine := WordTok
+          else
+          begin
+            // Character-wrap very long tokens (such as full filesystem backup paths)
+            Chunk := '';
+            for K := 1 to Length(WordTok) do
+            begin
+              if (Chunk <> '') and (C.TextWidth(Chunk + WordTok[K]) > MaxW) then
+              begin
+                Result.Add(Chunk);
+                Chunk := WordTok[K];
+              end
+              else
+                Chunk := Chunk + WordTok[K];
+            end;
+            CurLine := Chunk;
+          end;
+        end;
+      end;
+      if CurLine <> '' then
+        Result.Add(CurLine);
+    end;
+  finally
+    RawSL.Free;
+  end;
+end;
+
+procedure TMessage10FootForm.HandleNavMsg(Sender: TObject; aAction: TNavAction);
+begin
+  case aAction of
+    naLeft, naRight, naUp, naDown:
+      if FIsConfirm then
+      begin
+        FBtnIdx := 1 - FBtnIdx;
+        FPaintBox.Invalidate;
+      end;
+    naConfirm:
+      if (not FIsConfirm) or (FBtnIdx = 0) then
+        ModalResult := mrYes
+      else
+        ModalResult := mrNo;
+    naBack:
+      if FIsConfirm then ModalResult := mrNo
+      else ModalResult := mrOk;
+  end;
+end;
+
+procedure TMessage10FootForm.OnKeyDownMsg(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if (Key = VK_TAB) and FIsConfirm then
+  begin
+    Key := 0;
+    FBtnIdx := 1 - FBtnIdx;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TMessage10FootForm.OnMouseMsg(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+begin
+  if PtInRect(FBtnRects[0], Point(X, Y)) then
+  begin
+    if FIsConfirm then ModalResult := mrYes else ModalResult := mrOk;
+    Exit;
+  end;
+  if FIsConfirm and PtInRect(FBtnRects[1], Point(X, Y)) then
+  begin
+    ModalResult := mrNo;
+    Exit;
+  end;
+end;
+
+procedure TMessage10FootForm.OnPaintMsg(Sender: TObject);
+var
+  C: TCanvas;
+  AccentCol, BadgeCol: TColor;
+  BadgeGlyph, Lbl0, Lbl1: string;
+  Lines: TStringList;
+  I, LineH, TextY, MaxLines, BtnY, BtnW, BtnGap, StartX: Integer;
+begin
+  C := FPaintBox.Canvas;
+  AccentCol := RGBToColor(56, 189, 248);
+  case FDlgType of
+    mtError:
+      begin
+        BadgeCol := RGBToColor(239, 68, 68);
+        BadgeGlyph := '!';
+      end;
+    mtWarning:
+      begin
+        BadgeCol := RGBToColor(245, 158, 11);
+        BadgeGlyph := '!';
+      end;
+    mtConfirmation:
+      begin
+        BadgeCol := RGBToColor(251, 191, 36);
+        BadgeGlyph := '?';
+      end;
+    else
+      begin
+        BadgeCol := RGBToColor(34, 197, 94);
+        BadgeGlyph := 'i';
+      end;
+  end;
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $14141A;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := BadgeCol;
+  C.Pen.Width := 2;
+  C.RoundRect(2, 2, Width - 2, Height - 2, 20, 20);
+  C.Pen.Width := 1;
+
+  // Header badge + title
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := BadgeCol;
+  C.Pen.Color := BadgeCol;
+  C.Ellipse(32, 26, 68, 62);
+  C.Brush.Style := bsClear;
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 16;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clBlack;
+  C.TextOut(32 + (36 - C.TextWidth(BadgeGlyph)) div 2, 26 + (36 - C.TextHeight(BadgeGlyph)) div 2, BadgeGlyph);
+
+  C.Font.Size := 18;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(84, 30, FTitle);
+
+  // Wrapped body text
+  C.Font.Size := 13;
+  C.Font.Style := [];
+  C.Font.Color := $E4E4E7;
+  LineH := 26;
+  TextY := 88;
+  MaxLines := (Height - 180) div LineH;
+  if MaxLines < 1 then MaxLines := 1;
+
+  Lines := BuildWrappedLines(C, Width - 72);
+  try
+    for I := 0 to Lines.Count - 1 do
+    begin
+      if I >= MaxLines then Break;
+      C.TextOut(36, TextY + I * LineH, Lines[I]);
+    end;
+  finally
+    Lines.Free;
+  end;
+
+  // Action buttons
+  BtnY := Height - 76;
+  BtnW := 180;
+  BtnGap := 20;
+  C.Font.Size := 14;
+  C.Font.Style := [fsBold];
+
+  if FIsConfirm then
+  begin
+    StartX := (Width - (BtnW * 2 + BtnGap)) div 2;
+    FBtnRects[0] := Rect(StartX, BtnY, StartX + BtnW, BtnY + 48);
+    FBtnRects[1] := Rect(StartX + BtnW + BtnGap, BtnY, StartX + BtnW * 2 + BtnGap, BtnY + 48);
+    Lbl0 := I18n.T('settings.btnYes');
+    Lbl1 := I18n.T('settings.btnNo');
+
+    // Yes button
+    C.Brush.Style := bsSolid;
+    if FBtnIdx = 0 then
+    begin
+      C.Brush.Color := AccentCol;
+      C.Pen.Color := clWhite;
+      C.Pen.Width := 2;
+      C.Font.Color := clBlack;
+    end
+    else
+    begin
+      C.Brush.Color := $27272A;
+      C.Pen.Color := $52525B;
+      C.Pen.Width := 1;
+      C.Font.Color := clWhite;
+    end;
+    C.RoundRect(FBtnRects[0], 12, 12);
+    C.Brush.Style := bsClear;
+    C.TextOut(FBtnRects[0].Left + (BtnW - C.TextWidth(Lbl0)) div 2, BtnY + 12, Lbl0);
+
+    // No button
+    C.Brush.Style := bsSolid;
+    if FBtnIdx = 1 then
+    begin
+      C.Brush.Color := AccentCol;
+      C.Pen.Color := clWhite;
+      C.Pen.Width := 2;
+      C.Font.Color := clBlack;
+    end
+    else
+    begin
+      C.Brush.Color := $27272A;
+      C.Pen.Color := $52525B;
+      C.Pen.Width := 1;
+      C.Font.Color := clWhite;
+    end;
+    C.RoundRect(FBtnRects[1], 12, 12);
+    C.Brush.Style := bsClear;
+    C.TextOut(FBtnRects[1].Left + (BtnW - C.TextWidth(Lbl1)) div 2, BtnY + 12, Lbl1);
+  end
+  else
+  begin
+    StartX := (Width - BtnW) div 2;
+    FBtnRects[0] := Rect(StartX, BtnY, StartX + BtnW, BtnY + 48);
+    FBtnRects[1] := Rect(0, 0, 0, 0);
+    Lbl0 := I18n.T('settings.btnOk');
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := AccentCol;
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 2;
+    C.RoundRect(FBtnRects[0], 12, 12);
+    C.Brush.Style := bsClear;
+    C.Font.Color := clBlack;
+    C.TextOut(FBtnRects[0].Left + (BtnW - C.TextWidth(Lbl0)) div 2, BtnY + 12, Lbl0);
+  end;
+  C.Pen.Width := 1;
+end;
+
+function ShowMessage10FootDialog(
+  AOwner: TComponent;
+  const ATitle, AMessage: string;
+  ADlgType: TMsgDlgType = mtInformation;
+  AIsConfirm: Boolean = False
+): Boolean;
+var
+  F: TMessage10FootForm;
+  MR: TModalResult;
+begin
+  F := TMessage10FootForm.CreateMsg(AOwner, ATitle, AMessage, ADlgType, AIsConfirm);
+  try
+    MR := ShowModalOverOwner(AOwner, F);
+    if AIsConfirm then
+      Result := (MR = mrYes)
+    else
+      Result := True;
+  finally
+    F.Free;
+  end;
+end;
+
+{ TFileBrowser10FootForm }
+
+const
+  FB_VIS_PLACES = 9;
+  FB_VIS_ENTRIES = 9;
+
+function GetDefaultPicturesDir: string;
+var
+  HomeDir, PicDir: string;
+begin
+  HomeDir := IncludeTrailingPathDelimiter(GetUserDir);
+  PicDir := HomeDir + 'Pictures';
+  if DirectoryExists(PicDir) then Exit(PicDir);
+  PicDir := HomeDir + 'Immagini';
+  if DirectoryExists(PicDir) then Exit(PicDir);
+  PicDir := HomeDir + 'Bilder';
+  if DirectoryExists(PicDir) then Exit(PicDir);
+  PicDir := HomeDir + 'Images';
+  if DirectoryExists(PicDir) then Exit(PicDir);
+  Result := ExcludeTrailingPathDelimiter(HomeDir);
+end;
+
+constructor TFileBrowser10FootForm.CreateBrowser(AOwner: TComponent; const ATitle, AInitialDir,
+  AExtensions, AAutoFileName: string; AFolderMode: Boolean);
+var
+  Parts: TStringList;
+  I: Integer;
+  ExtTok, StartDir: string;
+begin
+  inherited CreateNew(AOwner);
+  FTitle := ATitle;
+  FFolderMode := AFolderMode;
+  FAutoFileName := Trim(AAutoFileName);
+  FSelectedPath := '';
+  FPlaceIdx := 0;
+  FPlaceScroll := 0;
+  FEntryIdx := 0;
+  FEntryScroll := 0;
+  FBtnRects[0] := Rect(0, 0, 0, 0);
+  FBtnRects[1] := Rect(0, 0, 0, 0);
+
+  FAllowedExts := TStringList.Create;
+  if Trim(AExtensions) <> '' then
+  begin
+    Parts := TStringList.Create;
+    try
+      Parts.StrictDelimiter := True;
+      Parts.Delimiter := ';';
+      Parts.DelimitedText := LowerCase(AExtensions);
+      for I := 0 to Parts.Count - 1 do
+      begin
+        ExtTok := Trim(Parts[I]);
+        if ExtTok <> '' then
+        begin
+          if Copy(ExtTok, 1, 1) <> '.' then ExtTok := '.' + ExtTok;
+          FAllowedExts.Add(ExtTok);
+        end;
+      end;
+    finally
+      Parts.Free;
+    end;
+  end;
+
+  ConfigureModalOverlayForm(Self, AOwner);
+  Caption := ATitle;
+  Width := 1080;
+  Height := 720;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintBrowser;
+  FPaintBox.OnMouseDown := @OnMouseDownBrowser;
+
+  OnShow := @OnShowBrowser;
+  OnKeyDown := @OnKeyDownBrowser;
+  OnMouseWheel := @OnMouseWheelBrowser;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNavBrowser;
+  FInput.PausePolling(True);
+
+  BuildQuickPlaces;
+
+  StartDir := Trim(AInitialDir);
+  if (StartDir = '') or (not DirectoryExists(StartDir)) then
+  begin
+    if DirectoryExists(GetBackupDirectory) then
+      StartDir := GetBackupDirectory
+    else
+      StartDir := GetUserDir;
+  end;
+  LoadDirectory(StartDir);
+
+  // In Folder Mode, start with focus directly on "Save Here" for 1-press couch export
+  if FFolderMode then
+  begin
+    FFocusZone := 2;
+    FBottomBtnIdx := 0;
+  end
+  else
+  begin
+    if Length(FEntries) > 0 then
+      FFocusZone := 1
+    else
+      FFocusZone := 0;
+    FBottomBtnIdx := 0;
+  end;
+end;
+
+destructor TFileBrowser10FootForm.Destroy;
+begin
+  FInput.Free;
+  FAllowedExts.Free;
+  inherited Destroy;
+end;
+
+function TFileBrowser10FootForm.NormalizeBrowserDir(const ADir: string): string;
+var
+  S: string;
+begin
+  S := Trim(ADir);
+  if S = '' then Exit('');
+  S := ExpandFileName(S);
+  {$IFDEF WINDOWS}
+  if (Length(S) = 2) and (S[2] = ':') then
+    S := S + '\'
+  else if (Length(S) > 3) then
+    S := ExcludeTrailingPathDelimiter(S);
+  {$ELSE}
+  if S <> '/' then
+    S := ExcludeTrailingPathDelimiter(S);
+  {$ENDIF}
+  Result := S;
+end;
+
+function TFileBrowser10FootForm.MatchesAllowedExt(const AFileName: string): Boolean;
+var
+  I: Integer;
+  LowName, Ext: string;
+begin
+  if FAllowedExts.Count = 0 then Exit(True);
+  LowName := LowerCase(AFileName);
+  for I := 0 to FAllowedExts.Count - 1 do
+  begin
+    Ext := FAllowedExts[I];
+    if (Length(LowName) >= Length(Ext)) and
+       (Copy(LowName, Length(LowName) - Length(Ext) + 1, Length(Ext)) = Ext) then
+      Exit(True);
+  end;
+  Result := False;
+end;
+
+function TFileBrowser10FootForm.FormatFileSizeShort(ASize: Int64): string;
+begin
+  if ASize < 0 then Exit('');
+  if ASize < 1024 then
+    Result := IntToStr(ASize) + ' B'
+  else if ASize < 1024 * 1024 then
+    Result := Format('%.1f KB', [ASize / 1024.0])
+  else if ASize < Int64(1024) * 1024 * 1024 then
+    Result := Format('%.1f MB', [ASize / (1024.0 * 1024.0)])
+  else
+    Result := Format('%.2f GB', [ASize / (1024.0 * 1024.0 * 1024.0)]);
+end;
+
+function TFileBrowser10FootForm.TruncateMiddlePath(C: TCanvas; const APath: string; MaxW: Integer): string;
+var
+  KeepLen: Integer;
+begin
+  Result := APath;
+  if C.TextWidth(Result) <= MaxW then Exit;
+  KeepLen := Length(APath) - 4;
+  while (KeepLen > 10) and (C.TextWidth('...' + Copy(APath, Length(APath) - KeepLen + 1, KeepLen)) > MaxW) do
+    Dec(KeepLen, 2);
+  if KeepLen < 10 then KeepLen := 10;
+  Result := '...' + Copy(APath, Length(APath) - KeepLen + 1, KeepLen);
+end;
+
+function TFileBrowser10FootForm.TruncateEndText(C: TCanvas; const AText: string; MaxW: Integer): string;
+var
+  N: Integer;
+begin
+  Result := AText;
+  if C.TextWidth(Result) <= MaxW then Exit;
+  N := Length(AText);
+  while (N > 4) and (C.TextWidth(Copy(AText, 1, N) + '...') > MaxW) do
+    Dec(N);
+  Result := Copy(AText, 1, N) + '...';
+end;
+
+procedure TFileBrowser10FootForm.AddPlaceIfValid(const ALabel, APath, ATag: string);
+var
+  NormPath: string;
+  I, N: Integer;
+begin
+  NormPath := NormalizeBrowserDir(APath);
+  if (NormPath = '') or (not DirectoryExists(NormPath)) then Exit;
+  for I := 0 to High(FPlaces) do
+    if SameText(FPlaces[I].Path, NormPath) then Exit;
+  N := Length(FPlaces);
+  SetLength(FPlaces, N + 1);
+  FPlaces[N].LabelText := ALabel;
+  FPlaces[N].Path := NormPath;
+  FPlaces[N].Tag := ATag;
+end;
+
+procedure TFileBrowser10FootForm.BuildQuickPlaces;
+var
+  HomeDir: string;
+  {$IFDEF WINDOWS}
+  DriveMask: LongWord;
+  DriveIdx: Integer;
+  DriveRoot: string;
+  {$ELSE}
+  UserName: string;
+  ScanRoots: array[0..3] of string;
+  RIdx: Integer;
+  SR: TSearchRec;
+  MountPath: string;
+  {$ENDIF}
+begin
+  SetLength(FPlaces, 0);
+  AddPlaceIfValid(I18n.T('settings.fbBackups'), GetBackupDirectory, 'BKP');
+
+  HomeDir := IncludeTrailingPathDelimiter(GetUserDir);
+  AddPlaceIfValid(I18n.T('settings.fbHome'), HomeDir, 'HOME');
+  AddPlaceIfValid('Desktop', HomeDir + 'Desktop', 'DIR');
+  AddPlaceIfValid('Downloads', HomeDir + 'Downloads', 'DIR');
+  AddPlaceIfValid('Documents', HomeDir + 'Documents', 'DIR');
+  AddPlaceIfValid('Pictures', HomeDir + 'Pictures', 'DIR');
+
+  {$IFDEF WINDOWS}
+  DriveMask := WinGetLogicalDrives;
+  for DriveIdx := 0 to 25 do
+  begin
+    if (DriveMask and (LongWord(1) shl DriveIdx)) <> 0 then
+    begin
+      DriveRoot := Chr(Ord('A') + DriveIdx) + ':\';
+      if DirectoryExists(DriveRoot) then
+        AddPlaceIfValid(Chr(Ord('A') + DriveIdx) + ':', DriveRoot, 'DRV');
+    end;
+  end;
+  {$ELSE}
+  UserName := Trim(GetEnvironmentVariable('USER'));
+  if UserName <> '' then
+  begin
+    ScanRoots[0] := '/run/media/' + UserName;
+    ScanRoots[1] := '/media/' + UserName;
+  end
+  else
+  begin
+    ScanRoots[0] := '';
+    ScanRoots[1] := '';
+  end;
+  ScanRoots[2] := '/media';
+  ScanRoots[3] := '/mnt';
+
+  for RIdx := 0 to High(ScanRoots) do
+  begin
+    if (ScanRoots[RIdx] <> '') and DirectoryExists(ScanRoots[RIdx]) then
+    begin
+      if FindFirst(IncludeTrailingPathDelimiter(ScanRoots[RIdx]) + '*', faAnyFile or faDirectory, SR) = 0 then
+      begin
+        try
+          repeat
+            if (SR.Name = '.') or (SR.Name = '..') or (Copy(SR.Name, 1, 1) = '.') then Continue;
+            if (RIdx = 2) and (UserName <> '') and SameText(SR.Name, UserName) then Continue;
+            MountPath := IncludeTrailingPathDelimiter(ScanRoots[RIdx]) + SR.Name;
+            if ((SR.Attr and faDirectory) <> 0) or DirectoryExists(MountPath) then
+              AddPlaceIfValid(SR.Name, MountPath, 'USB');
+          until FindNext(SR) <> 0;
+        finally
+          FindClose(SR);
+        end;
+      end;
+    end;
+  end;
+  AddPlaceIfValid(I18n.T('settings.fbRoot'), '/', 'SYS');
+  {$ENDIF}
+end;
+
+procedure TFileBrowser10FootForm.SyncPlaceHighlight;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FPlaces) do
+  begin
+    if SameText(FPlaces[I].Path, FCurrentDir) then
+    begin
+      FPlaceIdx := I;
+      EnsurePlaceVisible;
+      Exit;
+    end;
+  end;
+end;
+
+procedure TFileBrowser10FootForm.LoadDirectory(const ADir: string);
+var
+  NormDir, ParentDir, FullItem: string;
+  HasParentDir, EntryIsDir: Boolean;
+  SR: TSearchRec;
+  Dirs, Files: array of TFbEntryItem;
+  I, J, N, Total: Integer;
+  Tmp: TFbEntryItem;
+begin
+  NormDir := NormalizeBrowserDir(ADir);
+  if (NormDir = '') or (not DirectoryExists(NormDir)) then Exit;
+  FCurrentDir := NormDir;
+
+  SetLength(Dirs, 0);
+  SetLength(Files, 0);
+
+  if FindFirst(IncludeTrailingPathDelimiter(FCurrentDir) + '*', faAnyFile or faDirectory, SR) = 0 then
+  begin
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') then Continue;
+        // Skip hidden dotfiles/dotdirs to keep 10-foot navigation uncluttered
+        if Copy(SR.Name, 1, 1) = '.' then Continue;
+        FullItem := IncludeTrailingPathDelimiter(FCurrentDir) + SR.Name;
+        EntryIsDir := ((SR.Attr and faDirectory) <> 0) or DirectoryExists(FullItem);
+        if EntryIsDir then
+        begin
+          N := Length(Dirs);
+          SetLength(Dirs, N + 1);
+          Dirs[N].Name := SR.Name;
+          Dirs[N].FullPath := NormalizeBrowserDir(FullItem);
+          Dirs[N].IsDir := True;
+          Dirs[N].IsParent := False;
+          Dirs[N].FileSize := 0;
+        end
+        else if (not FFolderMode) and MatchesAllowedExt(SR.Name) then
+        begin
+          N := Length(Files);
+          SetLength(Files, N + 1);
+          Files[N].Name := SR.Name;
+          Files[N].FullPath := FullItem;
+          Files[N].IsDir := False;
+          Files[N].IsParent := False;
+          Files[N].FileSize := SR.Size;
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
+  end;
+
+  // Insertion sort folders and files alphabetically (case-insensitive)
+  for I := 1 to High(Dirs) do
+  begin
+    Tmp := Dirs[I];
+    J := I - 1;
+    while (J >= 0) and (LowerCase(Dirs[J].Name) > LowerCase(Tmp.Name)) do
+    begin
+      Dirs[J + 1] := Dirs[J];
+      Dec(J);
+    end;
+    Dirs[J + 1] := Tmp;
+  end;
+
+  for I := 1 to High(Files) do
+  begin
+    Tmp := Files[I];
+    J := I - 1;
+    while (J >= 0) and (LowerCase(Files[J].Name) > LowerCase(Tmp.Name)) do
+    begin
+      Files[J + 1] := Files[J];
+      Dec(J);
+    end;
+    Files[J + 1] := Tmp;
+  end;
+
+  ParentDir := ExtractFileDir(ExcludeTrailingPathDelimiter(FCurrentDir));
+  {$IFDEF WINDOWS}
+  if (Length(ParentDir) = 2) and (ParentDir[2] = ':') then
+    ParentDir := ParentDir + '\';
+  {$ELSE}
+  if ParentDir = '' then
+    ParentDir := '/';
+  {$ENDIF}
+  HasParentDir := (ParentDir <> '') and (not SameText(ParentDir, FCurrentDir)) and DirectoryExists(ParentDir);
+
+  Total := Length(Dirs) + Length(Files);
+  if HasParentDir then Inc(Total);
+  SetLength(FEntries, Total);
+
+  N := 0;
+  if HasParentDir then
+  begin
+    FEntries[N].Name := I18n.T('settings.fbParent');
+    FEntries[N].FullPath := NormalizeBrowserDir(ParentDir);
+    FEntries[N].IsDir := True;
+    FEntries[N].IsParent := True;
+    FEntries[N].FileSize := 0;
+    Inc(N);
+  end;
+  for I := 0 to High(Dirs) do
+  begin
+    FEntries[N] := Dirs[I];
+    Inc(N);
+  end;
+  for I := 0 to High(Files) do
+  begin
+    FEntries[N] := Files[I];
+    Inc(N);
+  end;
+
+  // Highlight first actual item (skipping [..] when content exists)
+  if HasParentDir and (Length(FEntries) > 1) then
+    FEntryIdx := 1
+  else
+    FEntryIdx := 0;
+  FEntryScroll := 0;
+  EnsureEntryVisible;
+  SyncPlaceHighlight;
+  if Assigned(FPaintBox) then FPaintBox.Invalidate;
+end;
+
+procedure TFileBrowser10FootForm.NavigateUp;
+begin
+  if (Length(FEntries) > 0) and FEntries[0].IsParent then
+    LoadDirectory(FEntries[0].FullPath);
+end;
+
+procedure TFileBrowser10FootForm.EnsurePlaceVisible;
+begin
+  if Length(FPlaces) = 0 then
+  begin
+    FPlaceIdx := 0;
+    FPlaceScroll := 0;
+    Exit;
+  end;
+  if FPlaceIdx < 0 then FPlaceIdx := 0;
+  if FPlaceIdx > High(FPlaces) then FPlaceIdx := High(FPlaces);
+  if FPlaceIdx < FPlaceScroll then FPlaceScroll := FPlaceIdx;
+  if FPlaceIdx >= FPlaceScroll + FB_VIS_PLACES then
+    FPlaceScroll := FPlaceIdx - FB_VIS_PLACES + 1;
+  if FPlaceScroll < 0 then FPlaceScroll := 0;
+end;
+
+procedure TFileBrowser10FootForm.EnsureEntryVisible;
+begin
+  if Length(FEntries) = 0 then
+  begin
+    FEntryIdx := 0;
+    FEntryScroll := 0;
+    Exit;
+  end;
+  if FEntryIdx < 0 then FEntryIdx := 0;
+  if FEntryIdx > High(FEntries) then FEntryIdx := High(FEntries);
+  if FEntryIdx < FEntryScroll then FEntryScroll := FEntryIdx;
+  if FEntryIdx >= FEntryScroll + FB_VIS_ENTRIES then
+    FEntryScroll := FEntryIdx - FB_VIS_ENTRIES + 1;
+  if FEntryScroll < 0 then FEntryScroll := 0;
+end;
+
+procedure TFileBrowser10FootForm.ActivateEntry(AIdx: Integer);
+begin
+  if (AIdx < 0) or (AIdx > High(FEntries)) then Exit;
+  if FEntries[AIdx].IsDir then
+    LoadDirectory(FEntries[AIdx].FullPath)
+  else
+  begin
+    FSelectedPath := FEntries[AIdx].FullPath;
+    ModalResult := mrOk;
+  end;
+end;
+
+procedure TFileBrowser10FootForm.ConfirmPrimaryAction;
+begin
+  if FFolderMode then
+  begin
+    FSelectedPath := FCurrentDir;
+    ModalResult := mrOk;
+  end
+  else
+  begin
+    if (FEntryIdx >= 0) and (FEntryIdx <= High(FEntries)) then
+      ActivateEntry(FEntryIdx);
+  end;
+end;
+
+procedure TFileBrowser10FootForm.OnShowBrowser(Sender: TObject);
+begin
+  ActivateModalOverlayForm(Self);
+  FInput.PausePolling(False);
+end;
+
+procedure TFileBrowser10FootForm.HandleNavBrowser(Sender: TObject; aAction: TNavAction);
+begin
+  case aAction of
+    naPrevTab:
+      begin
+        FFocusZone := 0;
+        FPaintBox.Invalidate;
+      end;
+    naNextTab:
+      begin
+        if Length(FEntries) > 0 then FFocusZone := 1 else FFocusZone := 2;
+        FPaintBox.Invalidate;
+      end;
+    naUp:
+      case FFocusZone of
+        0:
+          if FPlaceIdx > 0 then
+          begin
+            Dec(FPlaceIdx);
+            EnsurePlaceVisible;
+            FPaintBox.Invalidate;
+          end;
+        1:
+          if FEntryIdx > 0 then
+          begin
+            Dec(FEntryIdx);
+            EnsureEntryVisible;
+            FPaintBox.Invalidate;
+          end;
+        2:
+          begin
+            if Length(FEntries) > 0 then
+              FFocusZone := 1
+            else
+              FFocusZone := 0;
+            FPaintBox.Invalidate;
+          end;
+      end;
+    naDown:
+      case FFocusZone of
+        0:
+          if FPlaceIdx < High(FPlaces) then
+          begin
+            Inc(FPlaceIdx);
+            EnsurePlaceVisible;
+            FPaintBox.Invalidate;
+          end
+          else
+          begin
+            FFocusZone := 2;
+            FBottomBtnIdx := 0;
+            FPaintBox.Invalidate;
+          end;
+        1:
+          if FEntryIdx < High(FEntries) then
+          begin
+            Inc(FEntryIdx);
+            EnsureEntryVisible;
+            FPaintBox.Invalidate;
+          end
+          else
+          begin
+            FFocusZone := 2;
+            FBottomBtnIdx := 0;
+            FPaintBox.Invalidate;
+          end;
+      end;
+    naLeft:
+      case FFocusZone of
+        1:
+          begin
+            FFocusZone := 0;
+            FPaintBox.Invalidate;
+          end;
+        2:
+          if FBottomBtnIdx > 0 then
+          begin
+            Dec(FBottomBtnIdx);
+            FPaintBox.Invalidate;
+          end
+          else
+          begin
+            FFocusZone := 0;
+            FPaintBox.Invalidate;
+          end;
+      end;
+    naRight:
+      case FFocusZone of
+        0:
+          begin
+            if Length(FEntries) > 0 then
+              FFocusZone := 1
+            else
+            begin
+              FFocusZone := 2;
+              FBottomBtnIdx := 0;
+            end;
+            FPaintBox.Invalidate;
+          end;
+        1:
+          begin
+            FFocusZone := 2;
+            FBottomBtnIdx := 0;
+            FPaintBox.Invalidate;
+          end;
+        2:
+          if FBottomBtnIdx < 1 then
+          begin
+            Inc(FBottomBtnIdx);
+            FPaintBox.Invalidate;
+          end;
+      end;
+    naConfirm:
+      case FFocusZone of
+        0:
+          if (FPlaceIdx >= 0) and (FPlaceIdx <= High(FPlaces)) then
+          begin
+            LoadDirectory(FPlaces[FPlaceIdx].Path);
+            if FFolderMode then
+            begin
+              FFocusZone := 2;
+              FBottomBtnIdx := 0;
+            end
+            else if Length(FEntries) > 0 then
+              FFocusZone := 1;
+            FPaintBox.Invalidate;
+          end;
+        1:
+          ActivateEntry(FEntryIdx);
+        2:
+          if FBottomBtnIdx = 0 then
+            ConfirmPrimaryAction
+          else
+            ModalResult := mrCancel;
+      end;
+    naBack:
+      ModalResult := mrCancel;
+  end;
+end;
+
+procedure TFileBrowser10FootForm.OnKeyDownBrowser(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if Key = VK_BACK then
+  begin
+    Key := 0;
+    NavigateUp;
+    Exit;
+  end;
+  if Key = VK_TAB then
+  begin
+    Key := 0;
+    FFocusZone := (FFocusZone + 1) mod 3;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+  if (Key = VK_PRIOR) and (FFocusZone = 1) then
+  begin
+    Key := 0;
+    Dec(FEntryIdx, FB_VIS_ENTRIES);
+    EnsureEntryVisible;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+  if (Key = VK_NEXT) and (FFocusZone = 1) then
+  begin
+    Key := 0;
+    Inc(FEntryIdx, FB_VIS_ENTRIES);
+    EnsureEntryVisible;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TFileBrowser10FootForm.OnMouseDownBrowser(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  Slot, Idx: Integer;
+begin
+  if Button <> mbLeft then Exit;
+
+  if PtInRect(FBtnRects[0], Point(X, Y)) then
+  begin
+    FFocusZone := 2;
+    FBottomBtnIdx := 0;
+    ConfirmPrimaryAction;
+    Exit;
+  end;
+  if PtInRect(FBtnRects[1], Point(X, Y)) then
+  begin
+    ModalResult := mrCancel;
+    Exit;
+  end;
+
+  // Quick Places sidebar click
+  if (X >= 36) and (X <= 284) and (Y >= 130) and (Y < 130 + FB_VIS_PLACES * 51) then
+  begin
+    Slot := (Y - 130) div 51;
+    Idx := FPlaceScroll + Slot;
+    if (Idx >= 0) and (Idx <= High(FPlaces)) then
+    begin
+      FFocusZone := 0;
+      FPlaceIdx := Idx;
+      LoadDirectory(FPlaces[Idx].Path);
+      Exit;
+    end;
+  end;
+
+  // Right panel folder/file list click
+  if (X >= 308) and (X <= Width - 36) and (Y >= 108) and (Y < 108 + FB_VIS_ENTRIES * 54) then
+  begin
+    Slot := (Y - 108) div 54;
+    Idx := FEntryScroll + Slot;
+    if (Idx >= 0) and (Idx <= High(FEntries)) then
+    begin
+      FFocusZone := 1;
+      FEntryIdx := Idx;
+      ActivateEntry(Idx);
+      Exit;
+    end;
+  end;
+end;
+
+procedure TFileBrowser10FootForm.OnMouseWheelBrowser(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  Handled := True;
+  if MousePos.X < 296 then
+  begin
+    if WheelDelta > 0 then
+    begin
+      if FPlaceIdx > 0 then Dec(FPlaceIdx);
+    end
+    else
+    begin
+      if FPlaceIdx < High(FPlaces) then Inc(FPlaceIdx);
+    end;
+    EnsurePlaceVisible;
+    FPaintBox.Invalidate;
+  end
+  else
+  begin
+    if WheelDelta > 0 then
+    begin
+      if FEntryIdx > 0 then Dec(FEntryIdx);
+    end
+    else
+    begin
+      if FEntryIdx < High(FEntries) then Inc(FEntryIdx);
+    end;
+    EnsureEntryVisible;
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TFileBrowser10FootForm.OnPaintBrowser(Sender: TObject);
+var
+  C: TCanvas;
+  AccentCol, BadgeBg, BadgeFg: TColor;
+  I, Slot, Idx, MaxVis: Integer;
+  R, BadgeR: TRect;
+  PathTxt, ItemTxt, SizeTxt, BadgeTxt, LeftInfo, PrimaryLbl, CancelLbl, HintTxt: string;
+  IsSel, HasNonParent: Boolean;
+begin
+  C := FPaintBox.Canvas;
+  AccentCol := RGBToColor(56, 189, 248);
+
+  // Outer modal frame
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $121216;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := $52525B;
+  C.Pen.Width := 2;
+  C.RoundRect(2, 2, Width - 2, Height - 2, 16, 16);
+  C.Pen.Width := 1;
+
+  // Title
+  C.Brush.Style := bsClear;
+  C.Font.Name := 'Segoe UI';
+  C.Font.Size := 18;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(32, 14, FTitle);
+
+  // Current directory breadcrumb bar
+  R := Rect(32, 50, Width - 32, 84);
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $1A1A20;
+  C.Pen.Color := $2F2F37;
+  C.RoundRect(R, 8, 8);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 11;
+  C.Font.Style := [fsBold];
+  C.Font.Color := AccentCol;
+  PathTxt := TruncateMiddlePath(C, FCurrentDir, (R.Right - R.Left) - 24);
+  C.TextOut(R.Left + 12, R.Top + 7, PathTxt);
+
+  // Left panel: Quick Places
+  R := Rect(32, 96, 288, 608);
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $17171C;
+  if FFocusZone = 0 then
+  begin
+    C.Pen.Color := AccentCol;
+    C.Pen.Width := 2;
+  end
+  else
+  begin
+    C.Pen.Color := $2F2F37;
+    C.Pen.Width := 1;
+  end;
+  C.RoundRect(R, 12, 12);
+  C.Pen.Width := 1;
+
+  C.Brush.Style := bsClear;
+  C.Font.Size := 10;
+  C.Font.Style := [fsBold];
+  if FFocusZone = 0 then C.Font.Color := AccentCol else C.Font.Color := $A1A1AA;
+  C.TextOut(46, 105, I18n.T('settings.fbPlaces'));
+
+  MaxVis := FB_VIS_PLACES;
+  for Slot := 0 to MaxVis - 1 do
+  begin
+    Idx := FPlaceScroll + Slot;
+    if Idx > High(FPlaces) then Break;
+    R := Rect(40, 130 + Slot * 51, 280, 130 + Slot * 51 + 44);
+    IsSel := (Idx = FPlaceIdx);
+
+    C.Brush.Style := bsSolid;
+    if (FFocusZone = 0) and IsSel then
+    begin
+      C.Brush.Color := AccentCol;
+      C.Pen.Color := clWhite;
+      C.Pen.Width := 2;
+    end
+    else if IsSel then
+    begin
+      C.Brush.Color := $232834;
+      C.Pen.Color := AccentCol;
+      C.Pen.Width := 1;
+    end
+    else
+    begin
+      C.Brush.Color := $1F1F26;
+      C.Pen.Color := $2D2D35;
+      C.Pen.Width := 1;
+    end;
+    C.RoundRect(R, 9, 9);
+    C.Pen.Width := 1;
+
+    // Place tag badge
+    BadgeR := Rect(R.Left + 8, R.Top + 10, R.Left + 52, R.Top + 34);
+    C.Brush.Style := bsSolid;
+    if (FFocusZone = 0) and IsSel then
+    begin
+      C.Brush.Color := $121216;
+      BadgeFg := clWhite;
+    end
+    else if FPlaces[Idx].Tag = 'USB' then
+    begin
+      C.Brush.Color := RGBToColor(22, 101, 52);
+      BadgeFg := RGBToColor(134, 239, 172);
+    end
+    else if FPlaces[Idx].Tag = 'BKP' then
+    begin
+      C.Brush.Color := RGBToColor(120, 53, 15);
+      BadgeFg := RGBToColor(253, 224, 71);
+    end
+    else
+    begin
+      C.Brush.Color := $2A2A35;
+      BadgeFg := $D4D4D8;
+    end;
+    C.Pen.Color := C.Brush.Color;
+    C.RoundRect(BadgeR, 5, 5);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 8;
+    C.Font.Style := [fsBold];
+    C.Font.Color := BadgeFg;
+    C.TextOut(BadgeR.Left + (44 - C.TextWidth(FPlaces[Idx].Tag)) div 2, BadgeR.Top + 5, FPlaces[Idx].Tag);
+
+    // Place label
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    if (FFocusZone = 0) and IsSel then C.Font.Color := clBlack else C.Font.Color := clWhite;
+    ItemTxt := TruncateEndText(C, FPlaces[Idx].LabelText, (R.Right - R.Left) - 68);
+    C.TextOut(R.Left + 60, R.Top + 12, ItemTxt);
+  end;
+
+  if FPlaceScroll > 0 then
+  begin
+    C.Brush.Style := bsClear;
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    C.Font.Color := AccentCol;
+    C.TextOut(268, 103, '^');
+  end;
+  if FPlaceScroll + FB_VIS_PLACES < Length(FPlaces) then
+  begin
+    C.Brush.Style := bsClear;
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    C.Font.Color := AccentCol;
+    C.TextOut(268, 588, 'v');
+  end;
+
+  // Right panel: Directory & File List
+  R := Rect(304, 96, Width - 32, 608);
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $17171C;
+  if FFocusZone = 1 then
+  begin
+    C.Pen.Color := AccentCol;
+    C.Pen.Width := 2;
+  end
+  else
+  begin
+    C.Pen.Color := $2F2F37;
+    C.Pen.Width := 1;
+  end;
+  C.RoundRect(R, 12, 12);
+  C.Pen.Width := 1;
+
+  HasNonParent := False;
+  for I := 0 to High(FEntries) do
+    if not FEntries[I].IsParent then
+    begin
+      HasNonParent := True;
+      Break;
+    end;
+
+  for Slot := 0 to FB_VIS_ENTRIES - 1 do
+  begin
+    Idx := FEntryScroll + Slot;
+    if Idx > High(FEntries) then Break;
+    R := Rect(314, 108 + Slot * 54, Width - 46, 108 + Slot * 54 + 46);
+    IsSel := (Idx = FEntryIdx);
+
+    C.Brush.Style := bsSolid;
+    if (FFocusZone = 1) and IsSel then
+    begin
+      C.Brush.Color := AccentCol;
+      C.Pen.Color := clWhite;
+      C.Pen.Width := 2;
+    end
+    else if IsSel then
+    begin
+      C.Brush.Color := $232834;
+      C.Pen.Color := $52525B;
+      C.Pen.Width := 1;
+    end
+    else
+    begin
+      C.Brush.Color := $1F1F26;
+      C.Pen.Color := $2B2B33;
+      C.Pen.Width := 1;
+    end;
+    C.RoundRect(R, 9, 9);
+    C.Pen.Width := 1;
+
+    // Entry type badge
+    if FEntries[Idx].IsParent then
+    begin
+      BadgeTxt := '..';
+      BadgeBg := $3F3F46;
+      BadgeFg := clWhite;
+    end
+    else if FEntries[Idx].IsDir then
+    begin
+      BadgeTxt := 'DIR';
+      BadgeBg := RGBToColor(12, 74, 110);
+      BadgeFg := RGBToColor(125, 211, 252);
+    end
+    else
+    begin
+      BadgeTxt := 'FILE';
+      BadgeBg := RGBToColor(20, 83, 45);
+      BadgeFg := RGBToColor(134, 239, 172);
+    end;
+
+    BadgeR := Rect(R.Left + 10, R.Top + 11, R.Left + 62, R.Top + 35);
+    C.Brush.Style := bsSolid;
+    if (FFocusZone = 1) and IsSel then
+    begin
+      C.Brush.Color := $121216;
+      BadgeFg := clWhite;
+    end
+    else
+      C.Brush.Color := BadgeBg;
+    C.Pen.Color := C.Brush.Color;
+    C.RoundRect(BadgeR, 6, 6);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 8;
+    C.Font.Style := [fsBold];
+    C.Font.Color := BadgeFg;
+    C.TextOut(BadgeR.Left + (52 - C.TextWidth(BadgeTxt)) div 2, BadgeR.Top + 5, BadgeTxt);
+
+    // Optional file size right-aligned
+    SizeTxt := '';
+    if not FEntries[Idx].IsDir then
+      SizeTxt := FormatFileSizeShort(FEntries[Idx].FileSize);
+
+    if SizeTxt <> '' then
+    begin
+      C.Font.Size := 10;
+      C.Font.Style := [fsBold];
+      if (FFocusZone = 1) and IsSel then C.Font.Color := $18181B else C.Font.Color := $A1A1AA;
+      C.TextOut(R.Right - 14 - C.TextWidth(SizeTxt), R.Top + 14, SizeTxt);
+    end;
+
+    // Entry name
+    C.Font.Size := 12;
+    if FEntries[Idx].IsDir then C.Font.Style := [fsBold] else C.Font.Style := [];
+    if (FFocusZone = 1) and IsSel then C.Font.Color := clBlack else C.Font.Color := clWhite;
+    ItemTxt := TruncateEndText(C, FEntries[Idx].Name, (R.Right - R.Left) - 180);
+    C.TextOut(R.Left + 74, R.Top + 12, ItemTxt);
+  end;
+
+  // Helpful empty-folder note when no subfolders / matching files exist
+  if not HasNonParent then
+  begin
+    C.Brush.Style := bsClear;
+    C.Font.Size := 12;
+    C.Font.Style := [];
+    C.Font.Color := $A1A1AA;
+    if FFolderMode then
+      ItemTxt := I18n.T('settings.fbEmptyFolders')
+    else
+      ItemTxt := I18n.T('settings.fbEmptyFiles');
+    C.TextOut(304 + ((Width - 336) - C.TextWidth(ItemTxt)) div 2, 330, ItemTxt);
+  end;
+
+  if FEntryScroll > 0 then
+  begin
+    C.Brush.Style := bsClear;
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    C.Font.Color := AccentCol;
+    C.TextOut(Width - 44, 98, '^');
+  end;
+  if FEntryScroll + FB_VIS_ENTRIES < Length(FEntries) then
+  begin
+    C.Brush.Style := bsClear;
+    C.Font.Size := 11;
+    C.Font.Style := [fsBold];
+    C.Font.Color := AccentCol;
+    C.TextOut(Width - 44, 588, 'v');
+  end;
+
+  // Bottom bar left info (auto output filename in Folder Mode, or highlighted item in File Mode)
+  C.Brush.Style := bsClear;
+  C.Font.Size := 11;
+  C.Font.Style := [fsBold];
+  if FFolderMode and (FAutoFileName <> '') then
+  begin
+    C.Font.Color := RGBToColor(74, 222, 128);
+    LeftInfo := I18n.Fmt('settings.fbAutoFile', ['name', FAutoFileName]);
+  end
+  else if (not FFolderMode) and (FEntryIdx >= 0) and (FEntryIdx <= High(FEntries)) and (not FEntries[FEntryIdx].IsDir) then
+  begin
+    C.Font.Color := RGBToColor(74, 222, 128);
+    LeftInfo := FEntries[FEntryIdx].Name;
+  end
+  else
+  begin
+    C.Font.Color := $A1A1AA;
+    LeftInfo := '';
+  end;
+  if LeftInfo <> '' then
+  begin
+    LeftInfo := TruncateEndText(C, LeftInfo, Width - 524);
+    C.TextOut(34, 639, LeftInfo);
+  end;
+
+  // Bottom buttons (0: Primary Save Here / Open Selected, 1: Cancel)
+  FBtnRects[0] := Rect(Width - 472, 622, Width - 252, 674);
+  FBtnRects[1] := Rect(Width - 236, 622, Width - 32, 674);
+
+  if FFolderMode then
+    PrimaryLbl := I18n.T('settings.fbSaveHere')
+  else
+    PrimaryLbl := I18n.T('settings.fbOpenFile');
+  CancelLbl := I18n.T('settings.fbCancel');
+
+  // Primary button
+  C.Brush.Style := bsSolid;
+  if (FFocusZone = 2) and (FBottomBtnIdx = 0) then
+  begin
+    C.Brush.Color := AccentCol;
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 2;
+    C.Font.Color := clBlack;
+  end
+  else
+  begin
+    if FFolderMode then
+      C.Brush.Color := RGBToColor(22, 101, 52)
+    else
+      C.Brush.Color := $27272A;
+    C.Pen.Color := $52525B;
+    C.Pen.Width := 1;
+    C.Font.Color := clWhite;
+  end;
+  C.RoundRect(FBtnRects[0], 12, 12);
+  C.Brush.Style := bsClear;
+  C.Font.Size := 13;
+  C.Font.Style := [fsBold];
+  C.TextOut(FBtnRects[0].Left + ((FBtnRects[0].Right - FBtnRects[0].Left) - C.TextWidth(PrimaryLbl)) div 2,
+    FBtnRects[0].Top + 14, PrimaryLbl);
+
+  // Cancel button
+  C.Brush.Style := bsSolid;
+  if (FFocusZone = 2) and (FBottomBtnIdx = 1) then
+  begin
+    C.Brush.Color := RGBToColor(225, 29, 72);
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 2;
+    C.Font.Color := clWhite;
+  end
+  else
+  begin
+    C.Brush.Color := $27272A;
+    C.Pen.Color := $52525B;
+    C.Pen.Width := 1;
+    C.Font.Color := $D4D4D8;
+  end;
+  C.RoundRect(FBtnRects[1], 12, 12);
+  C.Pen.Width := 1;
+  C.Brush.Style := bsClear;
+  C.Font.Size := 13;
+  C.Font.Style := [fsBold];
+  C.TextOut(FBtnRects[1].Left + ((FBtnRects[1].Right - FBtnRects[1].Left) - C.TextWidth(CancelLbl)) div 2,
+    FBtnRects[1].Top + 14, CancelLbl);
+
+  // Footer navigation hint
+  C.Brush.Style := bsClear;
+  C.Font.Size := 10;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  if FFolderMode then
+    HintTxt := I18n.T('settings.fbHintFolder')
+  else
+    HintTxt := I18n.T('settings.fbHintFile');
+  C.TextOut((Width - C.TextWidth(HintTxt)) div 2, 688, HintTxt);
+end;
+
+function ShowFilePicker10FootDialog(
+  AOwner: TComponent;
+  const ATitle, AInitialDir, AExtensions: string;
+  out SelectedFile: string
+): Boolean;
+var
+  F: TFileBrowser10FootForm;
+begin
+  Result := False;
+  SelectedFile := '';
+  F := TFileBrowser10FootForm.CreateBrowser(AOwner, ATitle, AInitialDir, AExtensions, '', False);
+  try
+    if ShowModalOverOwner(AOwner, F) = mrOk then
+    begin
+      SelectedFile := F.SelectedPath;
+      Result := (SelectedFile <> '') and FileExists(SelectedFile);
+    end;
+  finally
+    F.Free;
+  end;
+end;
+
+function ShowFolderPicker10FootDialog(
+  AOwner: TComponent;
+  const ATitle, AInitialDir, AAutoFileName: string;
+  out SelectedDir: string
+): Boolean;
+var
+  F: TFileBrowser10FootForm;
+begin
+  Result := False;
+  SelectedDir := '';
+  F := TFileBrowser10FootForm.CreateBrowser(AOwner, ATitle, AInitialDir, '', AAutoFileName, True);
+  try
+    if ShowModalOverOwner(AOwner, F) = mrOk then
+    begin
+      SelectedDir := F.SelectedPath;
+      Result := (SelectedDir <> '') and DirectoryExists(SelectedDir);
+    end;
+  finally
+    F.Free;
+  end;
+end;
 
 { TVirtualKeyboardForm }
 
@@ -277,20 +1971,23 @@ begin
   FRow := 1;
   FCol := 0;
 
-  BorderStyle := bsNone;
-  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
   if FExternalMode then
   begin
+    BorderStyle := bsNone;
+    if not Application.Icon.Empty then Icon.Assign(Application.Icon);
     Caption := 'PlayOnTV-OSK';
     FormStyle := fsStayOnTop;
     PopupMode := pmExplicit;
     PopupParent := nil;
+    Position := poScreenCenter;
   end
   else
+  begin
+    ConfigureModalOverlayForm(Self, AOwner);
     Caption := ATitle;
+  end;
   Width := 1020;
   Height := 530;
-  Position := poScreenCenter;
   Color := $141418;
   KeyPreview := True;
   DoubleBuffered := True;
@@ -846,7 +2543,7 @@ var
 begin
   KB := TVirtualKeyboardForm.CreateKB(AOwner, TitleText, TextValue, False);
   try
-    Result := KB.ShowModal = mrOk;
+    Result := ShowModalOverOwner(AOwner, KB) = mrOk;
     if Result then TextValue := KB.ResultText;
   finally
     KB.Free;
@@ -888,11 +2585,9 @@ begin
   FChosenAppIdx := -1;
   RebuildFilter;
 
-  BorderStyle := bsNone;
-  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  ConfigureModalOverlayForm(Self, AOwner);
   Width := 1180;
   Height := 740;
-  Position := poScreenCenter;
   Color := $121216;
   KeyPreview := True;
   DoubleBuffered := True;
@@ -1365,10 +3060,9 @@ begin
   FAutoSearched := False;
   FStatusMsg := I18n.T('coverBrowser.searching');
 
-  BorderStyle := bsNone;
+  ConfigureModalOverlayForm(Self, AOwner);
   Width := 1180;
   Height := 740;
-  Position := poScreenCenter;
   Color := $121216;
   KeyPreview := True;
   DoubleBuffered := True;
@@ -1547,29 +3241,28 @@ end;
 
 procedure TCoverBrowser10FootForm.BrowseLocalCover;
 var
-  Dlg: TOpenDialog;
+  PickedFile: string;
 begin
   FInput.PausePolling(True);
-  Dlg := TOpenDialog.Create(Self);
   try
-    Dlg.Filter := I18n.T('editor.filterCovers');
-    if Dlg.Execute then
+    if ShowFilePicker10FootDialog(
+         Self,
+         I18n.T('settings.fbTitleCover'),
+         GetDefaultPicturesDir,
+         '.jpg;.jpeg;.png;.bmp;.webp',
+         PickedFile
+       ) then
     begin
-      FResultCoverPath := CopyFileToUserAssets(Dlg.FileName, 'covers');
+      FResultCoverPath := CopyFileToUserAssets(PickedFile, 'covers');
       FResultTileSize := '';
       FClearRequested := False;
       ModalResult := mrOk;
       Exit;
     end;
   finally
-    Dlg.Free;
     if ModalResult = mrNone then
     begin
-      BringToFront;
-      {$IFDEF WINDOWS}
-      if HandleAllocated then WinSetForegroundWindow(Handle);
-      {$ENDIF}
-      if CanFocus then SetFocus;
+      ActivateModalOverlayForm(Self);
       FInput.PausePolling(False);
       FPaintBox.Invalidate;
     end;
@@ -2275,10 +3968,9 @@ begin
   for I := 0 to High(FBrowsers) do
     if FBrowsers[I].IsDefault then FBrowserIdx := I;
 
-  BorderStyle := bsNone;
+  ConfigureModalOverlayForm(Self, AOwner);
   Width := 1180;
   Height := 740;
-  Position := poScreenCenter;
   Color := $121216;
   KeyPreview := True;
   DoubleBuffered := True;
@@ -2342,7 +4034,7 @@ begin
   FInput.PausePolling(True);
   CoverForm := TCoverBrowser10FootForm.CreateCoverBrowser(Self, InitQuery, InitQuery);
   try
-    if CoverForm.ShowModal = mrOk then
+    if ShowModalOverOwner(Self, CoverForm) = mrOk then
     begin
       if CoverForm.ClearRequested then
         FCoverPath := ''
@@ -2392,7 +4084,7 @@ begin
   FInput.PausePolling(True);
   BrowserForm := TAppBrowser10FootForm.CreateBrowser(Self, FDiscovered);
   try
-    if BrowserForm.ShowModal = mrOk then
+    if ShowModalOverOwner(Self, BrowserForm) = mrOk then
     begin
       Chosen := BrowserForm.ChosenAppIndex;
       if (Chosen >= 0) and (Chosen <= High(FDiscovered)) then
@@ -2430,29 +4122,27 @@ end;
 
 procedure TItemEditor10FootForm.BrowseLocalIcon(var aTargetStr: string);
 var
-  Dlg: TOpenDialog;
-  Ext: string;
+  PickedFile, Ext: string;
 begin
   FInput.PausePolling(True);
-  Dlg := TOpenDialog.Create(Self);
   try
-    Dlg.Filter := I18n.T('editor.filterImagesIcons');
-    if Dlg.Execute then
+    if ShowFilePicker10FootDialog(
+         Self,
+         I18n.T('settings.fbTitleIcon'),
+         GetDefaultPicturesDir,
+         '.png;.svg;.xpm;.ico;.jpg;.jpeg;.bmp;.webp',
+         PickedFile
+       ) then
     begin
-      Ext := LowerCase(ExtractFileExt(Dlg.FileName));
+      Ext := LowerCase(ExtractFileExt(PickedFile));
       if (Ext = '.png') or (Ext = '.svg') or (Ext = '.xpm') or (Ext = '.ico') or
-         (Ext = '.jpg') or (Ext = '.jpeg') or (Ext = '.bmp') then
-        aTargetStr := CopyFileToUserAssets(Dlg.FileName, 'custom_icons')
+         (Ext = '.jpg') or (Ext = '.jpeg') or (Ext = '.bmp') or (Ext = '.webp') then
+        aTargetStr := CopyFileToUserAssets(PickedFile, 'custom_icons')
       else
-        aTargetStr := Dlg.FileName;
+        aTargetStr := PickedFile;
     end;
   finally
-    Dlg.Free;
-    BringToFront;
-    {$IFDEF WINDOWS}
-    if HandleAllocated then WinSetForegroundWindow(Handle);
-    {$ENDIF}
-    if CanFocus then SetFocus;
+    ActivateModalOverlayForm(Self);
     FInput.PausePolling(False);
     FPaintBox.Invalidate;
   end;
@@ -2978,14 +4668,11 @@ const
     'Sky Blue', 'Emerald', 'Amber Gold', 'Rose',
     'Violet', 'Pink', 'Teal', 'Crimson', 'White'
   );
-  SETTINGS_ROW_COUNT = 9;
+  SETTINGS_ROW_COUNT = 11;
   SETTINGS_VIS_ROWS = 5;
   SETTINGS_MAX_VIS_TABS = 4;
 
 constructor TSettings10FootForm.Create10Foot(AOwner: TComponent; aConfig: TLauncherConfig);
-var
-  I: Integer;
-  CurBr: string;
 begin
   inherited CreateNew(AOwner);
   FConfig := aConfig;
@@ -2996,24 +4683,15 @@ begin
   FSettingsScroll := 0;
   FSelectedTabRow := 0;
   FCatBtnIdx := 0;
+  FBackupSelIdx := 0;
 
   FBrowsers := DiscoverInstalledBrowsers;
-  FBrowserIdx := 0;
-  CurBr := LowerCase(Trim(FConfig.Settings.DefaultPwaBrowser));
-  for I := 0 to High(FBrowsers) do
-    if (LowerCase(FBrowsers[I].Executable) = CurBr) or
-       (LowerCase(ExtractFileName(FBrowsers[I].Executable)) = CurBr) or
-       (Pos(CurBr, LowerCase(FBrowsers[I].Executable)) > 0) then
-    begin
-      FBrowserIdx := I;
-      Break;
-    end;
+  SyncBrowserIndex;
+  RefreshBackupsList;
 
-  BorderStyle := bsNone;
-  if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+  ConfigureModalOverlayForm(Self, AOwner);
   Width := 960;
   Height := 700;
-  Position := poScreenCenter;
   Color := $121216;
   KeyPreview := True;
   DoubleBuffered := True;
@@ -3060,6 +4738,30 @@ begin
   if FSettingsScroll < 0 then FSettingsScroll := 0;
   if FSettingsScroll > SETTINGS_ROW_COUNT - SETTINGS_VIS_ROWS then
     FSettingsScroll := SETTINGS_ROW_COUNT - SETTINGS_VIS_ROWS;
+end;
+
+procedure TSettings10FootForm.SyncBrowserIndex;
+var
+  I: Integer;
+  CurBr: string;
+begin
+  FBrowserIdx := 0;
+  CurBr := LowerCase(Trim(FConfig.Settings.DefaultPwaBrowser));
+  for I := 0 to High(FBrowsers) do
+    if (LowerCase(FBrowsers[I].Executable) = CurBr) or
+       (LowerCase(ExtractFileName(FBrowsers[I].Executable)) = CurBr) or
+       (Pos(CurBr, LowerCase(FBrowsers[I].Executable)) > 0) then
+    begin
+      FBrowserIdx := I;
+      Break;
+    end;
+end;
+
+procedure TSettings10FootForm.RefreshBackupsList;
+begin
+  FBackups := ListAvailableBackups;
+  if FBackupSelIdx > Length(FBackups) then
+    FBackupSelIdx := 0;
 end;
 
 procedure TSettings10FootForm.CycleLanguage(Delta: Integer);
@@ -3172,30 +4874,155 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TSettings10FootForm.CycleRestoreChoice(Delta: Integer);
+var
+  TotalChoices: Integer;
+begin
+  // Choices: 0..Length(FBackups)-1 = saved backups, last slot = Browse archive...
+  TotalChoices := Length(FBackups) + 1;
+  if TotalChoices <= 1 then
+  begin
+    FBackupSelIdx := 0;
+    Exit;
+  end;
+  FBackupSelIdx := (FBackupSelIdx + Delta + TotalChoices) mod TotalChoices;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.RunFullBackup;
+var
+  AutoName, ChosenDir, DestPath, ErrMsg: string;
+  FilesCnt: Integer;
+begin
+  FInput.PausePolling(True);
+  try
+    AutoName := GetDefaultBackupArchiveName;
+    if ShowFolderPicker10FootDialog(
+         Self,
+         I18n.T('settings.backupDialogTitle'),
+         ExcludeTrailingPathDelimiter(GetBackupDirectory),
+         AutoName,
+         ChosenDir
+       ) then
+    begin
+      DestPath := IncludeTrailingPathDelimiter(ChosenDir) + AutoName;
+      if CreateFullBackupArchive(FConfig, DestPath, FilesCnt, ErrMsg) then
+      begin
+        RefreshBackupsList;
+        FBackupSelIdx := 0;
+        ShowMessage10FootDialog(
+          Self,
+          I18n.T('settings.backupSuccessTitle'),
+          I18n.Fmt('settings.backupSuccessMsg', ['files', IntToStr(FilesCnt), 'path', DestPath]),
+          mtInformation, False
+        );
+      end
+      else
+      begin
+        ShowMessage10FootDialog(
+          Self,
+          I18n.T('settings.backupErrorTitle'),
+          I18n.Fmt('settings.backupErrorMsg', ['err', ErrMsg]),
+          mtError, False
+        );
+      end;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TSettings10FootForm.RunQuickRestore;
+var
+  ArchivePath, CfgFile, ErrMsg: string;
+  AssetsCnt: Integer;
+begin
+  ArchivePath := '';
+  FInput.PausePolling(True);
+  try
+    if (FBackupSelIdx >= 0) and (FBackupSelIdx < Length(FBackups)) then
+      ArchivePath := FBackups[FBackupSelIdx]
+    else
+    begin
+      if not ShowFilePicker10FootDialog(
+               Self,
+               I18n.T('settings.restoreDialogTitle'),
+               ExcludeTrailingPathDelimiter(GetBackupDirectory),
+               '.zip;.tar.gz;.tgz',
+               ArchivePath
+             ) then
+        Exit;
+    end;
+
+    if (ArchivePath = '') or (not FileExists(ArchivePath)) then Exit;
+
+    if not ShowMessage10FootDialog(
+         Self,
+         I18n.T('settings.restoreConfirmTitle'),
+         I18n.Fmt('settings.restoreConfirmMsg', ['name', ExtractFileName(ArchivePath)]),
+         mtConfirmation, True
+       ) then Exit;
+
+    CfgFile := IncludeTrailingPathDelimiter(GetUserDataDir) + 'launcher_config.json';
+    if RestoreFullBackupArchive(ArchivePath, FConfig, CfgFile, AssetsCnt, ErrMsg) then
+    begin
+      FChanged := True;
+      I18n.LoadLanguage(FConfig.Settings.Language);
+      FStartOnBoot := IsAutostartEnabled;
+      FSelectedTabRow := 0;
+      SyncBrowserIndex;
+      RefreshBackupsList;
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('settings.restoreSuccessTitle'),
+        I18n.Fmt('settings.restoreSuccessMsg', [
+          'tabs', IntToStr(Length(FConfig.Tabs)),
+          'assets', IntToStr(AssetsCnt)
+        ]),
+        mtInformation, False
+      );
+      ModalResult := mrOk;
+    end
+    else
+    begin
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('settings.restoreErrorTitle'),
+        I18n.Fmt('settings.restoreErrorMsg', ['err', ErrMsg]),
+        mtError, False
+      );
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
 procedure TSettings10FootForm.ActivateChoice;
 var
-  Dlg: TOpenDialog;
-  NewName: string;
+  PickedFile, NewName: string;
 begin
   case FFocusIdx of
     0:
       begin
         FInput.PausePolling(True);
-        Dlg := TOpenDialog.Create(Self);
         try
-          Dlg.Filter := I18n.T('settings.filterImages');
-          if Dlg.Execute then
+          if ShowFilePicker10FootDialog(
+               Self,
+               I18n.T('settings.fbTitleWallpaper'),
+               GetDefaultPicturesDir,
+               '.jpg;.jpeg;.png;.bmp;.webp',
+               PickedFile
+             ) then
           begin
-            FConfig.Settings.WallpaperPath := CopyFileToUserAssets(Dlg.FileName, 'wallpapers');
+            FConfig.Settings.WallpaperPath := CopyFileToUserAssets(PickedFile, 'wallpapers');
             FChanged := True;
           end;
         finally
-          Dlg.Free;
-          BringToFront;
-          {$IFDEF WINDOWS}
-          if HandleAllocated then WinSetForegroundWindow(Handle);
-          {$ENDIF}
-          if CanFocus then SetFocus;
+          ActivateModalOverlayForm(Self);
           FInput.PausePolling(False);
         end;
       end;
@@ -3207,8 +5034,10 @@ begin
     6: ToggleHeaderStatus;
     7: ToggleAutostart;
     8: TogglePreventScreenSleep;
-    9: FFocusIdx := 10;
-    10:
+    9: RunFullBackup;
+    10: RunQuickRestore;
+    11: FFocusIdx := 12;
+    12:
       case FCatBtnIdx of
         0:
           begin
@@ -3255,7 +5084,7 @@ begin
             FChanged := True;
           end;
       end;
-    11:
+    13:
       ModalResult := mrOk;
   end;
   FPaintBox.Invalidate;
@@ -3271,7 +5100,7 @@ begin
       end;
     naDown:
       begin
-        if FFocusIdx < 11 then Inc(FFocusIdx);
+        if FFocusIdx < 13 then Inc(FFocusIdx);
         EnsureSettingsRowVisible;
       end;
     naLeft:
@@ -3284,8 +5113,9 @@ begin
         6: ToggleHeaderStatus;
         7: ToggleAutostart;
         8: TogglePreventScreenSleep;
-        9: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
-        10: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
+        10: CycleRestoreChoice(-1);
+        11: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
+        12: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
       end;
     naRight:
       case FFocusIdx of
@@ -3297,8 +5127,9 @@ begin
         6: ToggleHeaderStatus;
         7: ToggleAutostart;
         8: TogglePreventScreenSleep;
-        9: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
-        10: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
+        10: CycleRestoreChoice(1);
+        11: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
+        12: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
       end;
     naConfirm: ActivateChoice;
     naBack: ModalResult := mrOk;
@@ -3363,7 +5194,7 @@ begin
     if (I >= 0) and (I <= High(FConfig.Tabs)) then
     begin
       FSelectedTabRow := I;
-      FFocusIdx := 9;
+      FFocusIdx := 11;
     end;
     FPaintBox.Invalidate;
     Exit;
@@ -3376,7 +5207,7 @@ begin
     BtnIdx := (X - 36) div (BtnW + 12);
     if BtnIdx < 0 then BtnIdx := 0;
     if BtnIdx > 3 then BtnIdx := 3;
-    FFocusIdx := 10;
+    FFocusIdx := 12;
     FCatBtnIdx := BtnIdx;
     ActivateChoice;
     Exit;
@@ -3385,7 +5216,7 @@ begin
   // Apply & Close button
   if Y >= Height - 74 then
   begin
-    FFocusIdx := 11;
+    FFocusIdx := 13;
     ActivateChoice;
   end;
   FPaintBox.Invalidate;
@@ -3418,7 +5249,7 @@ begin
   C.Font.Color := clWhite;
   C.TextOut(36, 18, I18n.T('settings.title'));
 
-  // Scrollable Settings Viewport (5 visible rows out of 9)
+  // Scrollable Settings Viewport (5 visible rows out of 11)
   for SlotIdx := 0 to SETTINGS_VIS_ROWS - 1 do
   begin
     RowIdx := FSettingsScroll + SlotIdx;
@@ -3547,6 +5378,35 @@ begin
             StateCol := $D4D4D8;
           end;
         end;
+      9:
+        begin
+          LabelTxt := I18n.T('settings.backupLabel');
+          {$IFDEF WINDOWS}
+          ValTxt := I18n.Fmt('settings.backupValue', ['fmt', 'ZIP', 'count', IntToStr(Length(FBackups))]);
+          {$ELSE}
+          ValTxt := I18n.Fmt('settings.backupValue', ['fmt', 'TAR.GZ', 'count', IntToStr(Length(FBackups))]);
+          {$ENDIF}
+          HintTxt := I18n.T('settings.backupHint');
+          StateCol := RGBToColor(56, 189, 248);
+        end;
+      10:
+        begin
+          LabelTxt := I18n.T('settings.restoreLabel');
+          HintTxt := I18n.T('settings.restoreHint');
+          if (FBackupSelIdx >= 0) and (FBackupSelIdx < Length(FBackups)) then
+          begin
+            if FBackupSelIdx = 0 then
+              ValTxt := I18n.Fmt('settings.restoreLatestTag', ['name', ExtractFileName(FBackups[0])])
+            else
+              ValTxt := ExtractFileName(FBackups[FBackupSelIdx]);
+            StateCol := RGBToColor(251, 191, 36);
+          end
+          else
+          begin
+            ValTxt := I18n.T('settings.restoreBrowse');
+            StateCol := clWhite;
+          end;
+        end;
     end;
 
     C.Brush.Style := bsClear;
@@ -3599,7 +5459,7 @@ begin
   // Scrollable Categories list (up to 4 visible rows)
   C.Font.Size := 13;
   C.Font.Style := [fsBold];
-  if FFocusIdx = 9 then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
+  if FFocusIdx = 11 then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
   C.TextOut(36, 362, I18n.T('settings.categoriesLabel'));
 
   StartIdx := 0;
@@ -3617,7 +5477,7 @@ begin
     begin
       C.Brush.Color := $232834;
       C.Pen.Color := FocusCol;
-      if FFocusIdx = 9 then C.Pen.Width := 2 else C.Pen.Width := 1;
+      if FFocusIdx = 11 then C.Pen.Width := 2 else C.Pen.Width := 1;
     end
     else
     begin
@@ -3639,7 +5499,7 @@ begin
     C.TextOut(54, R.Top + 6, IntToStr(I + 1) + '.  ' + FConfig.Tabs[I].LabelText + '   (' + CountStr + ')');
   end;
 
-  // Row 10: 4 Category action buttons (+ New | Move Up | Move Down | Delete)
+  // Row 12: 4 Category action buttons (+ New | Move Up | Move Down | Delete)
   CatBtnLabels[0] := I18n.T('settings.btnNewCategory');
   CatBtnLabels[1] := I18n.T('settings.btnMoveUp');
   CatBtnLabels[2] := I18n.T('settings.btnMoveDown');
@@ -3651,7 +5511,7 @@ begin
     BX := 36 + I * (BtnW + 12);
     R := Rect(BX, 558, BX + BtnW, 606);
     C.Brush.Style := bsSolid;
-    if (FFocusIdx = 10) and (FCatBtnIdx = I) then
+    if (FFocusIdx = 12) and (FCatBtnIdx = I) then
     begin
       if I = 3 then
       begin
@@ -3682,9 +5542,9 @@ begin
     C.TextOut(R.Left + (BtnW - C.TextWidth(BtnLbl)) div 2, R.Top + 13, BtnLbl);
   end;
 
-  // Row 11: Apply & Close
+  // Row 13: Apply & Close
   C.Brush.Style := bsSolid;
-  if FFocusIdx = 11 then
+  if FFocusIdx = 13 then
   begin
     C.Brush.Color := FocusCol;
     C.Pen.Color := clWhite;
@@ -3761,7 +5621,7 @@ begin
       end;
     end;
 
-    if F.ShowModal = mrOk then
+    if ShowModalOverOwner(AOwner, F) = mrOk then
     begin
       if F.FDeleteReq then
       begin
@@ -3854,7 +5714,7 @@ var
 begin
   F := TSettings10FootForm.Create10Foot(AOwner, Config);
   try
-    F.ShowModal;
+    ShowModalOverOwner(AOwner, F);
     Result := F.Changed;
   finally
     F.Free;
