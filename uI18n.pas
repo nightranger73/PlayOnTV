@@ -273,6 +273,8 @@ begin
   SetTranslation('main.statusTimerSleep', 'ZZZ');
   SetTranslation('main.launchingTitle', 'Launching {title}...');
   SetTranslation('main.launchingHint', 'Waiting for application window  ·  [Esc / B] Cancel');
+  SetTranslation('main.launchFailedToast', 'Could not launch "{title}": {err}');
+  SetTranslation('main.launchMissingCmdToast', 'Command or URL is not configured for "{title}"');
   SetTranslation('main.reorderTileBanner', 'REORDER MODE: [Arrows/D-Pad] Move  ·  [Q/E or LB/RB] Move to Tab  ·  [Enter / (A) / R] Done');
   SetTranslation('main.reorderTabBanner', 'REORDER TABS: [Left/Right] Move Category  ·  [Enter / (A) / R] Done');
   SetTranslation('main.statusGamepad', 'PAD');
@@ -379,6 +381,10 @@ begin
   SetTranslation('coverBrowser.sourceGallery', 'Gallery');
   SetTranslation('coverBrowser.searching', 'Searching images & loading previews...');
   SetTranslation('coverBrowser.downloading', 'Downloading & applying image...');
+  SetTranslation('coverBrowser.searchingCancelHint', 'Searching online...  (Esc / B to cancel)');
+  SetTranslation('coverBrowser.downloadingCancelHint', 'Downloading cover...  (Esc / B to cancel)');
+  SetTranslation('coverBrowser.loadingThumbs', '{count} results found (loading previews...)');
+  SetTranslation('coverBrowser.cancelled', 'Cancelled');
   SetTranslation('coverBrowser.downloadFailed', 'Could not download image. Check internet connection.');
   SetTranslation('coverBrowser.noResults', 'No images found for "{query}". Try another keyword or pick a local image.');
   SetTranslation('coverBrowser.resultsCount', '{count} images — Arrows / D-Pad to browse, Enter / (A) to apply');
@@ -405,6 +411,7 @@ begin
   SetTranslation('settings.headerStatusLabel', 'Header Status (Date, Gamepad & Network):');
   SetTranslation('settings.autostartLabel', 'Start automatically at system boot:');
   SetTranslation('settings.preventSleepLabel', 'Prevent screen sleep & screensaver:');
+  SetTranslation('settings.uiSoundsLabel', 'UI navigation sounds:');
   SetTranslation('settings.autostartEnabled', 'Enabled');
   SetTranslation('settings.autostartDisabled', 'Disabled');
   SetTranslation('settings.autostartToggleHint', '[Enter / Left / Right]');

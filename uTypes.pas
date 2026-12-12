@@ -106,6 +106,7 @@ type
     TargetMonitorIndex: Integer;
     ShowHeaderStatus: Boolean;
     PreventScreenSleep: Boolean;
+    UiSoundsEnabled: Boolean;
   end;
 
   TLauncherConfig = class
@@ -137,8 +138,135 @@ function FindBundledResourcePath(const RelPath: string): string;
 function ResolveAssetPath(const RelOrAbsPath: string): string;
 function CopyFileToUserAssets(const SrcFile, SubFolder: string): string;
 function EnsureUserDataInitialized: string;
+function GetDiagnosticLogFile: string;
+procedure LogDiag(const ALevel, AMessage: string);
+function CleanupOldTempCache(AMaxAgeDays: Integer = 30): Integer;
 
 implementation
+
+const
+  DIAG_LOG_MAX_BYTES = 262144; // 256 KB rotation threshold
+
+var
+  GLogCS: TRTLCriticalSection;
+  GLogCSInitialized: Boolean = False;
+
+function GetDiagnosticLogFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'playontv.log';
+end;
+
+// Thread-safe rotating diagnostic logger writing to <UserDataDir>/playontv.log (rotates at 256 KB).
+procedure LogDiag(const ALevel, AMessage: string);
+var
+  LogPath, RotatedPath, LineStr: string;
+  SR: TSearchRec;
+  FS: TFileStream;
+  Mode: Word;
+begin
+  if not GLogCSInitialized then Exit;
+  EnterCriticalSection(GLogCS);
+  try
+    try
+      LogPath := GetDiagnosticLogFile;
+      ForceDirectories(ExtractFileDir(LogPath));
+
+      // Rotate playontv.log -> playontv.log.1 once size reaches ~256 KB
+      if FindFirst(LogPath, faAnyFile, SR) = 0 then
+      begin
+        try
+          if SR.Size >= DIAG_LOG_MAX_BYTES then
+          begin
+            RotatedPath := LogPath + '.1';
+            if FileExists(RotatedPath) then
+              SysUtils.DeleteFile(RotatedPath);
+            SysUtils.RenameFile(LogPath, RotatedPath);
+          end;
+        finally
+          FindClose(SR);
+        end;
+      end;
+
+      LineStr := FormatDateTime('yyyy-mm-dd hh:nn:ss', Now) + ' [' + UpperCase(Trim(ALevel)) + '] ' +
+        AMessage + LineEnding;
+
+      if FileExists(LogPath) then
+        Mode := fmOpenReadWrite or fmShareDenyNone
+      else
+        Mode := fmCreate or fmShareDenyNone;
+
+      FS := TFileStream.Create(LogPath, Mode);
+      try
+        FS.Seek(0, soFromEnd);
+        if Length(LineStr) > 0 then
+          FS.WriteBuffer(LineStr[1], Length(LineStr));
+      finally
+        FS.Free;
+      end;
+    except
+      // Never propagate logging I/O errors to caller
+    end;
+  finally
+    LeaveCriticalSection(GLogCS);
+  end;
+end;
+
+// Removes stale PlayOnTV temporary cache files (SVG->PNG conversions, HTTP temps, cover previews)
+// older than AMaxAgeDays (default 30 days) to prevent disk buildup on mini-PCs and Raspberry Pi.
+function CleanupOldTempCache(AMaxAgeDays: Integer = 30): Integer;
+var
+  TempRoot, PreviewDir: string;
+  CutoffDT: TDateTime;
+
+  procedure PurgeMatching(const DirPath, Mask: string);
+  var
+    SR: TSearchRec;
+    FullPath: string;
+    FileDT: TDateTime;
+  begin
+    if (DirPath = '') or (not DirectoryExists(DirPath)) then Exit;
+    if FindFirst(IncludeTrailingPathDelimiter(DirPath) + Mask, faAnyFile, SR) = 0 then
+    begin
+      try
+        repeat
+          if (SR.Attr and faDirectory) <> 0 then Continue;
+          try
+            FileDT := FileDateToDateTime(SR.Time);
+          except
+            Continue;
+          end;
+          if FileDT < CutoffDT then
+          begin
+            FullPath := IncludeTrailingPathDelimiter(DirPath) + SR.Name;
+            if SysUtils.DeleteFile(FullPath) then
+              Inc(Result);
+          end;
+        until FindNext(SR) <> 0;
+      finally
+        FindClose(SR);
+      end;
+    end;
+  end;
+
+begin
+  Result := 0;
+  if AMaxAgeDays < 1 then AMaxAgeDays := 30;
+  CutoffDT := Now - AMaxAgeDays;
+  try
+    TempRoot := IncludeTrailingPathDelimiter(GetTempDir(False));
+    PurgeMatching(TempRoot, 'tvl_icon_*');
+    PurgeMatching(TempRoot, 'tvl_cover_*');
+    PurgeMatching(TempRoot, 'tvl_http_*');
+    PreviewDir := TempRoot + 'playontv_cover_previews';
+    PurgeMatching(PreviewDir, 'prev_*');
+    if Result > 0 then
+      LogDiag('INFO', 'Temp cache cleanup removed ' + IntToStr(Result) +
+        ' stale files older than ' + IntToStr(AMaxAgeDays) + ' days');
+  except
+    on E: Exception do
+      LogDiag('WARN', 'Temp cache cleanup error: ' + E.Message);
+  end;
+end;
 
 function GetFolderCategoryLabel(Index: Integer): string;
 begin
@@ -725,6 +853,7 @@ begin
   Settings.TargetMonitorIndex := -1;
   Settings.ShowHeaderStatus := True;
   Settings.PreventScreenSleep := True;
+  Settings.UiSoundsEnabled := True;
 end;
 
 destructor TLauncherConfig.Destroy;
@@ -845,6 +974,7 @@ begin
           Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
           Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
           Settings.PreventScreenSleep := SetObj.Get('preventScreenSleep', True);
+          Settings.UiSoundsEnabled := SetObj.Get('uiSoundsEnabled', True);
         end;
 
         TabsNode := Root.Find('tabs');
@@ -885,8 +1015,12 @@ begin
         Root.Free;
       end;
     except
-      Clear;
-      Result := False;
+      on E: Exception do
+      begin
+        LogDiag('ERROR', 'Failed to load config "' + AFileName + '": ' + E.Message);
+        Clear;
+        Result := False;
+      end;
     end;
   finally
     SL.Free;
@@ -905,6 +1039,7 @@ begin
   BakFile := FileName + '.bak';
   if FileExists(BakFile) and LoadSingleFile(BakFile) then
   begin
+    LogDiag('WARN', 'Recovered configuration from backup: ' + BakFile);
     // Restore the primary file from the valid backup
     SaveToFile(FileName);
     Result := True;
@@ -945,6 +1080,7 @@ begin
       SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
       SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
       SetObj.Add('preventScreenSleep', Settings.PreventScreenSleep);
+      SetObj.Add('uiSoundsEnabled', Settings.UiSoundsEnabled);
       Root.Add('settings', SetObj);
 
       TabsArr := TJSONArray.Create;
@@ -993,14 +1129,26 @@ begin
       {$ENDIF}
       Result := Replaced;
     except
-      // Prevent unhandled I/O exceptions if user config directory is read-only or disk is full
-      if FileExists(TmpFile) then DeleteFile(TmpFile);
-      Result := False;
+      on E: Exception do
+      begin
+        LogDiag('ERROR', 'Failed to save config "' + FileName + '": ' + E.Message);
+        // Prevent unhandled I/O exceptions if user config directory is read-only or disk is full
+        if FileExists(TmpFile) then DeleteFile(TmpFile);
+        Result := False;
+      end;
     end;
   finally
     SL.Free;
     Root.Free;
   end;
 end;
+
+initialization
+  InitCriticalSection(GLogCS);
+  GLogCSInitialized := True;
+
+finalization
+  GLogCSInitialized := False;
+  DoneCriticalSection(GLogCS);
 
 end.

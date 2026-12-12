@@ -133,4 +133,3 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
 <a href="https://buymeacoffee.com/nightranger73" target="_blank">
   <img src="https://storage.ghost.io/c/82/26/8226fcac-0ba5-48ac-bc0b-f7d857cc1992/content/images/2024/04/IMG_1172.png" alt="Buy Me A Coffee" height="80">
 </a>
-

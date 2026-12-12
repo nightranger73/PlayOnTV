@@ -216,10 +216,61 @@ type
     property ChosenAppIndex: Integer read FChosenAppIdx;
   end;
 
+  TCoverThumbPathArray = array of string;
+  TCoverBoolArray = array of Boolean;
+
+  // Background worker for Cover Studio online search and progressive thumbnail downloads.
+  // Never touches LCL GUI objects; communicates via critical-section-guarded buffers.
+  TCoverSearchThread = class(TThread)
+  private
+    FQuery: string;
+    FSourceFilter: string;
+    FCancelFlag: Boolean;
+    FResultsReady: Boolean;
+    FAllDone: Boolean;
+    FResults: TCoverSearchCandidateArray;
+    FThumbFiles: TCoverThumbPathArray;
+    FThumbDone: TCoverBoolArray;
+    FCS: TRTLCriticalSection;
+  protected
+    procedure Execute; override;
+  public
+    constructor CreateSearch(const AQuery, ASourceFilter: string);
+    destructor Destroy; override;
+    procedure RequestCancel;
+    procedure ReadSnapshot(out AResultsReady, AAllDone: Boolean;
+      out AResults: TCoverSearchCandidateArray;
+      out AThumbFiles: TCoverThumbPathArray;
+      out AThumbDone: TCoverBoolArray);
+  end;
+
+  // Background worker for downloading a selected full-resolution cover into user assets.
+  TCoverDownloadThread = class(TThread)
+  private
+    FImageUrl: string;
+    FThumbUrl: string;
+    FItemHint: string;
+    FRecSize: string;
+    FCancelFlag: Boolean;
+    FDoneFlag: Boolean;
+    FSavedPath: string;
+    FCS: TRTLCriticalSection;
+  protected
+    procedure Execute; override;
+  public
+    constructor CreateDownload(const AImageUrl, AThumbUrl, AItemHint, ARecSize: string);
+    destructor Destroy; override;
+    procedure RequestCancel;
+    procedure ReadResult(out ADone, AWasCancelled: Boolean; out ASavedPath, ARecSize: string);
+  end;
+
   TCoverBrowser10FootForm = class(TForm)
   private
     FPaintBox: TPaintBox;
     FInput: TInputManager;
+    FAsyncTimer: TTimer;
+    FSearchThread: TCoverSearchThread;
+    FDownloadThread: TCoverDownloadThread;
     FQuery: string;
     FItemHint: string;
     FSourceIdx: Integer; // 0: logo ("<name> logo"), 1: banner ("<name> banner"), 2: icon ("<name> icon"), 3: gallery
@@ -231,6 +282,11 @@ type
     FResults: TCoverSearchCandidateArray;
     FThumbs: array of TBitmap;
     FThumbTried: array of Boolean;
+    FThumbReadyPaths: TCoverThumbPathArray;
+    FResultsApplied: Boolean;
+    FIsSearching: Boolean;
+    FIsDownloading: Boolean;
+    FLoadAnimStep: Integer;
     FSelPos: Integer;
     FScrollRow: Integer;
     FStatusMsg: string;
@@ -240,6 +296,10 @@ type
     FAutoSearched: Boolean;
     function GetSourceFilterKey: string;
     procedure ClearThumbCache;
+    procedure CancelSearchWorker;
+    procedure CancelDownloadWorker;
+    procedure CancelAllWorkers;
+    procedure OnAsyncPollTimer(Sender: TObject);
     procedure EnsureSelRowVisible;
     function GetThumbForIdx(aIdx: Integer): TBitmap;
     procedure RunOnlineSearch;
@@ -312,7 +372,7 @@ type
     FBrowserIdx: Integer;
     FChanged: Boolean;
     FStartOnBoot: Boolean;
-    FFocusIdx: Integer; // 0..10 settings rows, 11: category list, 12: category action buttons, 13: Apply & Close
+    FFocusIdx: Integer; // 0..11 settings rows, 12: category list, 13: category action buttons, 14: Apply & Close
     FSettingsScroll: Integer;
     FSelectedTabRow: Integer;
     FCatBtnIdx: Integer; // 0: + New, 1: Move Up, 2: Move Down, 3: Delete
@@ -328,6 +388,7 @@ type
     procedure ToggleHeaderStatus;
     procedure ToggleAutostart;
     procedure TogglePreventScreenSleep;
+    procedure ToggleUiSounds;
     procedure CycleRestoreChoice(Delta: Integer);
     procedure RunFullBackup;
     procedure RunQuickRestore;
@@ -3020,6 +3081,197 @@ begin
   C.TextOut(Width - 240 + (204 - C.TextWidth(SelectLbl)) div 2, Height - 51, SelectLbl);
 end;
 
+{ TCoverSearchThread }
+
+constructor TCoverSearchThread.CreateSearch(const AQuery, ASourceFilter: string);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  InitCriticalSection(FCS);
+  FQuery := AQuery;
+  FSourceFilter := ASourceFilter;
+  FCancelFlag := False;
+  FResultsReady := False;
+  FAllDone := False;
+  SetLength(FResults, 0);
+  SetLength(FThumbFiles, 0);
+  SetLength(FThumbDone, 0);
+  Start;
+end;
+
+destructor TCoverSearchThread.Destroy;
+begin
+  DoneCriticalSection(FCS);
+  inherited Destroy;
+end;
+
+procedure TCoverSearchThread.RequestCancel;
+begin
+  FCancelFlag := True;
+  Terminate;
+end;
+
+procedure TCoverSearchThread.Execute;
+var
+  LocalRes: TCoverSearchCandidateArray;
+  I: Integer;
+  PreviewUrl, SrcFile: string;
+begin
+  try
+    LocalRes := SearchOnlineCovers(FQuery, FSourceFilter, @FCancelFlag);
+    EnterCriticalSection(FCS);
+    try
+      FResults := LocalRes;
+      SetLength(FThumbFiles, Length(LocalRes));
+      SetLength(FThumbDone, Length(LocalRes));
+      for I := 0 to High(LocalRes) do
+      begin
+        FThumbFiles[I] := LocalRes[I].LocalPath;
+        FThumbDone[I] := (LocalRes[I].LocalPath <> '');
+      end;
+      FResultsReady := True;
+    finally
+      LeaveCriticalSection(FCS);
+    end;
+
+    // Progressively download preview thumbnails off the UI thread
+    for I := 0 to High(LocalRes) do
+    begin
+      if FCancelFlag or Terminated then Break;
+      if LocalRes[I].LocalPath <> '' then Continue;
+      PreviewUrl := Trim(LocalRes[I].ThumbUrl);
+      if PreviewUrl = '' then PreviewUrl := Trim(LocalRes[I].ImageUrl);
+      SrcFile := '';
+      if PreviewUrl <> '' then
+        SrcFile := DownloadCoverPreviewToTemp(PreviewUrl, @FCancelFlag);
+      if (SrcFile = '') and (not FCancelFlag) and (not Terminated) and
+         (LocalRes[I].ImageUrl <> '') and (LocalRes[I].ImageUrl <> PreviewUrl) then
+        SrcFile := DownloadCoverPreviewToTemp(LocalRes[I].ImageUrl, @FCancelFlag);
+
+      EnterCriticalSection(FCS);
+      try
+        if I <= High(FThumbFiles) then
+        begin
+          FThumbFiles[I] := SrcFile;
+          FThumbDone[I] := True;
+        end;
+      finally
+        LeaveCriticalSection(FCS);
+      end;
+    end;
+  except
+    on E: Exception do
+      LogDiag('WARN', 'Cover search worker exception: ' + E.Message);
+  end;
+
+  EnterCriticalSection(FCS);
+  try
+    FResultsReady := True;
+    FAllDone := True;
+  finally
+    LeaveCriticalSection(FCS);
+  end;
+end;
+
+procedure TCoverSearchThread.ReadSnapshot(out AResultsReady, AAllDone: Boolean;
+  out AResults: TCoverSearchCandidateArray;
+  out AThumbFiles: TCoverThumbPathArray;
+  out AThumbDone: TCoverBoolArray);
+var
+  I: Integer;
+begin
+  EnterCriticalSection(FCS);
+  try
+    AResultsReady := FResultsReady;
+    AAllDone := FAllDone;
+    SetLength(AResults, Length(FResults));
+    for I := 0 to High(FResults) do
+      AResults[I] := FResults[I];
+    SetLength(AThumbFiles, Length(FThumbFiles));
+    for I := 0 to High(FThumbFiles) do
+      AThumbFiles[I] := FThumbFiles[I];
+    SetLength(AThumbDone, Length(FThumbDone));
+    for I := 0 to High(FThumbDone) do
+      AThumbDone[I] := FThumbDone[I];
+  finally
+    LeaveCriticalSection(FCS);
+  end;
+end;
+
+{ TCoverDownloadThread }
+
+constructor TCoverDownloadThread.CreateDownload(const AImageUrl, AThumbUrl, AItemHint, ARecSize: string);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  InitCriticalSection(FCS);
+  FImageUrl := AImageUrl;
+  FThumbUrl := AThumbUrl;
+  FItemHint := AItemHint;
+  FRecSize := ARecSize;
+  FCancelFlag := False;
+  FDoneFlag := False;
+  FSavedPath := '';
+  Start;
+end;
+
+destructor TCoverDownloadThread.Destroy;
+begin
+  DoneCriticalSection(FCS);
+  inherited Destroy;
+end;
+
+procedure TCoverDownloadThread.RequestCancel;
+begin
+  FCancelFlag := True;
+  Terminate;
+end;
+
+procedure TCoverDownloadThread.Execute;
+var
+  SavedPath, FallbackUrl: string;
+begin
+  SavedPath := '';
+  try
+    if (not FCancelFlag) and (not Terminated) then
+      SavedPath := DownloadCoverImageToAssets(FImageUrl, FItemHint, @FCancelFlag);
+    if (SavedPath = '') and (not FCancelFlag) and (not Terminated) and (FThumbUrl <> '') then
+    begin
+      FallbackUrl := FThumbUrl;
+      if (Pos('mm.bing.net/th', LowerCase(FallbackUrl)) > 0) and (Pos('&w=', FallbackUrl) = 0) then
+        FallbackUrl := FallbackUrl + '&w=800&h=800';
+      SavedPath := DownloadCoverImageToAssets(FallbackUrl, FItemHint, @FCancelFlag);
+    end;
+  except
+    on E: Exception do
+    begin
+      LogDiag('WARN', 'Cover download worker exception: ' + E.Message);
+      SavedPath := '';
+    end;
+  end;
+
+  EnterCriticalSection(FCS);
+  try
+    FSavedPath := SavedPath;
+    FDoneFlag := True;
+  finally
+    LeaveCriticalSection(FCS);
+  end;
+end;
+
+procedure TCoverDownloadThread.ReadResult(out ADone, AWasCancelled: Boolean; out ASavedPath, ARecSize: string);
+begin
+  EnterCriticalSection(FCS);
+  try
+    ADone := FDoneFlag;
+    AWasCancelled := FCancelFlag;
+    ASavedPath := FSavedPath;
+    ARecSize := FRecSize;
+  finally
+    LeaveCriticalSection(FCS);
+  end;
+end;
+
 { TCoverBrowser10FootForm }
 
 const
@@ -3049,16 +3301,23 @@ begin
   FBottomFocusIdx := 3;
   FHoverZone := -1;
   FHoverIdx := -1;
+  FSearchThread := nil;
+  FDownloadThread := nil;
   SetLength(FResults, 0);
   SetLength(FThumbs, 0);
   SetLength(FThumbTried, 0);
+  SetLength(FThumbReadyPaths, 0);
+  FResultsApplied := False;
+  FIsSearching := False;
+  FIsDownloading := False;
+  FLoadAnimStep := 0;
   FSelPos := 0;
   FScrollRow := 0;
   FResultCoverPath := '';
   FResultTileSize := '';
   FClearRequested := False;
   FAutoSearched := False;
-  FStatusMsg := I18n.T('coverBrowser.searching');
+  FStatusMsg := I18n.T('coverBrowser.searchingCancelHint');
 
   ConfigureModalOverlayForm(Self, AOwner);
   Width := 1180;
@@ -3074,6 +3333,11 @@ begin
   FPaintBox.OnMouseDown := @OnMouseCover;
   FPaintBox.OnMouseMove := @OnMouseMoveCover;
 
+  FAsyncTimer := TTimer.Create(Self);
+  FAsyncTimer.Interval := 120;
+  FAsyncTimer.Enabled := False;
+  FAsyncTimer.OnTimer := @OnAsyncPollTimer;
+
   OnKeyDown := @OnKeyDownCover;
   OnMouseWheel := @OnMouseWheelCover;
   OnShow := @OnShowCover;
@@ -3085,6 +3349,8 @@ end;
 
 destructor TCoverBrowser10FootForm.Destroy;
 begin
+  if Assigned(FAsyncTimer) then FAsyncTimer.Enabled := False;
+  CancelAllWorkers;
   ClearThumbCache;
   FInput.Free;
   inherited Destroy;
@@ -3098,6 +3364,162 @@ begin
     FreeAndNil(FThumbs[I]);
   SetLength(FThumbs, 0);
   SetLength(FThumbTried, 0);
+  SetLength(FThumbReadyPaths, 0);
+end;
+
+procedure TCoverBrowser10FootForm.CancelSearchWorker;
+begin
+  if Assigned(FSearchThread) then
+  begin
+    FSearchThread.RequestCancel;
+    FSearchThread.WaitFor;
+    FreeAndNil(FSearchThread);
+  end;
+  FIsSearching := False;
+  if not FIsDownloading then
+    FAsyncTimer.Enabled := False;
+end;
+
+procedure TCoverBrowser10FootForm.CancelDownloadWorker;
+begin
+  if Assigned(FDownloadThread) then
+  begin
+    FDownloadThread.RequestCancel;
+    FDownloadThread.WaitFor;
+    FreeAndNil(FDownloadThread);
+  end;
+  FIsDownloading := False;
+  if not FIsSearching then
+    FAsyncTimer.Enabled := False;
+end;
+
+procedure TCoverBrowser10FootForm.CancelAllWorkers;
+begin
+  CancelDownloadWorker;
+  CancelSearchWorker;
+end;
+
+procedure TCoverBrowser10FootForm.OnAsyncPollTimer(Sender: TObject);
+var
+  ResReady, AllDone, NeedPaint: Boolean;
+  SnapRes: TCoverSearchCandidateArray;
+  SnapPaths: TCoverThumbPathArray;
+  SnapDone: TCoverBoolArray;
+  DlDone, DlCancelled: Boolean;
+  SavedPath, RecSz: string;
+  I: Integer;
+begin
+  NeedPaint := False;
+  FLoadAnimStep := (FLoadAnimStep + 1) mod 4;
+
+  // 1. Poll active full-resolution cover download worker
+  if Assigned(FDownloadThread) then
+  begin
+    NeedPaint := True;
+    FDownloadThread.ReadResult(DlDone, DlCancelled, SavedPath, RecSz);
+    if DlDone then
+    begin
+      FDownloadThread.WaitFor;
+      FreeAndNil(FDownloadThread);
+      FIsDownloading := False;
+      if not FIsSearching then FAsyncTimer.Enabled := False;
+
+      if DlCancelled then
+      begin
+        FStatusMsg := I18n.T('coverBrowser.cancelled');
+        FPaintBox.Invalidate;
+        Exit;
+      end;
+
+      if SavedPath <> '' then
+      begin
+        FResultCoverPath := SavedPath;
+        FResultTileSize := RecSz;
+        FClearRequested := False;
+        ModalResult := mrOk;
+        Exit;
+      end
+      else
+      begin
+        LogDiag('WARN', 'Cover Studio full cover download failed for query "' + FQuery + '"');
+        FStatusMsg := I18n.T('coverBrowser.downloadFailed');
+        FPaintBox.Invalidate;
+        Exit;
+      end;
+    end;
+  end;
+
+  // 2. Poll active online search & progressive thumbnail worker
+  if Assigned(FSearchThread) then
+  begin
+    FSearchThread.ReadSnapshot(ResReady, AllDone, SnapRes, SnapPaths, SnapDone);
+
+    if ResReady and (not FResultsApplied) then
+    begin
+      FResultsApplied := True;
+      ClearThumbCache;
+      FResults := SnapRes;
+      SetLength(FThumbs, Length(FResults));
+      SetLength(FThumbTried, Length(FResults));
+      SetLength(FThumbReadyPaths, Length(FResults));
+      for I := 0 to High(FResults) do
+      begin
+        FThumbs[I] := nil;
+        FThumbTried[I] := False;
+        FThumbReadyPaths[I] := '';
+      end;
+      FSelPos := 0;
+      FScrollRow := 0;
+
+      if Length(FResults) = 0 then
+      begin
+        FStatusMsg := I18n.Fmt('coverBrowser.noResults', ['query', Trim(FQuery)]);
+        if FFocusZone = 1 then
+        begin
+          FFocusZone := 0;
+          FTopFocusIdx := FSourceIdx + 1;
+        end;
+      end
+      else
+      begin
+        if AllDone then
+          FStatusMsg := I18n.Fmt('coverBrowser.resultsCount', ['count', IntToStr(Length(FResults))])
+        else
+          FStatusMsg := I18n.Fmt('coverBrowser.loadingThumbs', ['count', IntToStr(Length(FResults))]);
+        FFocusZone := 1;
+      end;
+      NeedPaint := True;
+    end;
+
+    // Pick up newly finished thumbnails downloaded on background thread
+    if FResultsApplied and (Length(SnapPaths) = Length(FThumbReadyPaths)) then
+    begin
+      for I := 0 to High(SnapPaths) do
+      begin
+        if (I <= High(SnapDone)) and SnapDone[I] and (not FThumbTried[I]) then
+        begin
+          FThumbReadyPaths[I] := SnapPaths[I];
+          NeedPaint := True;
+        end;
+      end;
+    end;
+
+    if AllDone then
+    begin
+      FSearchThread.WaitFor;
+      FreeAndNil(FSearchThread);
+      FIsSearching := False;
+      if not FIsDownloading then FAsyncTimer.Enabled := False;
+      if (not FIsDownloading) and (Length(FResults) > 0) then
+        FStatusMsg := I18n.Fmt('coverBrowser.resultsCount', ['count', IntToStr(Length(FResults))]);
+      NeedPaint := True;
+    end
+    else if not FResultsApplied then
+      NeedPaint := True;
+  end;
+
+  if NeedPaint then
+    FPaintBox.Invalidate;
 end;
 
 procedure TCoverBrowser10FootForm.EnsureSelRowVisible;
@@ -3120,31 +3542,26 @@ begin
   if FScrollRow < 0 then FScrollRow := 0;
 end;
 
+// Non-blocking UI-thread bitmap decode: only loads already-downloaded local files!
 function TCoverBrowser10FootForm.GetThumbForIdx(aIdx: Integer): TBitmap;
 var
-  SrcFile, PreviewUrl: string;
+  SrcFile: string;
 begin
   Result := nil;
   if (aIdx < 0) or (aIdx > High(FResults)) or (aIdx > High(FThumbs)) then Exit;
   if FThumbTried[aIdx] then Exit(FThumbs[aIdx]);
 
-  FThumbTried[aIdx] := True;
   if FResults[aIdx].LocalPath <> '' then
     SrcFile := FResults[aIdx].LocalPath
+  else if aIdx <= High(FThumbReadyPaths) then
+    SrcFile := FThumbReadyPaths[aIdx]
   else
-  begin
-    // Prefer lightweight guaranteed-JPEG thumbnail for fast visual preview
-    PreviewUrl := Trim(FResults[aIdx].ThumbUrl);
-    if PreviewUrl = '' then PreviewUrl := Trim(FResults[aIdx].ImageUrl);
-    if PreviewUrl <> '' then
-      SrcFile := DownloadCoverPreviewToTemp(PreviewUrl)
-    else
-      SrcFile := '';
-    if (SrcFile = '') and (FResults[aIdx].ImageUrl <> '') and
-       (FResults[aIdx].ImageUrl <> PreviewUrl) then
-      SrcFile := DownloadCoverPreviewToTemp(FResults[aIdx].ImageUrl);
-  end;
+    SrcFile := '';
 
+  // Thumbnail still downloading in background worker -> return nil for now without blocking UI
+  if (SrcFile = '') and FIsSearching then Exit(nil);
+
+  FThumbTried[aIdx] := True;
   if SrcFile <> '' then
     FThumbs[aIdx] := LoadCoverToBitmap(SrcFile, CB_CARD_W, CB_CARD_H, 14, True);
   Result := FThumbs[aIdx];
@@ -3165,61 +3582,66 @@ var
   QueryToUse: string;
   I: Integer;
 begin
+  CancelAllWorkers;
   ClearThumbCache;
+  SetLength(FResults, 0);
   FSelPos := 0;
   FScrollRow := 0;
+  FResultsApplied := False;
 
   if FSourceIdx = 3 then
   begin
-    // Local Artistic Gallery: show matching covers first, or full gallery if no exact filter match
+    // Local Artistic Gallery is instant on disk
     FResults := DiscoverGalleryCovers(Trim(FQuery));
     if (Length(FResults) = 0) and (Trim(FQuery) <> '') then
       FResults := DiscoverGalleryCovers('');
-  end
-  else
-  begin
-    QueryToUse := Trim(FQuery);
-    if Length(QueryToUse) < 2 then
+    SetLength(FThumbs, Length(FResults));
+    SetLength(FThumbTried, Length(FResults));
+    SetLength(FThumbReadyPaths, Length(FResults));
+    for I := 0 to High(FResults) do
     begin
-      SetLength(FResults, 0);
-      FStatusMsg := I18n.T('coverBrowser.searchEmptyHint');
-      FFocusZone := 0;
-      FTopFocusIdx := 0;
-      FPaintBox.Invalidate;
-      Exit;
+      FThumbs[I] := nil;
+      FThumbTried[I] := False;
+      FThumbReadyPaths[I] := FResults[I].LocalPath;
     end;
-    FStatusMsg := I18n.T('coverBrowser.searching');
+    FResultsApplied := True;
+    if Length(FResults) = 0 then
+    begin
+      FStatusMsg := I18n.Fmt('coverBrowser.noResults', ['query', Trim(FQuery)]);
+      if FFocusZone = 1 then
+      begin
+        FFocusZone := 0;
+        FTopFocusIdx := FSourceIdx + 1;
+      end;
+    end
+    else
+      FStatusMsg := I18n.Fmt('coverBrowser.resultsCount', ['count', IntToStr(Length(FResults))]);
     FPaintBox.Invalidate;
-    Application.ProcessMessages;
-    FResults := SearchOnlineCovers(QueryToUse, GetSourceFilterKey);
+    Exit;
   end;
 
-  SetLength(FThumbs, Length(FResults));
-  SetLength(FThumbTried, Length(FResults));
-  for I := 0 to High(FResults) do
+  QueryToUse := Trim(FQuery);
+  if Length(QueryToUse) < 2 then
   begin
-    FThumbs[I] := nil;
-    FThumbTried[I] := False;
+    FStatusMsg := I18n.T('coverBrowser.searchEmptyHint');
+    FFocusZone := 0;
+    FTopFocusIdx := 0;
+    FPaintBox.Invalidate;
+    Exit;
   end;
 
-  if Length(FResults) = 0 then
-  begin
-    FStatusMsg := I18n.Fmt('coverBrowser.noResults', ['query', Trim(FQuery)]);
-    if FFocusZone = 1 then
-    begin
-      FFocusZone := 0;
-      FTopFocusIdx := FSourceIdx + 1;
-    end;
-  end
-  else
-  begin
-    FStatusMsg := I18n.Fmt('coverBrowser.resultsCount', ['count', IntToStr(Length(FResults))]);
-  end;
+  // Launch non-blocking background search & progressive thumbnail worker
+  FIsSearching := True;
+  FLoadAnimStep := 0;
+  FStatusMsg := I18n.T('coverBrowser.searchingCancelHint');
+  FSearchThread := TCoverSearchThread.CreateSearch(QueryToUse, GetSourceFilterKey);
+  FAsyncTimer.Enabled := True;
   FPaintBox.Invalidate;
 end;
 
 procedure TCoverBrowser10FootForm.OpenSearchKeyboard;
 begin
+  CancelDownloadWorker;
   FInput.PausePolling(True);
   try
     if ShowVirtualKeyboardDialog(Self, I18n.T('coverBrowser.searchPrompt'), FQuery) then
@@ -3229,11 +3651,7 @@ begin
       if Length(FResults) > 0 then FFocusZone := 1;
     end;
   finally
-    BringToFront;
-    {$IFDEF WINDOWS}
-    if HandleAllocated then WinSetForegroundWindow(Handle);
-    {$ENDIF}
-    if CanFocus then SetFocus;
+    ActivateModalOverlayForm(Self);
     FInput.PausePolling(False);
     FPaintBox.Invalidate;
   end;
@@ -3243,6 +3661,7 @@ procedure TCoverBrowser10FootForm.BrowseLocalCover;
 var
   PickedFile: string;
 begin
+  CancelAllWorkers;
   FInput.PausePolling(True);
   try
     if ShowFilePicker10FootDialog(
@@ -3270,14 +3689,14 @@ begin
 end;
 
 procedure TCoverBrowser10FootForm.DownloadSelectedCover;
-var
-  SavedPath, FallbackUrl: string;
 begin
+  if FIsDownloading then Exit;
   if (FSelPos < 0) or (FSelPos > High(FResults)) then Exit;
 
   // Instant apply for bundled artistic gallery / local saved covers
   if FResults[FSelPos].LocalPath <> '' then
   begin
+    CancelAllWorkers;
     FResultCoverPath := FResults[FSelPos].LocalPath;
     FResultTileSize := FResults[FSelPos].RecommendedSize;
     FClearRequested := False;
@@ -3285,41 +3704,23 @@ begin
     Exit;
   end;
 
-  FStatusMsg := I18n.T('coverBrowser.downloading');
+  // Download full-resolution image asynchronously so UI & gamepad stay responsive
+  FIsDownloading := True;
+  FLoadAnimStep := 0;
+  FStatusMsg := I18n.T('coverBrowser.downloadingCancelHint');
+  FDownloadThread := TCoverDownloadThread.CreateDownload(
+    FResults[FSelPos].ImageUrl,
+    FResults[FSelPos].ThumbUrl,
+    FItemHint,
+    FResults[FSelPos].RecommendedSize
+  );
+  FAsyncTimer.Enabled := True;
   FPaintBox.Invalidate;
-  Application.ProcessMessages;
-
-  // Try full-resolution URL first, then fall back to reliable JPEG thumbnail if hotlink/WebP fails
-  SavedPath := DownloadCoverImageToAssets(FResults[FSelPos].ImageUrl, FItemHint);
-  if (SavedPath = '') and (FResults[FSelPos].ThumbUrl <> '') then
-  begin
-    FallbackUrl := FResults[FSelPos].ThumbUrl;
-    if (Pos('mm.bing.net/th', LowerCase(FallbackUrl)) > 0) and (Pos('&w=', FallbackUrl) = 0) then
-      FallbackUrl := FallbackUrl + '&w=800&h=800';
-    SavedPath := DownloadCoverImageToAssets(FallbackUrl, FItemHint);
-  end;
-
-  if SavedPath <> '' then
-  begin
-    FResultCoverPath := SavedPath;
-    FResultTileSize := FResults[FSelPos].RecommendedSize;
-    FClearRequested := False;
-    ModalResult := mrOk;
-  end
-  else
-  begin
-    FStatusMsg := I18n.T('coverBrowser.downloadFailed');
-    FPaintBox.Invalidate;
-  end;
 end;
 
 procedure TCoverBrowser10FootForm.OnShowCover(Sender: TObject);
 begin
-  BringToFront;
-  {$IFDEF WINDOWS}
-  if HandleAllocated then WinSetForegroundWindow(Handle);
-  {$ENDIF}
-  if CanFocus then SetFocus;
+  ActivateModalOverlayForm(Self);
   FInput.PausePolling(False);
   if not FAutoSearched then
   begin
@@ -3330,6 +3731,18 @@ end;
 
 procedure TCoverBrowser10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
 begin
+  // While downloading a selected cover, Esc/B cancels the download cleanly without closing the dialog
+  if FIsDownloading then
+  begin
+    if aAction = naBack then
+    begin
+      CancelDownloadWorker;
+      FStatusMsg := I18n.T('coverBrowser.cancelled');
+      FPaintBox.Invalidate;
+    end;
+    Exit;
+  end;
+
   // Global shortcuts available from every focus zone
   case aAction of
     naPrevTab:
@@ -3353,6 +3766,7 @@ begin
       end;
     naDelete:
       begin
+        CancelAllWorkers;
         FClearRequested := True;
         FResultCoverPath := '';
         ModalResult := mrOk;
@@ -3360,7 +3774,17 @@ begin
       end;
     naBack:
       begin
-        ModalResult := mrCancel;
+        if FIsSearching and (not FResultsApplied) then
+        begin
+          CancelSearchWorker;
+          FStatusMsg := I18n.T('coverBrowser.cancelled');
+          FPaintBox.Invalidate;
+        end
+        else
+        begin
+          CancelAllWorkers;
+          ModalResult := mrCancel;
+        end;
         Exit;
       end;
   end;
@@ -3575,6 +3999,17 @@ var
   I, Col, VisRow, Idx, CardX, CardY: Integer;
   R: TRect;
 begin
+  if FIsDownloading then
+  begin
+    if PtInRect(Rect(Width - 446, Height - 68, Width - 266, Height - 18), Point(X, Y)) then
+    begin
+      CancelDownloadWorker;
+      FStatusMsg := I18n.T('coverBrowser.cancelled');
+      FPaintBox.Invalidate;
+    end;
+    Exit;
+  end;
+
   // Search bar click
   if PtInRect(Rect(36, 66, 650, 112), Point(X, Y)) then
   begin
@@ -3815,10 +4250,19 @@ begin
         C.RoundRect(R, 14, 14);
         C.Pen.Style := psSolid;
 
-        // Render actual visual cover preview thumbnail
+        // Render actual visual cover preview thumbnail (or subtle loading pulse while fetching)
         Thumb := GetThumbForIdx(Idx);
         if Assigned(Thumb) then
-          C.Draw(R.Left, R.Top, Thumb);
+          C.Draw(R.Left, R.Top, Thumb)
+        else if FIsSearching then
+        begin
+          C.Brush.Style := bsClear;
+          C.Font.Size := 12;
+          C.Font.Style := [fsBold];
+          C.Font.Color := FocusCol;
+          SubText := Copy('....', 1, FLoadAnimStep + 1);
+          C.TextOut(R.Left + (CB_CARD_W - C.TextWidth(SubText)) div 2, R.Top + (CB_CARD_H div 2) - 24, SubText);
+        end;
 
         // Bottom title & source text over scrim
         C.Brush.Style := bsClear;
@@ -3874,6 +4318,50 @@ begin
         C.RoundRect(R, 14, 14);
         C.Pen.Width := 2;
       end;
+  end
+  else if FIsSearching then
+  begin
+    // Animated loading indicator while background search worker queries online sources
+    C.Brush.Style := bsClear;
+    C.Font.Size := 16;
+    C.Font.Style := [fsBold];
+    C.Font.Color := FocusCol;
+    SubText := FStatusMsg;
+    C.TextOut((Width - C.TextWidth(SubText)) div 2, CB_GRID_TOP + 180, SubText);
+    for I := 0 to 3 do
+    begin
+      R := Rect((Width div 2) - 52 + I * 30, CB_GRID_TOP + 224, (Width div 2) - 38 + I * 30, CB_GRID_TOP + 238);
+      C.Brush.Style := bsSolid;
+      if I = FLoadAnimStep then C.Brush.Color := FocusCol else C.Brush.Color := $3F3F46;
+      C.Pen.Style := psClear;
+      C.Ellipse(R);
+      C.Pen.Style := psSolid;
+    end;
+  end;
+
+  // Animated download modal strip when downloading a full-resolution cover
+  if FIsDownloading then
+  begin
+    R := Rect(Width div 2 - 280, CB_GRID_TOP + 150, Width div 2 + 280, CB_GRID_TOP + 270);
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := $18181F;
+    C.Pen.Color := FocusCol;
+    C.Pen.Width := 2;
+    C.RoundRect(R, 16, 16);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 15;
+    C.Font.Style := [fsBold];
+    C.Font.Color := clWhite;
+    SubText := FStatusMsg;
+    C.TextOut(R.Left + ((R.Right - R.Left) - C.TextWidth(SubText)) div 2, R.Top + 30, SubText);
+    for I := 0 to 3 do
+    begin
+      C.Brush.Style := bsSolid;
+      if I = FLoadAnimStep then C.Brush.Color := FocusCol else C.Brush.Color := $3F3F46;
+      C.Pen.Style := psClear;
+      C.Ellipse(Rect((Width div 2) - 52 + I * 30, R.Top + 78, (Width div 2) - 38 + I * 30, R.Top + 92));
+      C.Pen.Style := psSolid;
+    end;
   end;
 
   // Bottom bar buttons: [Local Image...] [Remove Cover] ... [Cancel] [Apply Cover]
@@ -4668,7 +5156,7 @@ const
     'Sky Blue', 'Emerald', 'Amber Gold', 'Rose',
     'Violet', 'Pink', 'Teal', 'Crimson', 'White'
   );
-  SETTINGS_ROW_COUNT = 11;
+  SETTINGS_ROW_COUNT = 12;
   SETTINGS_VIS_ROWS = 5;
   SETTINGS_MAX_VIS_TABS = 4;
 
@@ -4874,6 +5362,15 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TSettings10FootForm.ToggleUiSounds;
+begin
+  FConfig.Settings.UiSoundsEnabled := not FConfig.Settings.UiSoundsEnabled;
+  if FConfig.Settings.UiSoundsEnabled then
+    PlayUiSound(uskSelect, True);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
 procedure TSettings10FootForm.CycleRestoreChoice(Delta: Integer);
 var
   TotalChoices: Integer;
@@ -4908,6 +5405,7 @@ begin
       DestPath := IncludeTrailingPathDelimiter(ChosenDir) + AutoName;
       if CreateFullBackupArchive(FConfig, DestPath, FilesCnt, ErrMsg) then
       begin
+        LogDiag('INFO', 'Full backup created (' + IntToStr(FilesCnt) + ' files): ' + DestPath);
         RefreshBackupsList;
         FBackupSelIdx := 0;
         ShowMessage10FootDialog(
@@ -4919,6 +5417,7 @@ begin
       end
       else
       begin
+        LogDiag('ERROR', 'Full backup failed (' + DestPath + '): ' + ErrMsg);
         ShowMessage10FootDialog(
           Self,
           I18n.T('settings.backupErrorTitle'),
@@ -4968,6 +5467,8 @@ begin
     CfgFile := IncludeTrailingPathDelimiter(GetUserDataDir) + 'launcher_config.json';
     if RestoreFullBackupArchive(ArchivePath, FConfig, CfgFile, AssetsCnt, ErrMsg) then
     begin
+      LogDiag('INFO', 'Backup restored from "' + ArchivePath + '" (' +
+        IntToStr(Length(FConfig.Tabs)) + ' categories, ' + IntToStr(AssetsCnt) + ' assets)');
       FChanged := True;
       I18n.LoadLanguage(FConfig.Settings.Language);
       FStartOnBoot := IsAutostartEnabled;
@@ -4987,6 +5488,7 @@ begin
     end
     else
     begin
+      LogDiag('ERROR', 'Backup restore failed ("' + ArchivePath + '"): ' + ErrMsg);
       ShowMessage10FootDialog(
         Self,
         I18n.T('settings.restoreErrorTitle'),
@@ -5034,10 +5536,11 @@ begin
     6: ToggleHeaderStatus;
     7: ToggleAutostart;
     8: TogglePreventScreenSleep;
-    9: RunFullBackup;
-    10: RunQuickRestore;
-    11: FFocusIdx := 12;
-    12:
+    9: ToggleUiSounds;
+    10: RunFullBackup;
+    11: RunQuickRestore;
+    12: FFocusIdx := 13;
+    13:
       case FCatBtnIdx of
         0:
           begin
@@ -5084,7 +5587,7 @@ begin
             FChanged := True;
           end;
       end;
-    13:
+    14:
       ModalResult := mrOk;
   end;
   FPaintBox.Invalidate;
@@ -5100,7 +5603,7 @@ begin
       end;
     naDown:
       begin
-        if FFocusIdx < 13 then Inc(FFocusIdx);
+        if FFocusIdx < 14 then Inc(FFocusIdx);
         EnsureSettingsRowVisible;
       end;
     naLeft:
@@ -5113,9 +5616,10 @@ begin
         6: ToggleHeaderStatus;
         7: ToggleAutostart;
         8: TogglePreventScreenSleep;
-        10: CycleRestoreChoice(-1);
-        11: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
-        12: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
+        9: ToggleUiSounds;
+        11: CycleRestoreChoice(-1);
+        12: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
+        13: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
       end;
     naRight:
       case FFocusIdx of
@@ -5127,9 +5631,10 @@ begin
         6: ToggleHeaderStatus;
         7: ToggleAutostart;
         8: TogglePreventScreenSleep;
-        10: CycleRestoreChoice(1);
-        11: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
-        12: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
+        9: ToggleUiSounds;
+        11: CycleRestoreChoice(1);
+        12: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
+        13: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
       end;
     naConfirm: ActivateChoice;
     naBack: ModalResult := mrOk;
@@ -5194,7 +5699,7 @@ begin
     if (I >= 0) and (I <= High(FConfig.Tabs)) then
     begin
       FSelectedTabRow := I;
-      FFocusIdx := 11;
+      FFocusIdx := 12;
     end;
     FPaintBox.Invalidate;
     Exit;
@@ -5207,7 +5712,7 @@ begin
     BtnIdx := (X - 36) div (BtnW + 12);
     if BtnIdx < 0 then BtnIdx := 0;
     if BtnIdx > 3 then BtnIdx := 3;
-    FFocusIdx := 12;
+    FFocusIdx := 13;
     FCatBtnIdx := BtnIdx;
     ActivateChoice;
     Exit;
@@ -5216,7 +5721,7 @@ begin
   // Apply & Close button
   if Y >= Height - 74 then
   begin
-    FFocusIdx := 13;
+    FFocusIdx := 14;
     ActivateChoice;
   end;
   FPaintBox.Invalidate;
@@ -5380,6 +5885,21 @@ begin
         end;
       9:
         begin
+          LabelTxt := I18n.T('settings.uiSoundsLabel');
+          HintTxt := I18n.T('settings.autostartToggleHint');
+          if FConfig.Settings.UiSoundsEnabled then
+          begin
+            ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+            StateCol := RGBToColor(74, 222, 128);
+          end
+          else
+          begin
+            ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+            StateCol := $D4D4D8;
+          end;
+        end;
+      10:
+        begin
           LabelTxt := I18n.T('settings.backupLabel');
           {$IFDEF WINDOWS}
           ValTxt := I18n.Fmt('settings.backupValue', ['fmt', 'ZIP', 'count', IntToStr(Length(FBackups))]);
@@ -5389,7 +5909,7 @@ begin
           HintTxt := I18n.T('settings.backupHint');
           StateCol := RGBToColor(56, 189, 248);
         end;
-      10:
+      11:
         begin
           LabelTxt := I18n.T('settings.restoreLabel');
           HintTxt := I18n.T('settings.restoreHint');
@@ -5459,7 +5979,7 @@ begin
   // Scrollable Categories list (up to 4 visible rows)
   C.Font.Size := 13;
   C.Font.Style := [fsBold];
-  if FFocusIdx = 11 then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
+  if FFocusIdx = 12 then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
   C.TextOut(36, 362, I18n.T('settings.categoriesLabel'));
 
   StartIdx := 0;
@@ -5477,7 +5997,7 @@ begin
     begin
       C.Brush.Color := $232834;
       C.Pen.Color := FocusCol;
-      if FFocusIdx = 11 then C.Pen.Width := 2 else C.Pen.Width := 1;
+      if FFocusIdx = 12 then C.Pen.Width := 2 else C.Pen.Width := 1;
     end
     else
     begin
@@ -5499,7 +6019,7 @@ begin
     C.TextOut(54, R.Top + 6, IntToStr(I + 1) + '.  ' + FConfig.Tabs[I].LabelText + '   (' + CountStr + ')');
   end;
 
-  // Row 12: 4 Category action buttons (+ New | Move Up | Move Down | Delete)
+  // Row 13: 4 Category action buttons (+ New | Move Up | Move Down | Delete)
   CatBtnLabels[0] := I18n.T('settings.btnNewCategory');
   CatBtnLabels[1] := I18n.T('settings.btnMoveUp');
   CatBtnLabels[2] := I18n.T('settings.btnMoveDown');
@@ -5511,7 +6031,7 @@ begin
     BX := 36 + I * (BtnW + 12);
     R := Rect(BX, 558, BX + BtnW, 606);
     C.Brush.Style := bsSolid;
-    if (FFocusIdx = 12) and (FCatBtnIdx = I) then
+    if (FFocusIdx = 13) and (FCatBtnIdx = I) then
     begin
       if I = 3 then
       begin
@@ -5542,9 +6062,9 @@ begin
     C.TextOut(R.Left + (BtnW - C.TextWidth(BtnLbl)) div 2, R.Top + 13, BtnLbl);
   end;
 
-  // Row 13: Apply & Close
+  // Row 14: Apply & Close
   C.Brush.Style := bsSolid;
-  if FFocusIdx = 13 then
+  if FFocusIdx = 14 then
   begin
     C.Brush.Color := FocusCol;
     C.Pen.Color := clWhite;

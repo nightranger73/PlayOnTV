@@ -58,9 +58,12 @@ function LoadAppIconToBitmap(const IconPath: string; TargetSize: Integer): Graph
 function LoadCoverToBitmap(const CoverPath: string; TargetW, TargetH: Integer;
   CornerRadius: Integer = 22; AddBottomScrim: Boolean = True): Graphics.TBitmap;
 function DiscoverGalleryCovers(const FilterQuery: string): TCoverSearchCandidateArray;
-function SearchOnlineCovers(const Query, SourceFilter: string): TCoverSearchCandidateArray;
-function DownloadCoverPreviewToTemp(const ImageUrl: string): string;
-function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string): string;
+function SearchOnlineCovers(const Query, SourceFilter: string;
+  ACancelFlag: PBoolean = nil): TCoverSearchCandidateArray;
+function DownloadCoverPreviewToTemp(const ImageUrl: string;
+  ACancelFlag: PBoolean = nil): string;
+function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string;
+  ACancelFlag: PBoolean = nil): string;
 
 implementation
 
@@ -536,20 +539,27 @@ begin
 end;
 {$ENDIF}
 
-function DownloadUrlToFile(const aURL, aDestFile: string; aMaxTimeSec: Integer): Boolean;
+function DownloadUrlToFile(const aURL, aDestFile: string; aMaxTimeSec: Integer;
+  ACancelFlag: PBoolean = nil): Boolean;
 var
   ExePath: string;
-  IsCurl: Boolean;
+  IsCurl, WasCancelled: Boolean;
   Proc: TProcess;
 begin
   Result := False;
   if (Trim(aURL) = '') or (Trim(aDestFile) = '') then Exit;
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   ExePath := FindHttpDownloader(IsCurl);
-  if ExePath = '' then Exit;
+  if ExePath = '' then
+  begin
+    LogDiag('WARN', 'No HTTP downloader (curl/wget) found for URL: ' + aURL);
+    Exit;
+  end;
 
   if FileExists(aDestFile) then
     SysUtils.DeleteFile(aDestFile);
 
+  WasCancelled := False;
   Proc := TProcess.Create(nil);
   try
     try
@@ -579,12 +589,38 @@ begin
         Proc.Parameters.Add(aDestFile);
         Proc.Parameters.Add(aURL);
       end;
-      Proc.Options := [poWaitOnExit, poNoConsole];
+      if ACancelFlag <> nil then
+        Proc.Options := [poNoConsole]
+      else
+        Proc.Options := [poWaitOnExit, poNoConsole];
       Proc.ShowWindow := swoHIDE;
       Proc.Execute;
-      Result := (Proc.ExitStatus = 0) and FileExists(aDestFile) and (FileUtil.FileSize(aDestFile) > 0);
+
+      if ACancelFlag <> nil then
+      begin
+        while Proc.Running do
+        begin
+          if ACancelFlag^ then
+          begin
+            WasCancelled := True;
+            try
+              Proc.Terminate(0);
+            except
+            end;
+            Break;
+          end;
+          Sleep(25);
+        end;
+      end;
+
+      Result := (not WasCancelled) and (Proc.ExitStatus = 0) and
+        FileExists(aDestFile) and (FileUtil.FileSize(aDestFile) > 0);
     except
-      Result := False;
+      on E: Exception do
+      begin
+        LogDiag('WARN', 'DownloadUrlToFile failed (' + aURL + '): ' + E.Message);
+        Result := False;
+      end;
     end;
   finally
     Proc.Free;
@@ -594,17 +630,19 @@ begin
     SysUtils.DeleteFile(aDestFile);
 end;
 
-function DownloadUrlToString(const aURL: string; aMaxTimeSec: Integer): string;
+function DownloadUrlToString(const aURL: string; aMaxTimeSec: Integer;
+  ACancelFlag: PBoolean = nil): string;
 var
   TmpFile: string;
   FS: TFileStream;
   ReadLen: Int64;
 begin
   Result := '';
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   TmpFile := IncludeTrailingPathDelimiter(GetTempDir(False)) +
     'tvl_http_' + SimplePathHash(aURL) + '_' + IntToStr(GetTickCount64 and $FFFF) + '.tmp';
   try
-    if DownloadUrlToFile(aURL, TmpFile, aMaxTimeSec) then
+    if DownloadUrlToFile(aURL, TmpFile, aMaxTimeSec, ACancelFlag) then
     begin
       FS := TFileStream.Create(TmpFile, fmOpenRead or fmShareDenyNone);
       try
@@ -620,7 +658,11 @@ begin
       end;
     end;
   except
-    Result := '';
+    on E: Exception do
+    begin
+      LogDiag('WARN', 'DownloadUrlToString error (' + aURL + '): ' + E.Message);
+      Result := '';
+    end;
   end;
   if FileExists(TmpFile) then
     SysUtils.DeleteFile(TmpFile);
@@ -1287,7 +1329,8 @@ begin
   ScanDir(UserCovers, 'assets/covers/', 'Saved Covers');
 end;
 
-function SearchOnlineCovers(const Query, SourceFilter: string): TCoverSearchCandidateArray;
+function SearchOnlineCovers(const Query, SourceFilter: string;
+  ACancelFlag: PBoolean = nil): TCoverSearchCandidateArray;
 var
   CleanQ, EffQ, EncQ, LowSrc, ModeWord, RecSize, AspectLbl, UrlStr, Html: string;
   PosIdx, EndIdx, Cnt: Integer;
@@ -1390,9 +1433,12 @@ begin
     EffQ := CleanQ + ' ' + ModeWord;
   EncQ := UrlEncodeQuery(EffQ);
 
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
+
   // 1. Try Google Images directly first (works when Google serves non-JS HTML)
   UrlStr := 'https://www.google.com/search?tbm=isch&q=' + EncQ + '&hl=en&safe=active';
-  Html := DownloadUrlToString(UrlStr, 7);
+  Html := DownloadUrlToString(UrlStr, 7, ACancelFlag);
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   if (Html <> '') and (Pos('/httpservice/retry/enablejs', Html) = 0) then
   begin
     PosIdx := 1;
@@ -1412,10 +1458,10 @@ begin
   end;
 
   // 2. Automatic Web Images fallback (when Google requires JS) for "<tile_name> logo" / "<tile_name> banner"
-  if Cnt = 0 then
+  if (Cnt = 0) and ((ACancelFlag = nil) or (not ACancelFlag^)) then
   begin
     UrlStr := 'https://www.bing.com/images/async?q=' + EncQ + '&first=0&count=12&adlt=moderate';
-    Html := DownloadUrlToString(UrlStr, 9);
+    Html := DownloadUrlToString(UrlStr, 9, ACancelFlag);
     if Html <> '' then
     begin
       PosIdx := 1;
@@ -1456,11 +1502,13 @@ begin
   end;
 end;
 
-function DownloadCoverPreviewToTemp(const ImageUrl: string): string;
+function DownloadCoverPreviewToTemp(const ImageUrl: string;
+  ACancelFlag: PBoolean = nil): string;
 var
   CleanUrl, LowUrl, Ext, CacheDir, OutFile: string;
 begin
   Result := '';
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   CleanUrl := Trim(ImageUrl);
   LowUrl := LowerCase(CleanUrl);
   if (Pos('http://', LowUrl) <> 1) and (Pos('https://', LowUrl) <> 1) then Exit;
@@ -1477,7 +1525,7 @@ begin
   if FileExists(OutFile) and (FileUtil.FileSize(OutFile) > 256) then
     Exit(OutFile);
 
-  if DownloadUrlToFile(CleanUrl, OutFile, 8) and
+  if DownloadUrlToFile(CleanUrl, OutFile, 8, ACancelFlag) and
      (FileUtil.FileSize(OutFile) > 256) and
      VerifyPictureMagicBytes(OutFile, Ext) then
     Result := OutFile
@@ -1485,12 +1533,14 @@ begin
     SysUtils.DeleteFile(OutFile);
 end;
 
-function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string): string;
+function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string;
+  ACancelFlag: PBoolean = nil): string;
 var
   CleanUrl, LowUrl, SafeHint, Ext, CoversDir, OutFile: string;
   I: Integer;
 begin
   Result := '';
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   CleanUrl := Trim(ImageUrl);
   LowUrl := LowerCase(CleanUrl);
   if (Pos('http://', LowUrl) <> 1) and (Pos('https://', LowUrl) <> 1) then Exit;
@@ -1514,7 +1564,7 @@ begin
   OutFile := IncludeTrailingPathDelimiter(CoversDir) +
     SafeHint + '_' + SimplePathHash(CleanUrl) + Ext;
 
-  if DownloadUrlToFile(CleanUrl, OutFile, 12) and
+  if DownloadUrlToFile(CleanUrl, OutFile, 12, ACancelFlag) and
      (FileUtil.FileSize(OutFile) > 256) and
      VerifyPictureMagicBytes(OutFile, Ext) then
   begin
