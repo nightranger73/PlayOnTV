@@ -270,7 +270,11 @@
     "checkUpdatesLabel": "Atualizações de software (GitHub Releases):",
     "checkUpdatesHint": "[Enter: Procurar Agora]",
     "currentVersionVal": "Versão atual: v{ver}",
-    "updateAvailableVal": "Atualização disponível: v{ver}!"
+    "updateAvailableVal": "Atualização disponível: v{ver}!",
+    "tabAppearance": "Aspeto e Mosaicos",
+    "tabSystem": "Sistema e Atualizações",
+    "tabCategories": "Categorias",
+    "tabNavHint": "[Q/E · LB/RB] Secção   [Setas/D-Pad] Navegar   [Enter/(A)] Alterar   [Esc/(B)] Fechar"
   },
   "update": {
     "headerBadge": "Atualização v{ver} [U]",

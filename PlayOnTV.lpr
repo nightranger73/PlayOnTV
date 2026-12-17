@@ -22,7 +22,16 @@ uses
   uInputManager,
   uAppDiscovery,
   uSystemPower,
+  uScreenInhibit,
+  uBackupManager,
+  uUiAudio,
+  uDialogCommon,
+  uFilePickerDialog,
+  uCoverBrowserDialog,
+  uUpdateDialog,
+  uSettingsDialog,
   uConfigDialog,
+  uMainHelpers,
   uMainForm;
 
 {$R *.res}

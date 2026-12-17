@@ -270,7 +270,11 @@
     "checkUpdatesLabel": "Mises à jour logicielles (GitHub) :",
     "checkUpdatesHint": "[Entrée : Vérifier]",
     "currentVersionVal": "Version actuelle : v{ver}",
-    "updateAvailableVal": "Mise à jour disponible : v{ver} !"
+    "updateAvailableVal": "Mise à jour disponible : v{ver} !",
+    "tabAppearance": "Apparence et Tuiles",
+    "tabSystem": "Système et Mises à jour",
+    "tabCategories": "Catégories",
+    "tabNavHint": "[Q/E · LB/RB] Section   [Flèches/D-Pad] Naviguer   [Entrée/(A)] Modifier   [Échap/(B)] Fermer"
   },
   "update": {
     "headerBadge": "MàJ v{ver} [U]",

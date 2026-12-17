@@ -12,7 +12,7 @@ unit uTypes;
 interface
 
 uses
-  Classes, SysUtils, fpjson, jsonparser, Graphics, uI18n;
+  Classes, SysUtils, Process, fpjson, jsonparser, Graphics, uI18n;
 
 {$I version.inc}
 
@@ -146,6 +146,7 @@ function EnsureUserDataInitialized: string;
 function GetDiagnosticLogFile: string;
 procedure LogDiag(const ALevel, AMessage: string);
 function CleanupOldTempCache(AMaxAgeDays: Integer = 30): Integer;
+procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
 
 implementation
 
@@ -1199,6 +1200,114 @@ begin
     Root.Free;
   end;
 end;
+
+{$IFDEF WINDOWS}
+procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
+begin
+  // Not applicable on Windows
+  if Proc = nil then Exit;
+end;
+{$ELSE}
+// When running inside a PlayOnTV AppImage, restores LD_LIBRARY_PATH and Qt5
+// plugin variables back to their pre-AppRun host values for child processes so
+// host Qt6/GTK/Electron apps and system browsers never load PlayOnTV's Qt5 libs.
+procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
+const
+  RESTORE_KEYS: array[0..3] of string = (
+    'LD_LIBRARY_PATH',
+    'QT_PLUGIN_PATH',
+    'QT_QPA_PLATFORM_PLUGIN_PATH',
+    'QT_QPA_PLATFORM'
+  );
+var
+  InAppImage, AppDirVal, Entry, Key, Val, OrigVal, CleanLd: string;
+  I, K, EqPos: Integer;
+  IsManaged: Boolean;
+
+  function StripAppDirFromColonList(const RawList, PrefixDir: string): string;
+  var
+    Parts: TStringList;
+    Idx: Integer;
+    Item: string;
+  begin
+    Result := '';
+    if RawList = '' then Exit;
+    Parts := TStringList.Create;
+    try
+      Parts.StrictDelimiter := True;
+      Parts.Delimiter := ':';
+      Parts.DelimitedText := RawList;
+      for Idx := 0 to Parts.Count - 1 do
+      begin
+        Item := Trim(Parts[Idx]);
+        if Item = '' then Continue;
+        if (PrefixDir <> '') and (Pos(PrefixDir, Item) = 1) then Continue;
+        if Result <> '' then Result := Result + ':';
+        Result := Result + Item;
+      end;
+    finally
+      Parts.Free;
+    end;
+  end;
+
+begin
+  if Proc = nil then Exit;
+  InAppImage := Trim(SysUtils.GetEnvironmentVariable('PLAYONTV_IN_APPIMAGE'));
+  AppDirVal := ExcludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDIR')));
+  if (InAppImage <> '1') and (AppDirVal = '') and (Trim(SysUtils.GetEnvironmentVariable('APPIMAGE')) = '') then
+    Exit;
+
+  Proc.Environment.Clear;
+  for I := 1 to GetEnvironmentVariableCount do
+  begin
+    Entry := GetEnvironmentString(I);
+    EqPos := Pos('=', Entry);
+    if EqPos <= 1 then Continue;
+    Key := Copy(Entry, 1, EqPos - 1);
+    Val := Copy(Entry, EqPos + 1, Length(Entry));
+
+    // Never leak internal AppImage/PlayOnTV helper variables to launched child apps
+    if (Key = 'PLAYONTV_IN_APPIMAGE') or (Pos('PLAYONTV_ORIG_', Key) = 1) or
+       (Key = 'APPIMAGE') or (Key = 'APPDIR') or (Key = 'ARGV0') then
+      Continue;
+
+    IsManaged := False;
+    for K := 0 to High(RESTORE_KEYS) do
+      if Key = RESTORE_KEYS[K] then
+      begin
+        IsManaged := True;
+        Break;
+      end;
+    if IsManaged then Continue;
+
+    Proc.Environment.Add(Key + '=' + Val);
+  end;
+
+  for K := 0 to High(RESTORE_KEYS) do
+  begin
+    Key := RESTORE_KEYS[K];
+    if InAppImage = '1' then
+    begin
+      OrigVal := SysUtils.GetEnvironmentVariable('PLAYONTV_ORIG_' + Key);
+      if (OrigVal <> '') and (OrigVal <> '__UNSET__') then
+        Proc.Environment.Add(Key + '=' + OrigVal);
+    end
+    else
+    begin
+      // Fallback when running under a generic AppRun without PLAYONTV_ORIG_* snapshots
+      Val := SysUtils.GetEnvironmentVariable(Key);
+      if Key = 'LD_LIBRARY_PATH' then
+      begin
+        CleanLd := StripAppDirFromColonList(Val, AppDirVal);
+        if CleanLd <> '' then
+          Proc.Environment.Add(Key + '=' + CleanLd);
+      end
+      else if (Val <> '') and ((AppDirVal = '') or (Pos(AppDirVal, Val) <> 1)) then
+        Proc.Environment.Add(Key + '=' + Val);
+    end;
+  end;
+end;
+{$ENDIF}
 
 initialization
   InitCriticalSection(GLogCS);

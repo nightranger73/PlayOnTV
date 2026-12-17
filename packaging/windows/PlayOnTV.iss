@@ -1,5 +1,5 @@
 #ifndef AppVersion
-  #define AppVersion "0.9.9.2"
+  #define AppVersion "1.0.0"
 #endif
 
 [Setup]
@@ -28,6 +28,7 @@ Name: "italian"; MessagesFile: "compiler:Languages\Italian.isl"
 Name: "french"; MessagesFile: "compiler:Languages\French.isl"
 Name: "german"; MessagesFile: "compiler:Languages\German.isl"
 Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
+Name: "portuguese"; MessagesFile: "compiler:Languages\Portuguese.isl"
 
 [CustomMessages]
 english.AutoStartTask=Start PlayOnTV automatically when Windows starts
@@ -35,6 +36,7 @@ italian.AutoStartTask=Avvia PlayOnTV automaticamente all'avvio di Windows
 french.AutoStartTask=Lancer PlayOnTV automatiquement au démarrage de Windows
 german.AutoStartTask=PlayOnTV automatisch mit Windows starten
 spanish.AutoStartTask=Iniciar PlayOnTV automáticamente al arrancar Windows
+portuguese.AutoStartTask=Iniciar o PlayOnTV automaticamente ao arrancar o Windows
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
@@ -53,7 +55,7 @@ Source: "staging\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsource
 Source: "staging\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Registry]
-Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PlayOnTV"; ValueData: """{app}\PlayOnTV.exe"""; Flags: uninsdeletevalue; Tasks: autostart
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PlayOnTV"; ValueData: """{app}\PlayOnTV.exe"" --autostart"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Icons]
 Name: "{group}\PlayOnTV"; Filename: "{app}\PlayOnTV.exe"; IconFilename: "{app}\PlayOnTV.exe"

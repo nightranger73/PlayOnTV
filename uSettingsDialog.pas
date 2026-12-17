@@ -1,0 +1,1391 @@
+{ ============================================================================
+  uSettingsDialog.pas
+  10-foot 3-tab Settings & Categories dialog (TSettings10FootForm):
+    - Tab 0: Appearance & Tiles (wallpaper, accent, tile scale, monitor, header, language)
+    - Tab 1: System & Updates (browser, autostart, sleep inhibit, audio, backup/restore, updates)
+    - Tab 2: Categories (add, rename, reorder, delete main dashboard tabs)
+  ============================================================================ }
+unit uSettingsDialog;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
+  uTypes, uInputManager, uAppDiscovery, uI18n, uSystemPower, uBackupManager, uUiAudio,
+  uDialogCommon, uFilePickerDialog, uUpdateDialog;
+
+function ShowSettingsAndTabsDialog(
+  AOwner: TComponent;
+  Config: TLauncherConfig;
+  const AInitialUpdateInfo: TUpdateCheckInfo;
+  out ExitAppRequested: Boolean
+): Boolean;
+
+implementation
+
+type
+  TSettings10FootForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FConfig: TLauncherConfig;
+    FBrowsers: TDiscoveredBrowserArray;
+    FBrowserIdx: Integer;
+    FChanged: Boolean;
+    FStartOnBoot: Boolean;
+    FActiveTab: Integer; // 0: Appearance & Tiles, 1: System & Updates, 2: Categories
+    FFocusIdx: Integer; // 0: Top tab bar; Tab 0/1: 1..RowCount rows, RowCount+1 Apply; Tab 2: 1 list, 2 buttons, 3 Apply
+    FSettingsScroll: Integer;
+    FSelectedTabRow: Integer;
+    FCatBtnIdx: Integer; // 0: + New, 1: Move Up, 2: Move Down, 3: Delete
+    FBackups: TBackupFileList;
+    FBackupSelIdx: Integer; // 0..High(FBackups): saved archive, Length(FBackups): Browse archive...
+    FUpdateInfo: TUpdateCheckInfo;
+    FExitAppRequested: Boolean;
+    function GetTabRowCount(ATab: Integer): Integer;
+    function GetRowIdForSlot(ATab, ASlot: Integer): Integer;
+    function GetApplyFocusIdx: Integer;
+    procedure SwitchSettingsTab(ANewTab: Integer; AKeepTabBarFocus: Boolean);
+    procedure RefreshBackupsList;
+    procedure SyncBrowserIndex;
+    procedure CycleLanguage(Delta: Integer);
+    procedure CycleAccentColor(Delta: Integer);
+    procedure CycleTileScale(Delta: Integer);
+    procedure CycleDefaultBrowser(Delta: Integer);
+    procedure CycleTargetMonitor(Delta: Integer);
+    procedure ToggleHeaderStatus;
+    procedure ToggleAutostart;
+    procedure TogglePreventScreenSleep;
+    procedure ToggleUiSounds;
+    procedure ToggleAutoCheckUpdates;
+    procedure RunCheckUpdates;
+    procedure CycleRestoreChoice(Delta: Integer);
+    procedure RunFullBackup;
+    procedure RunQuickRestore;
+    procedure EnsureSettingsRowVisible;
+    procedure OnShowSettings(Sender: TObject);
+    procedure HandleNav(Sender: TObject; aAction: TNavAction);
+    procedure ActivateChoice;
+    procedure OnPaintSettings(Sender: TObject);
+    procedure OnMouseSettings(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseWheelSettings(Sender: TObject; Shift: TShiftState; WheelDelta: Integer;
+      MousePos: TPoint; var Handled: Boolean);
+    procedure OnKeyDownSettings(Sender: TObject; var Key: Word; Shift: TShiftState);
+  public
+    constructor Create10Foot(AOwner: TComponent; aConfig: TLauncherConfig;
+      const AInitialUpdateInfo: TUpdateCheckInfo);
+    destructor Destroy; override;
+    property Changed: Boolean read FChanged;
+    property ExitAppRequested: Boolean read FExitAppRequested;
+  end;
+
+{ TSettings10FootForm }
+
+const
+  SETTINGS_ACCENT_COUNT = 9;
+  SETTINGS_ACCENT_HEX: array[0..SETTINGS_ACCENT_COUNT - 1] of string = (
+    '#38bdf8', '#22c55e', '#f59e0b', '#f43f5e',
+    '#a855f7', '#ec4899', '#14b8a6', '#ef4444', '#ffffff'
+  );
+  SETTINGS_ACCENT_NAMES: array[0..SETTINGS_ACCENT_COUNT - 1] of string = (
+    'Sky Blue', 'Emerald', 'Amber Gold', 'Rose',
+    'Violet', 'Pink', 'Teal', 'Crimson', 'White'
+  );
+  SETTINGS_TAB_COUNT = 3;
+  SETTINGS_IDX_TABS = 0;
+  SETTINGS_CAT_IDX_LIST = 1;
+  SETTINGS_CAT_IDX_BTNS = 2;
+  SETTINGS_CAT_IDX_APPLY = 3;
+  SETTINGS_VIS_ROWS = 7;
+  SETTINGS_MAX_VIS_TABS = 8;
+
+  // Row IDs per section tab (maps cleanly to each setting handler)
+  SETTINGS_TAB0_COUNT = 6;
+  SETTINGS_TAB0_ROWS: array[0..SETTINGS_TAB0_COUNT - 1] of Integer = (
+    0, // Wallpaper
+    2, // Accent Color
+    3, // Tile Grid Size
+    5, // Target TV Monitor
+    6, // Header Status Indicators
+    1  // Interface Language
+  );
+  SETTINGS_TAB1_COUNT = 8;
+  SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
+    4,  // Default PWA Browser
+    7,  // Start at System Boot
+    8,  // Prevent Screen Sleep
+    9,  // UI Navigation Sounds
+    10, // Full Backup
+    11, // Quick Restore
+    12, // Auto-Check Updates at Startup
+    13  // Check GitHub Releases Now
+  );
+
+constructor TSettings10FootForm.Create10Foot(AOwner: TComponent; aConfig: TLauncherConfig;
+  const AInitialUpdateInfo: TUpdateCheckInfo);
+begin
+  inherited CreateNew(AOwner);
+  FConfig := aConfig;
+  FUpdateInfo := AInitialUpdateInfo;
+  FExitAppRequested := False;
+  FChanged := False;
+  FStartOnBoot := IsAutostartEnabled;
+  FConfig.Settings.StartOnBoot := FStartOnBoot;
+  FActiveTab := 0;
+  FFocusIdx := SETTINGS_IDX_TABS;
+  FSettingsScroll := 0;
+  FSelectedTabRow := 0;
+  FCatBtnIdx := 0;
+  FBackupSelIdx := 0;
+
+  FBrowsers := DiscoverInstalledBrowsers;
+  SyncBrowserIndex;
+  RefreshBackupsList;
+
+  ConfigureModalOverlayForm(Self, AOwner);
+  Width := 960;
+  Height := 700;
+  Color := $121216;
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintSettings;
+  FPaintBox.OnMouseDown := @OnMouseSettings;
+  OnShow := @OnShowSettings;
+  OnKeyDown := @OnKeyDownSettings;
+  OnMouseWheel := @OnMouseWheelSettings;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @HandleNav;
+  FInput.PausePolling(True);
+end;
+
+destructor TSettings10FootForm.Destroy;
+begin
+  FInput.Free;
+  inherited Destroy;
+end;
+
+function TSettings10FootForm.GetTabRowCount(ATab: Integer): Integer;
+begin
+  case ATab of
+    0: Result := SETTINGS_TAB0_COUNT;
+    1: Result := SETTINGS_TAB1_COUNT;
+  else
+    Result := 0;
+  end;
+end;
+
+function TSettings10FootForm.GetRowIdForSlot(ATab, ASlot: Integer): Integer;
+begin
+  Result := -1;
+  case ATab of
+    0: if (ASlot >= 0) and (ASlot < SETTINGS_TAB0_COUNT) then Result := SETTINGS_TAB0_ROWS[ASlot];
+    1: if (ASlot >= 0) and (ASlot < SETTINGS_TAB1_COUNT) then Result := SETTINGS_TAB1_ROWS[ASlot];
+  end;
+end;
+
+function TSettings10FootForm.GetApplyFocusIdx: Integer;
+begin
+  if FActiveTab = 2 then
+    Result := SETTINGS_CAT_IDX_APPLY
+  else
+    Result := GetTabRowCount(FActiveTab) + 1;
+end;
+
+procedure TSettings10FootForm.SwitchSettingsTab(ANewTab: Integer; AKeepTabBarFocus: Boolean);
+begin
+  FActiveTab := ((ANewTab mod SETTINGS_TAB_COUNT) + SETTINGS_TAB_COUNT) mod SETTINGS_TAB_COUNT;
+  FSettingsScroll := 0;
+  if AKeepTabBarFocus then
+    FFocusIdx := SETTINGS_IDX_TABS
+  else
+    FFocusIdx := 1;
+  if (FActiveTab = 2) and (Length(FConfig.Tabs) > 0) then
+  begin
+    if FSelectedTabRow < 0 then FSelectedTabRow := 0;
+    if FSelectedTabRow > High(FConfig.Tabs) then FSelectedTabRow := High(FConfig.Tabs);
+  end;
+  EnsureSettingsRowVisible;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.OnShowSettings(Sender: TObject);
+begin
+  ActivateModalOverlayForm(Self);
+  FInput.PausePolling(False);
+end;
+
+procedure TSettings10FootForm.EnsureSettingsRowVisible;
+var
+  RowCnt, MaxScroll, RowSlot: Integer;
+begin
+  RowCnt := GetTabRowCount(FActiveTab);
+  if RowCnt <= 0 then
+  begin
+    FSettingsScroll := 0;
+    Exit;
+  end;
+  if (FFocusIdx >= 1) and (FFocusIdx <= RowCnt) then
+  begin
+    RowSlot := FFocusIdx - 1;
+    if RowSlot < FSettingsScroll then
+      FSettingsScroll := RowSlot
+    else if RowSlot >= FSettingsScroll + SETTINGS_VIS_ROWS then
+      FSettingsScroll := RowSlot - SETTINGS_VIS_ROWS + 1;
+  end;
+  MaxScroll := RowCnt - SETTINGS_VIS_ROWS;
+  if MaxScroll < 0 then MaxScroll := 0;
+  if FSettingsScroll < 0 then FSettingsScroll := 0;
+  if FSettingsScroll > MaxScroll then FSettingsScroll := MaxScroll;
+end;
+
+procedure TSettings10FootForm.SyncBrowserIndex;
+var
+  I: Integer;
+  CurBr: string;
+begin
+  FBrowserIdx := 0;
+  CurBr := LowerCase(Trim(FConfig.Settings.DefaultPwaBrowser));
+  for I := 0 to High(FBrowsers) do
+    if (LowerCase(FBrowsers[I].Executable) = CurBr) or
+       (LowerCase(ExtractFileName(FBrowsers[I].Executable)) = CurBr) or
+       (Pos(CurBr, LowerCase(FBrowsers[I].Executable)) > 0) then
+    begin
+      FBrowserIdx := I;
+      Break;
+    end;
+end;
+
+procedure TSettings10FootForm.RefreshBackupsList;
+begin
+  FBackups := ListAvailableBackups;
+  if FBackupSelIdx > Length(FBackups) then
+    FBackupSelIdx := 0;
+end;
+
+procedure TSettings10FootForm.CycleLanguage(Delta: Integer);
+var
+  CurIdx, N, I: Integer;
+begin
+  N := Length(SUPPORTED_LANG_CODES);
+  CurIdx := 0;
+  for I := 0 to N - 1 do
+    if LowerCase(Trim(FConfig.Settings.Language)) = SUPPORTED_LANG_CODES[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + N) mod N;
+  FConfig.Settings.Language := SUPPORTED_LANG_CODES[CurIdx];
+  I18n.LoadLanguage(FConfig.Settings.Language);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleAccentColor(Delta: Integer);
+var
+  CurIdx, I: Integer;
+begin
+  CurIdx := 0;
+  for I := 0 to SETTINGS_ACCENT_COUNT - 1 do
+    if LowerCase(Trim(FConfig.Settings.AccentColorHex)) = SETTINGS_ACCENT_HEX[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + SETTINGS_ACCENT_COUNT) mod SETTINGS_ACCENT_COUNT;
+  FConfig.Settings.AccentColorHex := SETTINGS_ACCENT_HEX[CurIdx];
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleTileScale(Delta: Integer);
+const
+  Scales: array[0..2] of string = ('small', 'medium', 'large');
+var
+  CurIdx, I: Integer;
+begin
+  CurIdx := 1;
+  for I := 0 to 2 do
+    if LowerCase(Trim(FConfig.Settings.TileScale)) = Scales[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + 3) mod 3;
+  FConfig.Settings.TileScale := Scales[CurIdx];
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleDefaultBrowser(Delta: Integer);
+var
+  N: Integer;
+begin
+  N := Length(FBrowsers);
+  if N <= 0 then Exit;
+  FBrowserIdx := (FBrowserIdx + Delta + N) mod N;
+  FConfig.Settings.DefaultPwaBrowser := FBrowsers[FBrowserIdx].Executable;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleTargetMonitor(Delta: Integer);
+var
+  MonCount, CurChoice, TotalChoices: Integer;
+begin
+  MonCount := Screen.MonitorCount;
+  if MonCount < 1 then MonCount := 1;
+  TotalChoices := MonCount + 1; // 0 => Auto (-1), 1..MonCount => Monitor 0..MonCount-1
+  CurChoice := FConfig.Settings.TargetMonitorIndex + 1;
+  if (CurChoice < 0) or (CurChoice >= TotalChoices) then CurChoice := 0;
+  CurChoice := (CurChoice + Delta + TotalChoices) mod TotalChoices;
+  FConfig.Settings.TargetMonitorIndex := CurChoice - 1;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleHeaderStatus;
+begin
+  FConfig.Settings.ShowHeaderStatus := not FConfig.Settings.ShowHeaderStatus;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleAutostart;
+var
+  WantEnable: Boolean;
+begin
+  WantEnable := not FStartOnBoot;
+  if SetAutostartEnabled(WantEnable) then
+  begin
+    FStartOnBoot := IsAutostartEnabled;
+    FConfig.Settings.StartOnBoot := FStartOnBoot;
+    FChanged := True;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.TogglePreventScreenSleep;
+begin
+  FConfig.Settings.PreventScreenSleep := not FConfig.Settings.PreventScreenSleep;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleUiSounds;
+begin
+  FConfig.Settings.UiSoundsEnabled := not FConfig.Settings.UiSoundsEnabled;
+  if FConfig.Settings.UiSoundsEnabled then
+    PlayUiSound(uskSelect, True);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleAutoCheckUpdates;
+begin
+  FConfig.Settings.AutoCheckUpdates := not FConfig.Settings.AutoCheckUpdates;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.RunCheckUpdates;
+var
+  ReqExit: Boolean;
+begin
+  ReqExit := False;
+  FInput.PausePolling(True);
+  try
+    if ShowUpdate10FootDialog(Self, FConfig, FUpdateInfo, True, ReqExit) then
+      FChanged := True;
+    if ReqExit then
+    begin
+      FExitAppRequested := True;
+      ModalResult := mrOk;
+      Exit;
+    end;
+  finally
+    if not FExitAppRequested then
+    begin
+      ActivateModalOverlayForm(Self);
+      FInput.PausePolling(False);
+      FPaintBox.Invalidate;
+    end;
+  end;
+end;
+
+procedure TSettings10FootForm.CycleRestoreChoice(Delta: Integer);
+var
+  TotalChoices: Integer;
+begin
+  // Choices: 0..Length(FBackups)-1 = saved backups, last slot = Browse archive...
+  TotalChoices := Length(FBackups) + 1;
+  if TotalChoices <= 1 then
+  begin
+    FBackupSelIdx := 0;
+    Exit;
+  end;
+  FBackupSelIdx := (FBackupSelIdx + Delta + TotalChoices) mod TotalChoices;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.RunFullBackup;
+var
+  AutoName, ChosenDir, DestPath, ErrMsg: string;
+  FilesCnt: Integer;
+begin
+  FInput.PausePolling(True);
+  try
+    AutoName := GetDefaultBackupArchiveName;
+    if ShowFolderPicker10FootDialog(
+         Self,
+         I18n.T('settings.backupDialogTitle'),
+         ExcludeTrailingPathDelimiter(GetBackupDirectory),
+         AutoName,
+         ChosenDir
+       ) then
+    begin
+      DestPath := IncludeTrailingPathDelimiter(ChosenDir) + AutoName;
+      if CreateFullBackupArchive(FConfig, DestPath, FilesCnt, ErrMsg) then
+      begin
+        LogDiag('INFO', 'Full backup created (' + IntToStr(FilesCnt) + ' files): ' + DestPath);
+        RefreshBackupsList;
+        FBackupSelIdx := 0;
+        ShowMessage10FootDialog(
+          Self,
+          I18n.T('settings.backupSuccessTitle'),
+          I18n.Fmt('settings.backupSuccessMsg', ['files', IntToStr(FilesCnt), 'path', DestPath]),
+          mtInformation, False
+        );
+      end
+      else
+      begin
+        LogDiag('ERROR', 'Full backup failed (' + DestPath + '): ' + ErrMsg);
+        ShowMessage10FootDialog(
+          Self,
+          I18n.T('settings.backupErrorTitle'),
+          I18n.Fmt('settings.backupErrorMsg', ['err', ErrMsg]),
+          mtError, False
+        );
+      end;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TSettings10FootForm.RunQuickRestore;
+var
+  ArchivePath, CfgFile, ErrMsg: string;
+  AssetsCnt: Integer;
+begin
+  ArchivePath := '';
+  FInput.PausePolling(True);
+  try
+    if (FBackupSelIdx >= 0) and (FBackupSelIdx < Length(FBackups)) then
+      ArchivePath := FBackups[FBackupSelIdx]
+    else
+    begin
+      if not ShowFilePicker10FootDialog(
+               Self,
+               I18n.T('settings.restoreDialogTitle'),
+               ExcludeTrailingPathDelimiter(GetBackupDirectory),
+               '.zip;.tar.gz;.tgz',
+               ArchivePath
+             ) then
+        Exit;
+    end;
+
+    if (ArchivePath = '') or (not FileExists(ArchivePath)) then Exit;
+
+    if not ShowMessage10FootDialog(
+         Self,
+         I18n.T('settings.restoreConfirmTitle'),
+         I18n.Fmt('settings.restoreConfirmMsg', ['name', ExtractFileName(ArchivePath)]),
+         mtConfirmation, True
+       ) then Exit;
+
+    CfgFile := IncludeTrailingPathDelimiter(GetUserDataDir) + 'launcher_config.json';
+    if RestoreFullBackupArchive(ArchivePath, FConfig, CfgFile, AssetsCnt, ErrMsg) then
+    begin
+      LogDiag('INFO', 'Backup restored from "' + ArchivePath + '" (' +
+        IntToStr(Length(FConfig.Tabs)) + ' categories, ' + IntToStr(AssetsCnt) + ' assets)');
+      FChanged := True;
+      I18n.LoadLanguage(FConfig.Settings.Language);
+      FStartOnBoot := IsAutostartEnabled;
+      FSelectedTabRow := 0;
+      SyncBrowserIndex;
+      RefreshBackupsList;
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('settings.restoreSuccessTitle'),
+        I18n.Fmt('settings.restoreSuccessMsg', [
+          'tabs', IntToStr(Length(FConfig.Tabs)),
+          'assets', IntToStr(AssetsCnt)
+        ]),
+        mtInformation, False
+      );
+      ModalResult := mrOk;
+    end
+    else
+    begin
+      LogDiag('ERROR', 'Backup restore failed ("' + ArchivePath + '"): ' + ErrMsg);
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('settings.restoreErrorTitle'),
+        I18n.Fmt('settings.restoreErrorMsg', ['err', ErrMsg]),
+        mtError, False
+      );
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TSettings10FootForm.ActivateChoice;
+var
+  PickedFile, NewName: string;
+  RowId: Integer;
+begin
+  if FFocusIdx = SETTINGS_IDX_TABS then
+  begin
+    FFocusIdx := 1;
+    EnsureSettingsRowVisible;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+
+  if FFocusIdx = GetApplyFocusIdx then
+  begin
+    ModalResult := mrOk;
+    Exit;
+  end;
+
+  if FActiveTab = 2 then
+  begin
+    case FFocusIdx of
+      SETTINGS_CAT_IDX_LIST:
+        FFocusIdx := SETTINGS_CAT_IDX_BTNS;
+      SETTINGS_CAT_IDX_BTNS:
+        case FCatBtnIdx of
+          0:
+            begin
+              NewName := '';
+              FInput.PausePolling(True);
+              try
+                if ShowVirtualKeyboardDialog(Self, I18n.T('settings.promptNewCategory'), NewName) then
+                begin
+                  if Trim(NewName) <> '' then
+                  begin
+                    FConfig.AddTab(Trim(NewName));
+                    FSelectedTabRow := High(FConfig.Tabs);
+                    FChanged := True;
+                  end;
+                end;
+              finally
+                ActivateModalOverlayForm(Self);
+                FInput.PausePolling(False);
+              end;
+            end;
+          1:
+            if (FSelectedTabRow > 0) and (FSelectedTabRow <= High(FConfig.Tabs)) then
+            begin
+              FConfig.MoveTab(FSelectedTabRow, FSelectedTabRow - 1);
+              Dec(FSelectedTabRow);
+              FChanged := True;
+            end;
+          2:
+            if (FSelectedTabRow >= 0) and (FSelectedTabRow < High(FConfig.Tabs)) then
+            begin
+              FConfig.MoveTab(FSelectedTabRow, FSelectedTabRow + 1);
+              Inc(FSelectedTabRow);
+              FChanged := True;
+            end;
+          3:
+            if (Length(FConfig.Tabs) > 1) and (FSelectedTabRow >= 0) and (FSelectedTabRow <= High(FConfig.Tabs)) then
+            begin
+              FConfig.RemoveTab(FSelectedTabRow);
+              if FSelectedTabRow > High(FConfig.Tabs) then FSelectedTabRow := High(FConfig.Tabs);
+              FChanged := True;
+            end;
+        end;
+    end;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+
+  RowId := GetRowIdForSlot(FActiveTab, FFocusIdx - 1);
+  case RowId of
+    0:
+      begin
+        FInput.PausePolling(True);
+        try
+          if ShowFilePicker10FootDialog(
+               Self,
+               I18n.T('settings.fbTitleWallpaper'),
+               GetDefaultPicturesDir,
+               '.jpg;.jpeg;.png;.bmp;.webp',
+               PickedFile
+             ) then
+          begin
+            FConfig.Settings.WallpaperPath := CopyFileToUserAssets(PickedFile, 'wallpapers');
+            FChanged := True;
+          end;
+        finally
+          ActivateModalOverlayForm(Self);
+          FInput.PausePolling(False);
+        end;
+      end;
+    1: CycleLanguage(1);
+    2: CycleAccentColor(1);
+    3: CycleTileScale(1);
+    4: CycleDefaultBrowser(1);
+    5: CycleTargetMonitor(1);
+    6: ToggleHeaderStatus;
+    7: ToggleAutostart;
+    8: TogglePreventScreenSleep;
+    9: ToggleUiSounds;
+    10: RunFullBackup;
+    11: RunQuickRestore;
+    12: ToggleAutoCheckUpdates;
+    13: RunCheckUpdates;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.HandleNav(Sender: TObject; aAction: TNavAction);
+var
+  RowId, MaxFocus: Integer;
+begin
+  MaxFocus := GetApplyFocusIdx;
+  case aAction of
+    naPrevTab:
+      begin
+        SwitchSettingsTab(FActiveTab - 1, FFocusIdx = SETTINGS_IDX_TABS);
+        Exit;
+      end;
+    naNextTab:
+      begin
+        SwitchSettingsTab(FActiveTab + 1, FFocusIdx = SETTINGS_IDX_TABS);
+        Exit;
+      end;
+    naUp:
+      begin
+        if (FActiveTab = 2) and (FFocusIdx = SETTINGS_CAT_IDX_LIST) and (FSelectedTabRow > 0) then
+          Dec(FSelectedTabRow)
+        else if FFocusIdx > SETTINGS_IDX_TABS then
+        begin
+          Dec(FFocusIdx);
+          if (FActiveTab = 2) and (FFocusIdx = SETTINGS_CAT_IDX_LIST) and (Length(FConfig.Tabs) > 0) then
+          begin
+            if (FSelectedTabRow < 0) or (FSelectedTabRow > High(FConfig.Tabs)) then
+              FSelectedTabRow := High(FConfig.Tabs);
+          end;
+        end;
+        EnsureSettingsRowVisible;
+      end;
+    naDown:
+      begin
+        if (FActiveTab = 2) and (FFocusIdx = SETTINGS_CAT_IDX_LIST) and (FSelectedTabRow < High(FConfig.Tabs)) then
+          Inc(FSelectedTabRow)
+        else if FFocusIdx < MaxFocus then
+        begin
+          Inc(FFocusIdx);
+          if (FActiveTab = 2) and (FFocusIdx = SETTINGS_CAT_IDX_LIST) and (Length(FConfig.Tabs) > 0) then
+            FSelectedTabRow := 0;
+        end;
+        EnsureSettingsRowVisible;
+      end;
+    naLeft:
+      begin
+        if FFocusIdx = SETTINGS_IDX_TABS then
+        begin
+          SwitchSettingsTab(FActiveTab - 1, True);
+          Exit;
+        end
+        else if FActiveTab = 2 then
+        begin
+          case FFocusIdx of
+            SETTINGS_CAT_IDX_LIST: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
+            SETTINGS_CAT_IDX_BTNS: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
+          end;
+        end
+        else
+        begin
+          RowId := GetRowIdForSlot(FActiveTab, FFocusIdx - 1);
+          case RowId of
+            1: CycleLanguage(-1);
+            2: CycleAccentColor(-1);
+            3: CycleTileScale(-1);
+            4: CycleDefaultBrowser(-1);
+            5: CycleTargetMonitor(-1);
+            6: ToggleHeaderStatus;
+            7: ToggleAutostart;
+            8: TogglePreventScreenSleep;
+            9: ToggleUiSounds;
+            11: CycleRestoreChoice(-1);
+            12: ToggleAutoCheckUpdates;
+          end;
+        end;
+      end;
+    naRight:
+      begin
+        if FFocusIdx = SETTINGS_IDX_TABS then
+        begin
+          SwitchSettingsTab(FActiveTab + 1, True);
+          Exit;
+        end
+        else if FActiveTab = 2 then
+        begin
+          case FFocusIdx of
+            SETTINGS_CAT_IDX_LIST: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
+            SETTINGS_CAT_IDX_BTNS: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
+          end;
+        end
+        else
+        begin
+          RowId := GetRowIdForSlot(FActiveTab, FFocusIdx - 1);
+          case RowId of
+            1: CycleLanguage(1);
+            2: CycleAccentColor(1);
+            3: CycleTileScale(1);
+            4: CycleDefaultBrowser(1);
+            5: CycleTargetMonitor(1);
+            6: ToggleHeaderStatus;
+            7: ToggleAutostart;
+            8: TogglePreventScreenSleep;
+            9: ToggleUiSounds;
+            11: CycleRestoreChoice(1);
+            12: ToggleAutoCheckUpdates;
+          end;
+        end;
+      end;
+    naConfirm: ActivateChoice;
+    naBack: ModalResult := mrOk;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.OnKeyDownSettings(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  FInput.HandleFormKeyDown(Key, Shift);
+end;
+
+procedure TSettings10FootForm.OnMouseWheelSettings(Sender: TObject; Shift: TShiftState;
+  WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+var
+  RowCnt: Integer;
+begin
+  if FActiveTab = 2 then
+  begin
+    if (MousePos.Y >= 152) and (MousePos.Y <= 528) and (Length(FConfig.Tabs) > 0) then
+    begin
+      if (WheelDelta < 0) and (FSelectedTabRow < High(FConfig.Tabs)) then
+        Inc(FSelectedTabRow)
+      else if (WheelDelta > 0) and (FSelectedTabRow > 0) then
+        Dec(FSelectedTabRow);
+      FFocusIdx := SETTINGS_CAT_IDX_LIST;
+      Handled := True;
+      FPaintBox.Invalidate;
+    end;
+  end
+  else
+  begin
+    RowCnt := GetTabRowCount(FActiveTab);
+    if (RowCnt > SETTINGS_VIS_ROWS) and (MousePos.Y >= 116) and (MousePos.Y <= 580) then
+    begin
+      if WheelDelta < 0 then
+      begin
+        if FSettingsScroll < RowCnt - SETTINGS_VIS_ROWS then
+          Inc(FSettingsScroll);
+      end
+      else if WheelDelta > 0 then
+      begin
+        if FSettingsScroll > 0 then
+          Dec(FSettingsScroll);
+      end;
+      Handled := True;
+      FPaintBox.Invalidate;
+    end;
+  end;
+end;
+
+procedure TSettings10FootForm.OnMouseSettings(Sender: TObject; Button: TMouseButton;
+  Shift: TShiftState; X, Y: Integer);
+var
+  I, StartIdx, SlotIdx, BtnW, BtnIdx, TabW, TabIdx, RowCnt: Integer;
+begin
+  // Top navigable section tab bar (Y = 60..104, 3 tabs)
+  if (Y >= 60) and (Y <= 104) and (X >= 36) and (X <= Width - 36) then
+  begin
+    TabW := (Width - 72 - 24) div SETTINGS_TAB_COUNT;
+    TabIdx := (X - 36) div (TabW + 12);
+    if TabIdx < 0 then TabIdx := 0;
+    if TabIdx >= SETTINGS_TAB_COUNT then TabIdx := SETTINGS_TAB_COUNT - 1;
+    SwitchSettingsTab(TabIdx, True);
+    Exit;
+  end;
+
+  if FActiveTab = 2 then
+  begin
+    // Categories list (Y = 156..524, 8 slots * 46px)
+    if (Y >= 156) and (Y <= 524) and (X >= 36) and (X <= Width - 36) then
+    begin
+      StartIdx := 0;
+      if FSelectedTabRow >= SETTINGS_MAX_VIS_TABS then
+        StartIdx := FSelectedTabRow - SETTINGS_MAX_VIS_TABS + 1;
+      SlotIdx := (Y - 156) div 46;
+      I := StartIdx + SlotIdx;
+      if (I >= 0) and (I <= High(FConfig.Tabs)) then
+      begin
+        FSelectedTabRow := I;
+        FFocusIdx := SETTINGS_CAT_IDX_LIST;
+      end;
+      FPaintBox.Invalidate;
+      Exit;
+    end;
+
+    // Category action buttons bar (Y = 540..588, 4 buttons)
+    if (Y >= 540) and (Y <= 588) and (X >= 36) and (X <= Width - 36) then
+    begin
+      BtnW := (Width - 72 - 36) div 4;
+      BtnIdx := (X - 36) div (BtnW + 12);
+      if BtnIdx < 0 then BtnIdx := 0;
+      if BtnIdx > 3 then BtnIdx := 3;
+      FFocusIdx := SETTINGS_CAT_IDX_BTNS;
+      FCatBtnIdx := BtnIdx;
+      ActivateChoice;
+      Exit;
+    end;
+  end
+  else
+  begin
+    // Settings rows for Tab 0 (Appearance & Tiles) or Tab 1 (System & Updates)
+    RowCnt := GetTabRowCount(FActiveTab);
+    if (Y >= 120) and (Y <= 576) and (X >= 36) and (X <= Width - 36) then
+    begin
+      SlotIdx := (Y - 120) div 64;
+      if (SlotIdx >= 0) and (SlotIdx < SETTINGS_VIS_ROWS) then
+      begin
+        I := FSettingsScroll + SlotIdx;
+        if (I >= 0) and (I < RowCnt) then
+        begin
+          FFocusIdx := I + 1;
+          ActivateChoice;
+          Exit;
+        end;
+      end;
+    end;
+  end;
+
+  // Apply & Close button
+  if (Y >= Height - 74) and (X >= Width - 280) then
+  begin
+    FFocusIdx := GetApplyFocusIdx;
+    ActivateChoice;
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.OnPaintSettings(Sender: TObject);
+var
+  C: TCanvas;
+  FocusCol, StateCol, SwatchCol: TColor;
+  I, RowSlot, RowId, RowCnt, StartIdx, EndIdx, SlotIdx, Cnt, BtnW, TabW, BX, MonIdx: Integer;
+  R, SwR: TRect;
+  LabelTxt, ValTxt, HintTxt, CountStr, BtnLbl, ScaleCode: string;
+  TabLabels: array[0..SETTINGS_TAB_COUNT - 1] of string;
+  CatBtnLabels: array[0..3] of string;
+  AccentNameIdx: Integer;
+begin
+  C := FPaintBox.Canvas;
+  FocusCol := HexToColorDef(FConfig.Settings.AccentColorHex, RGBToColor(56, 189, 248));
+
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := $121216;
+  C.FillRect(0, 0, Width, Height);
+  C.Pen.Color := $3F3F46;
+  C.Pen.Width := 1;
+  C.RoundRect(1, 1, Width - 1, Height - 1, 20, 20);
+
+  // Header title + current compiled version
+  C.Brush.Style := bsClear;
+  C.Font.Name := 'Outfit';
+  C.Font.Size := 20;
+  C.Font.Style := [fsBold];
+  C.Font.Color := clWhite;
+  C.TextOut(36, 16, I18n.T('settings.title'));
+
+  C.Font.Size := 11;
+  C.Font.Style := [fsBold];
+  C.Font.Color := $A1A1AA;
+  BtnLbl := 'v' + NormalizeVersionStr(APP_VERSION);
+  C.TextOut(Width - 36 - C.TextWidth(BtnLbl), 24, BtnLbl);
+
+  // Top navigable section tab bar (Appearance & Tiles | System & Updates | Categories)
+  TabLabels[0] := I18n.T('settings.tabAppearance');
+  TabLabels[1] := I18n.T('settings.tabSystem');
+  TabLabels[2] := I18n.T('settings.tabCategories');
+  TabW := (Width - 72 - 24) div SETTINGS_TAB_COUNT;
+
+  for I := 0 to SETTINGS_TAB_COUNT - 1 do
+  begin
+    BX := 36 + I * (TabW + 12);
+    R := Rect(BX, 60, BX + TabW, 104);
+    C.Brush.Style := bsSolid;
+    if I = FActiveTab then
+    begin
+      if FFocusIdx = SETTINGS_IDX_TABS then
+      begin
+        C.Brush.Color := FocusCol;
+        C.Pen.Color := clWhite;
+        C.Pen.Width := 2;
+        C.Font.Color := clBlack;
+      end
+      else
+      begin
+        C.Brush.Color := $232834;
+        C.Pen.Color := FocusCol;
+        C.Pen.Width := 2;
+        C.Font.Color := clWhite;
+      end;
+    end
+    else
+    begin
+      C.Brush.Color := $1A1A22;
+      C.Pen.Color := $3F3F46;
+      C.Pen.Width := 1;
+      C.Font.Color := $A1A1AA;
+    end;
+    C.RoundRect(R, 12, 12);
+    C.Pen.Width := 1;
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    BtnLbl := TabLabels[I];
+    C.TextOut(R.Left + (TabW - C.TextWidth(BtnLbl)) div 2, R.Top + 12, BtnLbl);
+  end;
+
+  if FActiveTab = 2 then
+  begin
+    // Tab 2: Dedicated Categories Management
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    if FFocusIdx = SETTINGS_CAT_IDX_LIST then C.Font.Color := FocusCol else C.Font.Color := $D4D4D8;
+    C.TextOut(36, 124, I18n.T('settings.categoriesLabel'));
+
+    StartIdx := 0;
+    if FSelectedTabRow >= SETTINGS_MAX_VIS_TABS then
+      StartIdx := FSelectedTabRow - SETTINGS_MAX_VIS_TABS + 1;
+    EndIdx := StartIdx + SETTINGS_MAX_VIS_TABS - 1;
+    if EndIdx > High(FConfig.Tabs) then EndIdx := High(FConfig.Tabs);
+
+    for I := StartIdx to EndIdx do
+    begin
+      SlotIdx := I - StartIdx;
+      R := Rect(36, 156 + SlotIdx * 46, Width - 36, 156 + SlotIdx * 46 + 40);
+      C.Brush.Style := bsSolid;
+      if I = FSelectedTabRow then
+      begin
+        C.Brush.Color := $232834;
+        C.Pen.Color := FocusCol;
+        if FFocusIdx = SETTINGS_CAT_IDX_LIST then C.Pen.Width := 2 else C.Pen.Width := 1;
+      end
+      else
+      begin
+        C.Brush.Color := $1A1A20;
+        C.Pen.Color := $2F2F37;
+        C.Pen.Width := 1;
+      end;
+      C.RoundRect(R, 10, 10);
+      C.Pen.Width := 1;
+      C.Brush.Style := bsClear;
+      C.Font.Size := 13;
+      C.Font.Style := [fsBold];
+      C.Font.Color := clWhite;
+      Cnt := Length(FConfig.Tabs[I].Items);
+      if Cnt = 1 then
+        CountStr := I18n.Fmt('settings.itemsSingular', ['count', IntToStr(Cnt)])
+      else
+        CountStr := I18n.Fmt('settings.itemsPlural', ['count', IntToStr(Cnt)]);
+      C.TextOut(54, R.Top + 9, IntToStr(I + 1) + '.  ' + FConfig.Tabs[I].DisplayLabel + '   (' + CountStr + ')');
+    end;
+
+    // Scroll indicators for categories when > 8 categories exist
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    if StartIdx > 0 then
+    begin
+      C.Font.Color := FocusCol;
+      C.TextOut(Width - 24, 160, '^');
+    end;
+    if EndIdx < High(FConfig.Tabs) then
+    begin
+      C.Font.Color := FocusCol;
+      C.TextOut(Width - 24, 500, 'v');
+    end;
+
+    // Category action buttons (+ New | Move Up | Move Down | Delete)
+    CatBtnLabels[0] := I18n.T('settings.btnNewCategory');
+    CatBtnLabels[1] := I18n.T('settings.btnMoveUp');
+    CatBtnLabels[2] := I18n.T('settings.btnMoveDown');
+    CatBtnLabels[3] := I18n.T('settings.btnDeleteCategory');
+    BtnW := (Width - 72 - 36) div 4;
+
+    for I := 0 to 3 do
+    begin
+      BX := 36 + I * (BtnW + 12);
+      R := Rect(BX, 540, BX + BtnW, 588);
+      C.Brush.Style := bsSolid;
+      if (FFocusIdx = SETTINGS_CAT_IDX_BTNS) and (FCatBtnIdx = I) then
+      begin
+        if I = 3 then
+        begin
+          C.Brush.Color := RGBToColor(225, 29, 72);
+          C.Font.Color := clWhite;
+        end
+        else
+        begin
+          C.Brush.Color := FocusCol;
+          C.Font.Color := clBlack;
+        end;
+        C.Pen.Color := clWhite;
+        C.Pen.Width := 2;
+      end
+      else
+      begin
+        C.Brush.Color := $27272A;
+        if I = 3 then C.Font.Color := $FCA5A5 else C.Font.Color := clWhite;
+        C.Pen.Color := $52525B;
+        C.Pen.Width := 1;
+      end;
+      C.RoundRect(R, 11, 11);
+      C.Pen.Width := 1;
+      C.Brush.Style := bsClear;
+      C.Font.Size := 13;
+      C.Font.Style := [fsBold];
+      BtnLbl := CatBtnLabels[I];
+      C.TextOut(R.Left + (BtnW - C.TextWidth(BtnLbl)) div 2, R.Top + 13, BtnLbl);
+    end;
+  end
+  else
+  begin
+    // Tab 0 (Appearance & Tiles) or Tab 1 (System & Updates)
+    RowCnt := GetTabRowCount(FActiveTab);
+    for SlotIdx := 0 to SETTINGS_VIS_ROWS - 1 do
+    begin
+      RowSlot := FSettingsScroll + SlotIdx;
+      if RowSlot >= RowCnt then Break;
+      RowId := GetRowIdForSlot(FActiveTab, RowSlot);
+
+      R := Rect(36, 120 + SlotIdx * 64, Width - 36, 120 + SlotIdx * 64 + 56);
+      C.Brush.Style := bsSolid;
+      if FFocusIdx = RowSlot + 1 then
+      begin
+        C.Brush.Color := $232834;
+        C.Pen.Color := FocusCol;
+        C.Pen.Width := 2;
+      end
+      else
+      begin
+        C.Brush.Color := $1B1B22;
+        C.Pen.Color := $3F3F46;
+        C.Pen.Width := 1;
+      end;
+      C.RoundRect(R, 12, 12);
+      C.Pen.Width := 1;
+
+      LabelTxt := '';
+      ValTxt := '';
+      HintTxt := I18n.T('settings.languageSwitchHint');
+      StateCol := clWhite;
+
+      case RowId of
+        0:
+          begin
+            LabelTxt := I18n.T('settings.wallpaperLabel');
+            ValTxt := FConfig.Settings.WallpaperPath;
+            HintTxt := I18n.T('settings.browseImage');
+          end;
+        1:
+          begin
+            LabelTxt := I18n.T('settings.languageLabel');
+            if (LowerCase(Trim(FConfig.Settings.Language)) = '') or (LowerCase(Trim(FConfig.Settings.Language)) = 'auto') then
+              ValTxt := I18n.Fmt('settings.languageActiveAuto', ['lang', I18n.T('languages.' + I18n.ActiveLanguage)])
+            else
+              ValTxt := I18n.T('languages.' + I18n.ActiveLanguage);
+          end;
+        2:
+          begin
+            LabelTxt := I18n.T('settings.accentColorLabel');
+            AccentNameIdx := -1;
+            for I := 0 to SETTINGS_ACCENT_COUNT - 1 do
+              if LowerCase(Trim(FConfig.Settings.AccentColorHex)) = SETTINGS_ACCENT_HEX[I] then
+                AccentNameIdx := I;
+            if AccentNameIdx >= 0 then
+              ValTxt := SETTINGS_ACCENT_NAMES[AccentNameIdx] + '  (' + UpperCase(FConfig.Settings.AccentColorHex) + ')'
+            else
+              ValTxt := UpperCase(FConfig.Settings.AccentColorHex);
+          end;
+        3:
+          begin
+            LabelTxt := I18n.T('settings.tileScaleLabel');
+            ScaleCode := LowerCase(Trim(FConfig.Settings.TileScale));
+            if ScaleCode = 'small' then ValTxt := I18n.T('settings.tileScaleSmall')
+            else if ScaleCode = 'large' then ValTxt := I18n.T('settings.tileScaleLarge')
+            else ValTxt := I18n.T('settings.tileScaleMedium');
+          end;
+        4:
+          begin
+            LabelTxt := I18n.T('settings.defaultBrowserLabel');
+            if (Length(FBrowsers) > 0) and (FBrowserIdx >= 0) and (FBrowserIdx <= High(FBrowsers)) then
+              ValTxt := FBrowsers[FBrowserIdx].Name
+            else
+              ValTxt := FConfig.Settings.DefaultPwaBrowser;
+          end;
+        5:
+          begin
+            LabelTxt := I18n.T('settings.monitorLabel');
+            MonIdx := FConfig.Settings.TargetMonitorIndex;
+            if (MonIdx < 0) or (MonIdx >= Screen.MonitorCount) then
+              ValTxt := I18n.T('settings.monitorAuto')
+            else
+              ValTxt := I18n.Fmt('settings.monitorItem', [
+                'idx', IntToStr(MonIdx + 1),
+                'w', IntToStr(Screen.Monitors[MonIdx].Width),
+                'h', IntToStr(Screen.Monitors[MonIdx].Height)
+              ]);
+          end;
+        6:
+          begin
+            LabelTxt := I18n.T('settings.headerStatusLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.ShowHeaderStatus then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        7:
+          begin
+            LabelTxt := I18n.T('settings.autostartLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FStartOnBoot then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        8:
+          begin
+            LabelTxt := I18n.T('settings.preventSleepLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.PreventScreenSleep then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        9:
+          begin
+            LabelTxt := I18n.T('settings.uiSoundsLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.UiSoundsEnabled then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        10:
+          begin
+            LabelTxt := I18n.T('settings.backupLabel');
+            {$IFDEF WINDOWS}
+            ValTxt := I18n.Fmt('settings.backupValue', ['fmt', 'ZIP', 'count', IntToStr(Length(FBackups))]);
+            {$ELSE}
+            ValTxt := I18n.Fmt('settings.backupValue', ['fmt', 'TAR.GZ', 'count', IntToStr(Length(FBackups))]);
+            {$ENDIF}
+            HintTxt := I18n.T('settings.backupHint');
+            StateCol := RGBToColor(56, 189, 248);
+          end;
+        11:
+          begin
+            LabelTxt := I18n.T('settings.restoreLabel');
+            HintTxt := I18n.T('settings.restoreHint');
+            if (FBackupSelIdx >= 0) and (FBackupSelIdx < Length(FBackups)) then
+            begin
+              if FBackupSelIdx = 0 then
+                ValTxt := I18n.Fmt('settings.restoreLatestTag', ['name', ExtractFileName(FBackups[0])])
+              else
+                ValTxt := ExtractFileName(FBackups[FBackupSelIdx]);
+              StateCol := RGBToColor(251, 191, 36);
+            end
+            else
+            begin
+              ValTxt := I18n.T('settings.restoreBrowse');
+              StateCol := clWhite;
+            end;
+          end;
+        12:
+          begin
+            LabelTxt := I18n.T('settings.autoUpdatesLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.AutoCheckUpdates then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        13:
+          begin
+            LabelTxt := I18n.T('settings.checkUpdatesLabel');
+            HintTxt := I18n.T('settings.checkUpdatesHint');
+            if FUpdateInfo.Success and FUpdateInfo.UpdateAvailable then
+            begin
+              ValTxt := I18n.Fmt('settings.updateAvailableVal', ['ver', FUpdateInfo.LatestVersion]);
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := I18n.Fmt('settings.currentVersionVal', ['ver', NormalizeVersionStr(APP_VERSION)]);
+              StateCol := RGBToColor(56, 189, 248);
+            end;
+          end;
+      end;
+
+      C.Brush.Style := bsClear;
+      C.Font.Size := 10;
+      C.Font.Style := [];
+      C.Font.Color := $A1A1AA;
+      C.TextOut(54, R.Top + 7, LabelTxt);
+
+      C.Font.Size := 13;
+      C.Font.Style := [fsBold];
+      if RowId = 2 then
+      begin
+        SwatchCol := HexToColorDef(FConfig.Settings.AccentColorHex, FocusCol);
+        SwR := Rect(54, R.Top + 28, 74, R.Top + 46);
+        C.Brush.Style := bsSolid;
+        C.Brush.Color := SwatchCol;
+        C.Pen.Color := clWhite;
+        C.RoundRect(SwR, 5, 5);
+        C.Brush.Style := bsClear;
+        C.Font.Color := clWhite;
+        C.TextOut(84, R.Top + 26, ValTxt);
+      end
+      else
+      begin
+        C.Font.Color := StateCol;
+        C.TextOut(54, R.Top + 26, ValTxt);
+      end;
+
+      C.Font.Size := 11;
+      C.Font.Style := [fsBold];
+      C.Font.Color := FocusCol;
+      C.TextOut(Width - 54 - C.TextWidth(HintTxt), R.Top + 19, HintTxt);
+    end;
+
+    // Scroll indicators for settings viewport when rows exceed SETTINGS_VIS_ROWS
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    if FSettingsScroll > 0 then
+    begin
+      C.Font.Color := FocusCol;
+      C.TextOut(Width - 24, 124, '^');
+    end;
+    if FSettingsScroll + SETTINGS_VIS_ROWS < RowCnt then
+    begin
+      C.Font.Color := FocusCol;
+      C.TextOut(Width - 24, 542, 'v');
+    end;
+  end;
+
+  // Footer navigation hint + Apply & Close button
+  C.Brush.Style := bsClear;
+  C.Font.Size := 10;
+  C.Font.Style := [];
+  C.Font.Color := $A1A1AA;
+  C.TextOut(36, Height - 56, I18n.T('settings.tabNavHint'));
+
+  C.Brush.Style := bsSolid;
+  if FFocusIdx = GetApplyFocusIdx then
+  begin
+    C.Brush.Color := FocusCol;
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 2;
+    C.Font.Color := clBlack;
+  end
+  else
+  begin
+    C.Brush.Color := clWhite;
+    C.Pen.Color := clWhite;
+    C.Pen.Width := 1;
+    C.Font.Color := clBlack;
+  end;
+  C.RoundRect(Width - 280, Height - 74, Width - 36, Height - 24, 12, 12);
+  C.Pen.Width := 1;
+  C.Brush.Style := bsClear;
+  C.Font.Size := 14;
+  C.Font.Style := [fsBold];
+  BtnLbl := I18n.T('settings.btnApplyClose');
+  C.TextOut(Width - 280 + (244 - C.TextWidth(BtnLbl)) div 2, Height - 60, BtnLbl);
+end;
+
+function ShowSettingsAndTabsDialog(
+  AOwner: TComponent;
+  Config: TLauncherConfig;
+  const AInitialUpdateInfo: TUpdateCheckInfo;
+  out ExitAppRequested: Boolean
+): Boolean;
+var
+  F: TSettings10FootForm;
+begin
+  ExitAppRequested := False;
+  F := TSettings10FootForm.Create10Foot(AOwner, Config, AInitialUpdateInfo);
+  try
+    ShowModalOverOwner(AOwner, F);
+    Result := F.Changed;
+    ExitAppRequested := F.ExitAppRequested;
+  finally
+    F.Free;
+  end;
+end;
+
+end.

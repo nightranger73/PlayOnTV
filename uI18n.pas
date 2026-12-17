@@ -491,6 +491,10 @@ begin
   SetTranslation('settings.checkUpdatesHint', '[Enter: Check Now]');
   SetTranslation('settings.currentVersionVal', 'Current version: v{ver}');
   SetTranslation('settings.updateAvailableVal', 'Update available: v{ver}!');
+  SetTranslation('settings.tabAppearance', 'Appearance & Tiles');
+  SetTranslation('settings.tabSystem', 'System & Updates');
+  SetTranslation('settings.tabCategories', 'Categories');
+  SetTranslation('settings.tabNavHint', '[Q/E · LB/RB] Section   [Arrows/D-Pad] Navigate   [Enter/(A)] Change   [Esc/(B)] Close');
 
   SetTranslation('update.headerBadge', 'Update v{ver} [U]');
   SetTranslation('update.toastAvailable', 'New PlayOnTV v{ver} available! Press [U] or open Settings to update.');

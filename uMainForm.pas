@@ -14,19 +14,10 @@ interface
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
   LCLType, IntfGraphics, GraphType, FPImage,
-  uTypes, uInputManager, uAppDiscovery, uSystemPower, uConfigDialog, uI18n;
+  uTypes, uInputManager, uAppDiscovery, uSystemPower, uScreenInhibit, uUiAudio,
+  uConfigDialog, uI18n, uMainHelpers;
 
 type
-  TBentoPlacement = record
-    Index: Integer;
-    Col: Integer;
-    Row: Integer;
-    ColSpan: Integer;
-    RowSpan: Integer;
-    IsAddTile: Boolean;
-  end;
-  TBentoPlacementArray = array of TBentoPlacement;
-
   TMainForm = class(TForm)
     PaintBoxUI: TPaintBox;
     ProcessMonitorTimer: TTimer;
@@ -116,6 +107,12 @@ type
     FTabRects: array of TRect;
     FAddCatRect, FSettingsRect, FExitRect, FDesignBadgeRect, FUpdateBadgeRect: TRect;
     FStartupTick: QWord;
+    FLaunchedViaAutostart: Boolean;
+    FStartupFocusGuardActive: Boolean;
+    FStartupFocusGuardUntilTick: QWord;
+    FLastStartupFocusRetryTick: QWord;
+    FStartupFocusReclaimedLogged: Boolean;
+    FStartupFocusTimer: TTimer;
     FUpdateCheckStarted: Boolean;
     FUpdateCheckThread: TUpdateCheckThread;
     FUpdateInfo: TUpdateCheckInfo;
@@ -123,10 +120,8 @@ type
     function GetUiScale: Double;
     function Sc(aPx: Integer): Integer;
     function ScF(aFontPt: Integer): Integer;
-    function BlendRgbColor(aColA, aColB: TColor; aWeightA: Double): TColor;
     procedure PlaySfx(aKind: TUISoundKind);
     procedure ResetScrollAndFocusAnim(aSnapScroll: Boolean);
-    function CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
     function GetTileSize: Integer;
     function GetTileGap: Integer;
     function GetTileIconSize: Integer;
@@ -136,7 +131,6 @@ type
     function GetTileGlassBitmap(ColSpan, RowSpan: Integer): TBitmap;
     procedure RebuildTileGlassIfNeeded;
     procedure ApplyTargetMonitorBounds;
-    procedure DrawOutlinedText(aCanvas: TCanvas; aX, aY: Integer; const aText: string; aTextColor: TColor = clWhite);
     procedure DrawFolderCategoryIcon(aCanvas: TCanvas; const aIconR: TRect; const aIconKey: string; aAccentCol: TColor);
     procedure DrawSingleTile(aCanvas: TCanvas; const aP: TBentoPlacement; const aBaseR: TRect;
       aIsSelected: Boolean; aTileSz, aTileGp, aIconSz, aTitleFontSz, aIconTopPad, aTitleBottomOff: Integer;
@@ -163,6 +157,8 @@ type
     procedure LaunchSelected;
     procedure CompleteDeferredMinimize(aFocusExternalWnd: PtrUInt);
     procedure RestoreLauncherToForeground;
+    procedure StartupFocusTimerTimer(Sender: TObject);
+    procedure CancelStartupFocusGuard;
     procedure HandleActivateSignalIfPresent;
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
@@ -214,26 +210,6 @@ begin
   if Result < 8 then Result := 8;
 end;
 
-function TMainForm.BlendRgbColor(aColA, aColB: TColor; aWeightA: Double): TColor;
-var
-  R1, G1, B1, R2, G2, B2: Byte;
-  W1, W2: Double;
-  RR, GG, BB: Integer;
-begin
-  W1 := aWeightA;
-  if W1 < 0.0 then W1 := 0.0
-  else if W1 > 1.0 then W1 := 1.0;
-  W2 := 1.0 - W1;
-  RedGreenBlue(ColorToRGB(aColA), R1, G1, B1);
-  RedGreenBlue(ColorToRGB(aColB), R2, G2, B2);
-  RR := Round(R1 * W1 + R2 * W2);
-  GG := Round(G1 * W1 + G2 * W2);
-  BB := Round(B1 * W1 + B2 * W2);
-  if RR < 0 then RR := 0 else if RR > 255 then RR := 255;
-  if GG < 0 then GG := 0 else if GG > 255 then GG := 255;
-  if BB < 0 then BB := 0 else if BB > 255 then BB := 255;
-  Result := RGBToColor(Byte(RR), Byte(GG), Byte(BB));
-end;
 
 procedure TMainForm.PlaySfx(aKind: TUISoundKind);
 begin
@@ -479,129 +455,9 @@ begin
   end;
 end;
 
-// Generates an alpha-blended rounded rectangle bitmap for translucent UI cards.
-// Caller owns the returned TBitmap (returns nil if dimensions are invalid).
-function TMainForm.CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
-var
-  Img: TLazIntfImage;
-  Desc: TRawImageDescription;
-  X, Y, DX, DY, EffRadius, EffAlpha: Integer;
-  Inside: Boolean;
-  FPCol, TransCol: TFPColor;
-  RCol, GCol, BCol: Byte;
-begin
-  Result := nil;
-  if (aW <= 0) or (aH <= 0) then Exit;
-
-  EffRadius := aRadius;
-  if EffRadius < 0 then EffRadius := 0;
-  EffAlpha := aAlphaPct;
-  if EffAlpha < 0 then EffAlpha := 0
-  else if EffAlpha > 100 then EffAlpha := 100;
-
-  Result := TBitmap.Create;
-  Img := nil;
-  try
-    try
-      Img := TLazIntfImage.Create(0, 0);
-      Desc.Init_BPP32_B8G8R8A8_BIO_TTB(aW, aH);
-      Img.DataDescription := Desc;
-      Img.CreateData;
-
-      RedGreenBlue(ColorToRGB(aCol), RCol, GCol, BCol);
-      FPCol.Red := RCol shl 8;
-      FPCol.Green := GCol shl 8;
-      FPCol.Blue := BCol shl 8;
-      FPCol.Alpha := Round((EffAlpha / 100) * $FFFF);
-      TransCol.Red := 0;
-      TransCol.Green := 0;
-      TransCol.Blue := 0;
-      TransCol.Alpha := 0;
-
-      for Y := 0 to aH - 1 do
-        for X := 0 to aW - 1 do
-        begin
-          Inside := True;
-          if EffRadius > 0 then
-          begin
-            if (X < EffRadius) and (Y < EffRadius) then
-            begin DX := EffRadius - X; DY := EffRadius - Y; Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end
-            else if (X >= aW - EffRadius) and (Y < EffRadius) then
-            begin DX := X - (aW - 1 - EffRadius); DY := EffRadius - Y; Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end
-            else if (X < EffRadius) and (Y >= aH - EffRadius) then
-            begin DX := EffRadius - X; DY := Y - (aH - 1 - EffRadius); Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end
-            else if (X >= aW - EffRadius) and (Y >= aH - EffRadius) then
-            begin DX := X - (aW - 1 - EffRadius); DY := Y - (aH - 1 - EffRadius); Inside := DX * DX + DY * DY <= EffRadius * EffRadius; end;
-          end;
-
-          if Inside then Img.Colors[X, Y] := FPCol
-          else Img.Colors[X, Y] := TransCol;
-        end;
-
-      Result.LoadFromIntfImage(Img);
-    finally
-      Img.Free;
-    end;
-  except
-    FreeAndNil(Result);
-    raise;
-  end;
-end;
-
-procedure TMainForm.DrawOutlinedText(aCanvas: TCanvas; aX, aY: Integer; const aText: string; aTextColor: TColor = clWhite);
-begin
-  aCanvas.Brush.Style := bsClear;
-  aCanvas.Font.Color := clBlack;
-  aCanvas.TextOut(aX - 1, aY, aText);
-  aCanvas.TextOut(aX + 1, aY, aText);
-  aCanvas.TextOut(aX, aY - 1, aText);
-  aCanvas.TextOut(aX, aY + 1, aText);
-  aCanvas.TextOut(aX + 1, aY + 1, aText);
-  aCanvas.Font.Color := aTextColor;
-  aCanvas.TextOut(aX, aY, aText);
-end;
-
 procedure TMainForm.DrawFolderCategoryIcon(aCanvas: TCanvas; const aIconR: TRect; const aIconKey: string; aAccentCol: TColor);
-var
-  TabR, BodyR: TRect;
-  TagGlyph: string;
-  IconW, PadX: Integer;
 begin
-  IconW := aIconR.Right - aIconR.Left;
-  PadX := (IconW * 9) div 100;
-  if PadX < 6 then PadX := 6;
-  TabR := Rect(aIconR.Left + PadX, aIconR.Top + (IconW * 12) div 100, aIconR.Left + (IconW * 45) div 100, aIconR.Top + (IconW * 30) div 100);
-  BodyR := Rect(aIconR.Left + PadX, aIconR.Top + (IconW * 22) div 100, aIconR.Right - PadX, aIconR.Bottom - PadX);
-
-  aCanvas.Brush.Style := bsSolid;
-  aCanvas.Brush.Color := aAccentCol;
-  aCanvas.Pen.Style := psClear;
-  aCanvas.RoundRect(TabR, Sc(8), Sc(8));
-  aCanvas.RoundRect(BodyR, Sc(14), Sc(14));
-  aCanvas.Pen.Style := psSolid;
-
-  TagGlyph := 'DIR';
-  if Pos('movies', aIconKey) > 0 then TagGlyph := 'MOVIE'
-  else if Pos('series', aIconKey) > 0 then TagGlyph := 'TV'
-  else if Pos('games', aIconKey) > 0 then TagGlyph := 'GAME'
-  else if Pos('retro', aIconKey) > 0 then TagGlyph := 'EMU'
-  else if Pos('music', aIconKey) > 0 then TagGlyph := 'MUS'
-  else if Pos('sports', aIconKey) > 0 then TagGlyph := 'SPRT'
-  else if Pos('kids', aIconKey) > 0 then TagGlyph := 'KIDS'
-  else if Pos('social', aIconKey) > 0 then TagGlyph := 'CHAT'
-  else if Pos('news', aIconKey) > 0 then TagGlyph := 'NEWS'
-  else if Pos('photos', aIconKey) > 0 then TagGlyph := 'PHOTO'
-  else if Pos('tools', aIconKey) > 0 then TagGlyph := 'TOOL';
-
-  aCanvas.Font.Size := ScF(16);
-  aCanvas.Font.Style := [fsBold];
-  DrawOutlinedText(
-    aCanvas,
-    BodyR.Left + ((BodyR.Right - BodyR.Left) - aCanvas.TextWidth(TagGlyph)) div 2,
-    BodyR.Top + ((BodyR.Bottom - BodyR.Top) - aCanvas.TextHeight(TagGlyph)) div 2,
-    TagGlyph,
-    clWhite
-  );
+  DrawFolderCategoryIconScaled(aCanvas, aIconR, aIconKey, aAccentCol, Sc(8), Sc(14), ScF(16));
 end;
 
 procedure TMainForm.FormCreate(Sender: TObject);
@@ -726,6 +582,15 @@ begin
   FToastIsError := False;
   FToastExpireTick := 0;
   FStartupTick := GetTickCount64;
+  FLaunchedViaAutostart := WasLaunchedViaAutostart;
+  FStartupFocusGuardActive := False;
+  FStartupFocusGuardUntilTick := 0;
+  FLastStartupFocusRetryTick := 0;
+  FStartupFocusReclaimedLogged := False;
+  FStartupFocusTimer := TTimer.Create(Self);
+  FStartupFocusTimer.Enabled := False;
+  FStartupFocusTimer.Interval := 350;
+  FStartupFocusTimer.OnTimer := @StartupFocusTimerTimer;
   FUpdateCheckStarted := False;
   FUpdateCheckThread := nil;
   FUpdateInfo := Default(TUpdateCheckInfo);
@@ -748,10 +613,47 @@ begin
 end;
 
 procedure TMainForm.FormShow(Sender: TObject);
+var
+  MonL, MonT, MonW, MonH: Integer;
+  GuardMs: QWord;
 begin
   ApplyTargetMonitorBounds;
+  if (FLastMonW > 0) and (FLastMonH > 0) then
+  begin
+    MonL := FLastMonL;
+    MonT := FLastMonT;
+    MonW := FLastMonW;
+    MonH := FLastMonH;
+  end
+  else
+  begin
+    MonL := Left;
+    MonT := Top;
+    MonW := Width;
+    MonH := Height;
+  end;
+  {$IFDEF WINDOWS}
+  if HandleAllocated then
+    RestoreLauncherWindowToForeground(PtrUInt(Handle), MonL, MonT, MonW, MonH);
+  {$ELSE}
+  RestoreLauncherWindowToForeground(0, MonL, MonT, MonW, MonH);
+  {$ENDIF}
+  Application.BringToFront;
+  BringToFront;
   if CanFocus then SetFocus;
   FInputMgr.PausePolling(False);
+
+  // Arm timed startup focus guard (15s on OS autostart, 8s on normal launch) so late-starting
+  // system/tray apps cannot steal foreground focus right after boot.
+  if FLaunchedViaAutostart then
+    GuardMs := 15000
+  else
+    GuardMs := 8000;
+  FStartupFocusGuardActive := True;
+  FStartupFocusGuardUntilTick := GetTickCount64 + GuardMs;
+  FLastStartupFocusRetryTick := 0;
+  if Assigned(FStartupFocusTimer) then
+    FStartupFocusTimer.Enabled := True;
 end;
 
 procedure TMainForm.FormDeactivate(Sender: TObject);
@@ -837,6 +739,7 @@ begin
   if Assigned(ClockTimer) then ClockTimer.Enabled := False;
   if Assigned(ProcessMonitorTimer) then ProcessMonitorTimer.Enabled := False;
   if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := False;
+  if Assigned(FStartupFocusTimer) then FStartupFocusTimer.Enabled := False;
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
   SetScreenSaverInhibit(False);
 
@@ -1132,182 +1035,20 @@ end;
 
 function TMainForm.ComputeBentoLayout(Cols: Integer; out TotalRows: Integer): TBentoPlacementArray;
 var
-  Occupied: array of array of Boolean;
-  TotalItems, TotalCount, I, C, R, CS, RS, DR, DC, NeedRows, OldLen, RowIdx: Integer;
-  Fits, Placed: Boolean;
-  Item: TLauncherItem;
-
-  procedure EnsureGridRows(CountNeeded: Integer);
-  var
-    K, J: Integer;
-  begin
-    if CountNeeded <= Length(Occupied) then Exit;
-    OldLen := Length(Occupied);
-    SetLength(Occupied, CountNeeded);
-    for K := OldLen to CountNeeded - 1 do
-    begin
-      SetLength(Occupied[K], Cols);
-      for J := 0 to Cols - 1 do
-        Occupied[K][J] := False;
-    end;
-  end;
-
+  Sizes: array of string;
+  TotalItems, I: Integer;
 begin
-  if Cols < 1 then Cols := 1;
   TotalItems := GetCurrentItemsCount;
-  if FDesignMode then
-    TotalCount := TotalItems + 1
-  else
-    TotalCount := TotalItems;
-
-  if TotalCount <= 0 then
-  begin
-    SetLength(Result, 0);
-    TotalRows := 1;
-    Exit;
-  end;
-
-  SetLength(Result, TotalCount);
-  SetLength(Occupied, 0);
-  TotalRows := 1;
-
-  for I := 0 to TotalCount - 1 do
-  begin
-    if I < TotalItems then
-    begin
-      Item := GetCurrentItem(I);
-      GetTileSpan(Item.TileSize, CS, RS);
-      if CS > Cols then CS := Cols;
-    end
-    else
-    begin
-      CS := 1;
-      RS := 1;
-    end;
-
-    Placed := False;
-    R := 0;
-    while not Placed do
-    begin
-      NeedRows := R + RS;
-      EnsureGridRows(NeedRows);
-      for C := 0 to Cols - CS do
-      begin
-        Fits := True;
-        for DR := 0 to RS - 1 do
-        begin
-          for DC := 0 to CS - 1 do
-          begin
-            if Occupied[R + DR][C + DC] then
-            begin
-              Fits := False;
-              Break;
-            end;
-          end;
-          if not Fits then Break;
-        end;
-
-        if Fits then
-        begin
-          for DR := 0 to RS - 1 do
-            for DC := 0 to CS - 1 do
-              Occupied[R + DR][C + DC] := True;
-
-          Result[I].Index := I;
-          Result[I].Col := C;
-          Result[I].Row := R;
-          Result[I].ColSpan := CS;
-          Result[I].RowSpan := RS;
-          Result[I].IsAddTile := FDesignMode and (I = TotalItems);
-          RowIdx := R + RS;
-          if RowIdx > TotalRows then TotalRows := RowIdx;
-          Placed := True;
-          Break;
-        end;
-      end;
-      if not Placed then Inc(R);
-    end;
-  end;
+  SetLength(Sizes, TotalItems);
+  for I := 0 to TotalItems - 1 do
+    Sizes[I] := GetCurrentItem(I).TileSize;
+  Result := ComputeBentoLayoutForSizes(Sizes, Cols, FDesignMode, TotalRows);
 end;
 
 function TMainForm.FindSpatialNeighbor(const Placements: TBentoPlacementArray;
   CurrentIdx: Integer; Dir: TNavAction): Integer;
-var
-  Cur, Cand: TBentoPlacement;
-  I, BestIdx: Integer;
-  CurCx, CurCy, CandCx, CandCy, PrimaryDist, SecondaryDist, Score, BestScore: Double;
-  HasOverlap: Boolean;
 begin
-  Result := CurrentIdx;
-  if Length(Placements) = 0 then
-  begin
-    if Dir = naUp then Exit(-1);
-    Exit;
-  end;
-  if (CurrentIdx < 0) or (CurrentIdx > High(Placements)) then Exit;
-  Cur := Placements[CurrentIdx];
-
-  if (Dir = naUp) and (Cur.Row = 0) then
-    Exit(-1);
-
-  CurCx := Cur.Col + Cur.ColSpan * 0.5;
-  CurCy := Cur.Row + Cur.RowSpan * 0.5;
-  BestIdx := CurrentIdx;
-  BestScore := 1.0e18;
-
-  for I := 0 to High(Placements) do
-  begin
-    if I = CurrentIdx then Continue;
-    Cand := Placements[I];
-    CandCx := Cand.Col + Cand.ColSpan * 0.5;
-    CandCy := Cand.Row + Cand.RowSpan * 0.5;
-
-    case Dir of
-      naRight:
-        begin
-          if Cand.Col < Cur.Col + Cur.ColSpan then Continue;
-          PrimaryDist := Cand.Col - (Cur.Col + Cur.ColSpan);
-          SecondaryDist := Abs(CandCy - CurCy);
-          HasOverlap := (Cand.Row < Cur.Row + Cur.RowSpan) and (Cand.Row + Cand.RowSpan > Cur.Row);
-        end;
-      naLeft:
-        begin
-          if Cand.Col + Cand.ColSpan > Cur.Col then Continue;
-          PrimaryDist := Cur.Col - (Cand.Col + Cand.ColSpan);
-          SecondaryDist := Abs(CandCy - CurCy);
-          HasOverlap := (Cand.Row < Cur.Row + Cur.RowSpan) and (Cand.Row + Cand.RowSpan > Cur.Row);
-        end;
-      naDown:
-        begin
-          if Cand.Row < Cur.Row + Cur.RowSpan then Continue;
-          PrimaryDist := Cand.Row - (Cur.Row + Cur.RowSpan);
-          SecondaryDist := Abs(CandCx - CurCx);
-          HasOverlap := (Cand.Col < Cur.Col + Cur.ColSpan) and (Cand.Col + Cand.ColSpan > Cur.Col);
-        end;
-      naUp:
-        begin
-          if Cand.Row + Cand.RowSpan > Cur.Row then Continue;
-          PrimaryDist := Cur.Row - (Cand.Row + Cand.RowSpan);
-          SecondaryDist := Abs(CandCx - CurCx);
-          HasOverlap := (Cand.Col < Cur.Col + Cur.ColSpan) and (Cand.Col + Cand.ColSpan > Cur.Col);
-        end;
-      else
-        Continue;
-    end;
-
-    if HasOverlap then
-      Score := PrimaryDist * 10.0 + SecondaryDist * 2.0
-    else
-      Score := 1000.0 + PrimaryDist * 10.0 + SecondaryDist * 5.0;
-
-    if Score < BestScore then
-    begin
-      BestScore := Score;
-      BestIdx := I;
-    end;
-  end;
-
-  Result := BestIdx;
+  Result := FindBentoSpatialNeighbor(Placements, CurrentIdx, Dir);
 end;
 
 procedure TMainForm.EnsureSelectedRowVisible;
@@ -1514,6 +1255,7 @@ var
   Item: TLauncherItem;
   IsNew, DeleteReq: Boolean;
 begin
+  CancelStartupFocusGuard;
   IsNew := not aEditSelected;
   if aEditSelected and (FSelectedTileIndex < GetCurrentItemsCount) then
     Item := GetCurrentItem(FSelectedTileIndex)
@@ -1555,6 +1297,7 @@ procedure TMainForm.OpenSettingsDialog;
 var
   ReqExit: Boolean;
 begin
+  CancelStartupFocusGuard;
   ReqExit := False;
   FReorderMode := False;
   FInputMgr.PausePolling(True);
@@ -2149,6 +1892,7 @@ begin
   FTrackedExternalWnd := 0;
   FTrackedExternalPid := 0;
   FShellWndLostTick := 0;
+  CancelStartupFocusGuard;
   FLaunchTick := GetTickCount64;
   FLastSharedCheckTick := FLaunchTick;
 
@@ -2267,6 +2011,64 @@ begin
   BringToFront;
   if CanFocus then SetFocus;
   PaintBoxUI.Invalidate;
+end;
+
+procedure TMainForm.CancelStartupFocusGuard;
+begin
+  FStartupFocusGuardActive := False;
+  if Assigned(FStartupFocusTimer) then
+    FStartupFocusTimer.Enabled := False;
+end;
+
+procedure TMainForm.StartupFocusTimerTimer(Sender: TObject);
+var
+  NowTick: QWord;
+  HasFocus: Boolean;
+begin
+  if not FStartupFocusGuardActive then
+  begin
+    CancelStartupFocusGuard;
+    Exit;
+  end;
+
+  NowTick := GetTickCount64;
+  if NowTick >= FStartupFocusGuardUntilTick then
+  begin
+    CancelStartupFocusGuard;
+    Exit;
+  end;
+
+  // Never fight external apps launched by the user, open PlayOnTV dialogs, or intentional minimize
+  if FVirtualKeyboardOpen or FShowPowerOverlay or
+     FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
+     Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa or
+     (WindowState = wsMinimized) or
+     ((Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Self)) then
+  begin
+    CancelStartupFocusGuard;
+    Exit;
+  end;
+
+  {$IFDEF WINDOWS}
+  HasFocus := Active and HandleAllocated and IsLauncherWindowForeground(PtrUInt(Handle));
+  {$ELSE}
+  if Trim(GetEnvironmentVariable('DISPLAY')) <> '' then
+    HasFocus := Active and IsLauncherWindowForeground(0)
+  else
+    HasFocus := Active;
+  {$ENDIF}
+
+  if (not HasFocus) and ((FLastStartupFocusRetryTick = 0) or (NowTick - FLastStartupFocusRetryTick >= 650)) then
+  begin
+    FLastStartupFocusRetryTick := NowTick;
+    RestoreLauncherToForeground;
+    FInputMgr.PausePolling(False);
+    if not FStartupFocusReclaimedLogged then
+    begin
+      FStartupFocusReclaimedLogged := True;
+      LogDiag('INFO', 'Startup focus guard reclaimed foreground focus');
+    end;
+  end;
 end;
 
 // Handles a secondary PlayOnTV launch signaling this primary instance to come to foreground.
@@ -2964,30 +2766,23 @@ begin
   TileW := R.Right - R.Left;
   TileH := R.Bottom - R.Top;
 
-  // Console-style multi-ring soft outer glow behind the selected tile
+  // Subtle, refined outer glow behind the selected tile
   if aIsSelected then
   begin
     if FReorderMode then GlowBaseCol := aReorderCol else GlowBaseCol := aFocusCol;
     Pulse := 0.5 + 0.5 * Sin(FGlowPhase);
     aCanvas.Brush.Style := bsClear;
 
-    GlowR := Rect(R.Left - Sc(6), R.Top - Sc(6), R.Right + Sc(6), R.Bottom + Sc(6));
-    aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, RGBToColor(14, 14, 20), 0.24 + 0.12 * Pulse);
-    aCanvas.Pen.Width := Sc(3);
-    if aCanvas.Pen.Width < 2 then aCanvas.Pen.Width := 2;
-    aCanvas.RoundRect(GlowR, RadTile + Sc(5), RadTile + Sc(5));
-
-    GlowR := Rect(R.Left - Sc(4), R.Top - Sc(4), R.Right + Sc(4), R.Bottom + Sc(4));
-    aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, RGBToColor(16, 16, 22), 0.48 + 0.16 * Pulse);
-    aCanvas.Pen.Width := Sc(3);
-    if aCanvas.Pen.Width < 2 then aCanvas.Pen.Width := 2;
+    GlowR := Rect(R.Left - Sc(3), R.Top - Sc(3), R.Right + Sc(3), R.Bottom + Sc(3));
+    aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, RGBToColor(14, 14, 20), 0.16 + 0.08 * Pulse);
+    aCanvas.Pen.Width := Sc(2);
+    if aCanvas.Pen.Width < 1 then aCanvas.Pen.Width := 1;
     aCanvas.RoundRect(GlowR, RadTile + Sc(3), RadTile + Sc(3));
 
-    GlowR := Rect(R.Left - Sc(2), R.Top - Sc(2), R.Right + Sc(2), R.Bottom + Sc(2));
-    aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, clWhite, 0.72 + 0.14 * Pulse);
-    aCanvas.Pen.Width := Sc(2);
-    if aCanvas.Pen.Width < 2 then aCanvas.Pen.Width := 2;
-    aCanvas.RoundRect(GlowR, RadTile + Sc(2), RadTile + Sc(2));
+    GlowR := Rect(R.Left - Sc(1), R.Top - Sc(1), R.Right + Sc(1), R.Bottom + Sc(1));
+    aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, RGBToColor(24, 24, 32), 0.42 + 0.10 * Pulse);
+    aCanvas.Pen.Width := 1;
+    aCanvas.RoundRect(GlowR, RadTile + Sc(1), RadTile + Sc(1));
   end;
 
   if aP.IsAddTile then
@@ -3024,16 +2819,14 @@ begin
     if aIsSelected then
     begin
       aCanvas.Pen.Color := aFocusCol;
-      BorderW := Sc(4);
-      if BorderW < 3 then BorderW := 3;
+      BorderW := Sc(2);
+      if BorderW < 2 then BorderW := 2;
       aCanvas.Pen.Width := BorderW;
     end
     else
     begin
       aCanvas.Pen.Color := $52525B;
-      BorderW := Sc(2);
-      if BorderW < 2 then BorderW := 2;
-      aCanvas.Pen.Width := BorderW;
+      aCanvas.Pen.Width := 1;
     end;
     aCanvas.RoundRect(R, RadTile, RadTile);
     Exit;
@@ -3160,7 +2953,7 @@ begin
     DrawOutlinedText(aCanvas, TextX, R.Bottom - aTitleBottomOff, DisplayTitle, clWhite);
   end;
 
-  // Tile border (accent focus ring / amber reorder ring / subtle resting border)
+  // Tile border (slim accent focus ring / amber reorder ring / subtle resting border)
   aCanvas.Brush.Style := bsClear;
   if aIsSelected then
   begin
@@ -3168,16 +2961,14 @@ begin
       aCanvas.Pen.Color := aReorderCol
     else
       aCanvas.Pen.Color := aFocusCol;
-    BorderW := Sc(4);
-    if BorderW < 3 then BorderW := 3;
+    BorderW := Sc(2);
+    if BorderW < 2 then BorderW := 2;
     aCanvas.Pen.Width := BorderW;
   end
   else
   begin
     aCanvas.Pen.Color := $52525B;
-    BorderW := Sc(2);
-    if BorderW < 1 then BorderW := 1;
-    aCanvas.Pen.Width := BorderW;
+    aCanvas.Pen.Width := 1;
   end;
   aCanvas.RoundRect(R, RadTile, RadTile);
 end;
