@@ -783,6 +783,7 @@ begin
   FPaintBox.Invalidate;
   Application.ProcessMessages;
 
+  FPwaURL := NormalizePwaUrl(FPwaURL);
   CacheDir := GetUserDataDir + 'assets' + PathDelim + 'pwa_icons';
   FetchedPath := FetchPWAIconForUrl(FPwaURL, CacheDir);
   if FetchedPath <> '' then
@@ -1291,6 +1292,25 @@ function ShowItemEditorDialog(
   IsNew: Boolean;
   out DeleteRequested: Boolean
 ): Boolean;
+  function MatchesSavedBrowser(const CandidateExe, SavedBrowser: string): Boolean;
+  var
+    LowCand, LowSaved, CandBase, SavedBase: string;
+  begin
+    LowCand := LowerCase(Trim(CandidateExe));
+    LowSaved := LowerCase(Trim(SavedBrowser));
+    if (LowCand = '') or (LowSaved = '') then Exit(False);
+    if LowCand = LowSaved then Exit(True);
+    CandBase := ChangeFileExt(ExtractFileName(LowCand), '');
+    SavedBase := ChangeFileExt(ExtractFileName(LowSaved), '');
+    if (CandBase <> '') and (CandBase = SavedBase) then Exit(True);
+    if (SavedBase = 'chromium') and (Pos('chromium', LowCand) > 0) then Exit(True);
+    if (SavedBase = 'chrome') and (Pos('chrome', LowCand) > 0) then Exit(True);
+    if (SavedBase = 'firefox') and (Pos('firefox', LowCand) > 0) then Exit(True);
+    if (SavedBase = 'brave') and (Pos('brave', LowCand) > 0) then Exit(True);
+    if ((SavedBase = 'edge') or (SavedBase = 'msedge')) and (Pos('edge', LowCand) > 0) then Exit(True);
+    Result := False;
+  end;
+
 var
   F: TItemEditor10FootForm;
   I: Integer;
@@ -1312,8 +1332,11 @@ begin
             F.FUrlIcon := Item.IconPath;
             F.FPwaIsolatedProfile := Item.PwaIsolatedProfile;
             for I := 0 to High(F.FBrowsers) do
-              if LowerCase(F.FBrowsers[I].Executable) = LowerCase(Item.PwaBrowser) then
+              if MatchesSavedBrowser(F.FBrowsers[I].Executable, Item.PwaBrowser) then
+              begin
                 F.FBrowserIdx := I;
+                Break;
+              end;
             if Item.InputPolicy = ipSuspendInput then F.FUrlPolicyIdx := 1 else F.FUrlPolicyIdx := 0;
           end;
         likSubmenu:
@@ -1360,10 +1383,10 @@ begin
             Item.Kind := likPWA;
             Item.Title := Trim(F.FUrlTitle);
             if Item.Title = '' then Item.Title := I18n.T('main.defaultWebAppTitle');
-            Item.PwaURL := Trim(F.FPwaURL);
+            Item.PwaURL := NormalizePwaUrl(F.FPwaURL);
             if (F.FBrowserIdx >= 0) and (F.FBrowserIdx <= High(F.FBrowsers)) then
               Item.PwaBrowser := F.FBrowsers[F.FBrowserIdx].Executable
-            else
+            else if Trim(Item.PwaBrowser) = '' then
               Item.PwaBrowser := 'chromium';
             Item.PwaIsolatedProfile := F.FPwaIsolatedProfile;
             Item.Command := Item.PwaBrowser;

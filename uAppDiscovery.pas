@@ -359,7 +359,10 @@ end;
       if (LowTok = '%u') or (LowTok = '%f') or (LowTok = '%i') or
          (LowTok = '%c') or (LowTok = '%k') or (LowTok = '%d') or
          (LowTok = '%n') or (LowTok = '%v') or (LowTok = '%m') or
-         (LowTok = '@@u') or (LowTok = '@@') then
+         (LowTok = '@@u') or (LowTok = '@@') or
+         (LowTok = '--file-forwarding') or (LowTok = '--new-window') or
+         (LowTok = '--private-window') or (LowTok = '--incognito') or
+         (LowTok = '--no-remote') then
       begin
         Tok := '';
         Exit;
@@ -404,6 +407,21 @@ end;
 
       if Tokens.Count = 0 then Exit;
       FirstTok := Tokens[0];
+      // Skip CLI browsers, shell wrappers, and desktop URL dispatchers
+      if (LowerCase(ExtractFileName(FirstTok)) = 'sh') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'bash') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'dash') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'lynx') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'links') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'elinks') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'w3m') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'xdg-open') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'kfmclient') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'exo-open') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'gnome-open') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'yelp') or
+         (LowerCase(ExtractFileName(FirstTok)) = 'torbrowser-launcher') then
+        Exit;
       if Pos('/', FirstTok) > 0 then
         ExeOk := FileExists(FirstTok)
       else
@@ -457,8 +475,46 @@ end;
     end;
   end;
 
+  function BrowserPriorityRank(const B: TDiscoveredBrowser): Integer;
+  var
+    LowCmd: string;
+    IsPwaEngine: Boolean;
+  begin
+    LowCmd := LowerCase(B.Executable);
+    IsPwaEngine :=
+      (Pos('chrom', LowCmd) > 0) or (Pos('brave', LowCmd) > 0) or
+      (Pos('edge', LowCmd) > 0) or (Pos('vivaldi', LowCmd) > 0) or
+      (Pos('opera', LowCmd) > 0) or (Pos('thorium', LowCmd) > 0) or
+      (Pos('firefox', LowCmd) > 0) or (Pos('librewolf', LowCmd) > 0) or
+      (Pos('floorp', LowCmd) > 0) or (Pos('waterfox', LowCmd) > 0) or
+      (Pos('zen', LowCmd) > 0);
+    if B.IsDefault and IsPwaEngine then Result := 0
+    else if IsPwaEngine then Result := 1
+    else if B.IsDefault then Result := 2
+    else Result := 3;
+  end;
+
+  procedure ProbePathBrowser(const ALabel, AExeName: string);
+  var
+    FoundPath: string;
+    J: Integer;
+    LowFound, LowBase: string;
+  begin
+    FoundPath := FindDefaultExecutablePath(AExeName);
+    if FoundPath = '' then Exit;
+    LowFound := LowerCase(FoundPath);
+    LowBase := LowerCase(ExtractFileName(FoundPath));
+    for J := 0 to Count - 1 do
+    begin
+      if (LowerCase(Result[J].Executable) = LowFound) or
+         (LowerCase(ExtractFileName(Result[J].Executable)) = LowBase) then
+        Exit;
+    end;
+    AddBrowser(ALabel, FoundPath, False);
+  end;
+
 var
-  K: Integer;
+  K, M: Integer;
   DefOut, HomeDir: string;
   HasDefault: Boolean;
   Proc: TProcess;
@@ -477,6 +533,7 @@ begin
       Proc.Parameters.Add('get');
       Proc.Parameters.Add('default-web-browser');
       Proc.Options := [poWaitOnExit, poUsePipes, poNoConsole];
+      SanitizeAppImageChildEnvironment(Proc);
       Proc.Execute;
       SL.LoadFromStream(Proc.Output);
       DefOut := LowerCase(Trim(SL.Text));
@@ -499,21 +556,30 @@ begin
   ScanLinuxBrowsersDir('/var/lib/flatpak/exports/share/applications', DefOut);
   ScanLinuxBrowsersDir('/var/lib/snapd/desktop/applications', DefOut);
 
+  // Also probe standard native PATH browsers in case .desktop entries were missing or minimal
+  ProbePathBrowser('Chromium', 'chromium');
+  ProbePathBrowser('Chromium', 'chromium-browser');
+  ProbePathBrowser('Google Chrome', 'google-chrome-stable');
+  ProbePathBrowser('Google Chrome', 'google-chrome');
+  ProbePathBrowser('Brave', 'brave-browser');
+  ProbePathBrowser('Microsoft Edge', 'microsoft-edge');
+  ProbePathBrowser('Vivaldi', 'vivaldi');
+  ProbePathBrowser('Firefox', 'firefox');
+  ProbePathBrowser('Firefox ESR', 'firefox-esr');
+
+  // Stable-sort so default Chromium/Gecko browsers always come first (never Konqueror/Epiphany)
+  for K := 0 to High(Result) - 1 do
+    for M := K + 1 to High(Result) do
+      if BrowserPriorityRank(Result[M]) < BrowserPriorityRank(Result[K]) then
+      begin
+        Tmp := Result[K];
+        Result[K] := Result[M];
+        Result[M] := Tmp;
+      end;
+
   HasDefault := False;
   for K := 0 to High(Result) do
-  begin
-    if Result[K].IsDefault then
-    begin
-      HasDefault := True;
-      if K > 0 then
-      begin
-        Tmp := Result[0];
-        Result[0] := Result[K];
-        Result[K] := Tmp;
-      end;
-      Break;
-    end;
-  end;
+    if Result[K].IsDefault then HasDefault := True;
   if (not HasDefault) and (Length(Result) > 0) then
     Result[0].IsDefault := True;
 end;

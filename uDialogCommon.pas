@@ -251,19 +251,25 @@ type
     FChild: TForm;
     FPrevHostResize: TNotifyEvent;
     FChildKeyDown: TKeyEvent;
+    FChildUtf8Key: TUTF8KeyPressEvent;
     FChildMouseWheel: TMouseWheelEvent;
     FInKeyDispatch: Boolean;
+    FInUtf8Dispatch: Boolean;
     procedure DispatchKeyDown(var Key: Word; Shift: TShiftState);
+    procedure DispatchUtf8Key(var UTF8Key: TUTF8Char);
   public
     constructor Create(
       aRootHost, aChild: TForm;
       aPrevHostResize: TNotifyEvent;
       aChildKeyDown: TKeyEvent;
+      aChildUtf8Key: TUTF8KeyPressEvent;
       aChildMouseWheel: TMouseWheelEvent
     );
     procedure CenterChild;
     procedure HandleHostKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HandleChildKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure HandleHostUtf8Key(Sender: TObject; var UTF8Key: TUTF8Char);
+    procedure HandleChildUtf8Key(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure HandleHostMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure HandleHostResize(Sender: TObject);
   end;
@@ -272,6 +278,7 @@ constructor TEmbeddedModalBridge.Create(
   aRootHost, aChild: TForm;
   aPrevHostResize: TNotifyEvent;
   aChildKeyDown: TKeyEvent;
+  aChildUtf8Key: TUTF8KeyPressEvent;
   aChildMouseWheel: TMouseWheelEvent
 );
 begin
@@ -280,8 +287,10 @@ begin
   FChild := aChild;
   FPrevHostResize := aPrevHostResize;
   FChildKeyDown := aChildKeyDown;
+  FChildUtf8Key := aChildUtf8Key;
   FChildMouseWheel := aChildMouseWheel;
   FInKeyDispatch := False;
+  FInUtf8Dispatch := False;
 end;
 
 procedure TEmbeddedModalBridge.CenterChild;
@@ -329,6 +338,29 @@ begin
   DispatchKeyDown(Key, Shift);
 end;
 
+procedure TEmbeddedModalBridge.DispatchUtf8Key(var UTF8Key: TUTF8Char);
+begin
+  if (UTF8Key = '') or FInUtf8Dispatch or (not Assigned(FChild)) then Exit;
+  FInUtf8Dispatch := True;
+  try
+    if Assigned(FChildUtf8Key) then
+      FChildUtf8Key(FChild, UTF8Key);
+    UTF8Key := '';
+  finally
+    FInUtf8Dispatch := False;
+  end;
+end;
+
+procedure TEmbeddedModalBridge.HandleHostUtf8Key(Sender: TObject; var UTF8Key: TUTF8Char);
+begin
+  DispatchUtf8Key(UTF8Key);
+end;
+
+procedure TEmbeddedModalBridge.HandleChildUtf8Key(Sender: TObject; var UTF8Key: TUTF8Char);
+begin
+  DispatchUtf8Key(UTF8Key);
+end;
+
 procedure TEmbeddedModalBridge.HandleHostMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
 begin
   if Assigned(FChild) and Assigned(FChildMouseWheel) then
@@ -350,6 +382,7 @@ function ShowModalOverOwner(aOwner: TComponent; aChild: TForm): TModalResult;
 var
   OwnerForm, RootHost: TForm;
   PrevHostKeyDown, PrevChildKeyDown: TKeyEvent;
+  PrevHostUtf8Key, PrevChildUtf8Key: TUTF8KeyPressEvent;
   PrevHostMouseWheel: TMouseWheelEvent;
   PrevHostResize: TNotifyEvent;
   PrevHostKeyPreview: Boolean;
@@ -376,10 +409,12 @@ begin
      (RootHost.ClientWidth >= 320) and (RootHost.ClientHeight >= 220) then
   begin
     PrevHostKeyDown := RootHost.OnKeyDown;
+    PrevHostUtf8Key := RootHost.OnUTF8KeyPress;
     PrevHostKeyPreview := RootHost.KeyPreview;
     PrevHostMouseWheel := RootHost.OnMouseWheel;
     PrevHostResize := RootHost.OnResize;
     PrevChildKeyDown := aChild.OnKeyDown;
+    PrevChildUtf8Key := aChild.OnUTF8KeyPress;
 
     // Disable background controls on RootHost (TPaintBox still paints the dimmed UI behind aChild)
     SetLength(DisabledCtrls, 0);
@@ -396,12 +431,13 @@ begin
     end;
 
     Bridge := TEmbeddedModalBridge.Create(
-      RootHost, aChild, PrevHostResize, PrevChildKeyDown, aChild.OnMouseWheel
+      RootHost, aChild, PrevHostResize, PrevChildKeyDown, PrevChildUtf8Key, aChild.OnMouseWheel
     );
     Inc(GEmbeddedModalDepth);
     try
       RootHost.KeyPreview := True;
       RootHost.OnKeyDown := @Bridge.HandleHostKeyDown;
+      RootHost.OnUTF8KeyPress := @Bridge.HandleHostUtf8Key;
       RootHost.OnMouseWheel := @Bridge.HandleHostMouseWheel;
       RootHost.OnResize := @Bridge.HandleHostResize;
 
@@ -413,6 +449,7 @@ begin
       aChild.Position := poDesigned;
       aChild.ModalResult := mrNone;
       aChild.OnKeyDown := @Bridge.HandleChildKeyDown;
+      aChild.OnUTF8KeyPress := @Bridge.HandleChildUtf8Key;
 
       aChild.Parent := RootHost;
       Bridge.CenterChild;
@@ -442,10 +479,12 @@ begin
       if GEmbeddedModalDepth > 0 then
         Dec(GEmbeddedModalDepth);
       aChild.OnKeyDown := PrevChildKeyDown;
+      aChild.OnUTF8KeyPress := PrevChildUtf8Key;
       aChild.Visible := False;
       aChild.Parent := nil;
 
       RootHost.OnKeyDown := PrevHostKeyDown;
+      RootHost.OnUTF8KeyPress := PrevHostUtf8Key;
       RootHost.KeyPreview := PrevHostKeyPreview;
       RootHost.OnMouseWheel := PrevHostMouseWheel;
       RootHost.OnResize := PrevHostResize;
@@ -1091,7 +1130,10 @@ begin
   if FPhysicalTypingMode then Exit;
   FPhysicalTypingMode := True;
   Height := 210;
-  Top := (Screen.Height - Height) div 2;
+  if Assigned(Parent) then
+    Top := (Parent.ClientHeight - Height) div 2
+  else
+    Top := (Screen.Height - Height) div 2;
   FPaintBox.Invalidate;
 end;
 
@@ -1100,7 +1142,10 @@ begin
   if not FPhysicalTypingMode then Exit;
   FPhysicalTypingMode := False;
   Height := 530;
-  Top := (Screen.Height - Height) div 2;
+  if Assigned(Parent) then
+    Top := (Parent.ClientHeight - Height) div 2
+  else
+    Top := (Screen.Height - Height) div 2;
   FPaintBox.Invalidate;
 end;
 

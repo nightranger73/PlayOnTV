@@ -28,6 +28,7 @@ type
 function AcquireSingleInstanceLock: Boolean;
 procedure ReleaseSingleInstanceLock;
 
+function NormalizePwaUrl(const RawUrl: string): string;
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
   const DefaultBrowser: string
@@ -441,6 +442,18 @@ begin
 end;
 {$ENDIF}
 
+function NormalizePwaUrl(const RawUrl: string): string;
+var
+  S, LowS: string;
+begin
+  S := StringReplace(StringReplace(Trim(RawUrl), #13, '', [rfReplaceAll]), #10, '', [rfReplaceAll]);
+  if S = '' then Exit('');
+  LowS := LowerCase(S);
+  if (Pos('://', LowS) = 0) and (Pos('about:', LowS) <> 1) and (Pos('file:', LowS) <> 1) then
+    S := 'https://' + S;
+  Result := S;
+end;
+
 function IsGeckoBrowserCmd(const Browser: string): Boolean;
 var
   LowB: string;
@@ -450,7 +463,67 @@ begin
             (Pos('librewolf', LowB) > 0) or
             (Pos('floorp', LowB) > 0) or
             (Pos('waterfox', LowB) > 0) or
-            (Pos('zen', LowB) > 0);
+            (Pos('zen', LowB) > 0) or
+            (Pos('mullvad', LowB) > 0) or
+            (Pos('icecat', LowB) > 0);
+end;
+
+function IsChromiumBrowserCmd(const Browser: string): Boolean;
+var
+  LowB: string;
+begin
+  LowB := LowerCase(Browser);
+  Result := (Pos('chrom', LowB) > 0) or
+            (Pos('brave', LowB) > 0) or
+            (Pos('edge', LowB) > 0) or
+            (Pos('vivaldi', LowB) > 0) or
+            (Pos('opera', LowB) > 0) or
+            (Pos('thorium', LowB) > 0) or
+            (Pos('iridium', LowB) > 0) or
+            (Pos('helium', LowB) > 0) or
+            (Pos('cromite', LowB) > 0);
+end;
+
+function IsSnapBrowserCmd(const BrowserExe, RawPref: string): Boolean;
+{$IFNDEF WINDOWS}
+var
+  FS: TFileStream;
+  Buf: AnsiString;
+  N: Integer;
+{$ENDIF}
+begin
+  Result := (Pos('/snap/', LowerCase(BrowserExe)) > 0) or
+            (Pos('/snap/', LowerCase(RawPref)) > 0) or
+            (Pos('snap run', LowerCase(RawPref)) > 0) or
+            (Pos('snapd', LowerCase(RawPref)) > 0);
+  {$IFNDEF WINDOWS}
+  // Ubuntu/Mint ship /usr/bin/firefox and /usr/bin/chromium as tiny shell wrappers that exec /snap/bin/...
+  if (not Result) and (BrowserExe <> '') and FileExists(BrowserExe) then
+  begin
+    try
+      FS := TFileStream.Create(BrowserExe, fmOpenRead or fmShareDenyNone);
+      try
+        if (FS.Size > 4) and (FS.Size <= 8192) then
+        begin
+          SetLength(Buf, FS.Size);
+          N := FS.Read(Buf[1], FS.Size);
+          if N > 0 then
+          begin
+            SetLength(Buf, N);
+            if (Copy(Buf, 1, 2) = '#!') and
+               ((Pos('/snap/', LowerCase(string(Buf))) > 0) or
+                (Pos('snap run', LowerCase(string(Buf))) > 0) or
+                (Pos('snap/bin', LowerCase(string(Buf))) > 0)) then
+              Result := True;
+          end;
+        end;
+      finally
+        FS.Free;
+      end;
+    except
+    end;
+  end;
+  {$ENDIF}
 end;
 
 function IsWaylandSession: Boolean;
@@ -1384,6 +1457,16 @@ function ResolvePwaBrowserCmd(
   OutParams: TStrings
 ): string;
 
+  function ShouldSkipStaleBrowserParam(const Tok: string): Boolean;
+  var
+    LowT: string;
+  begin
+    LowT := LowerCase(Trim(Tok));
+    Result := (LowT = '--file-forwarding') or (LowT = '@@u') or (LowT = '@@') or
+              (LowT = '%u') or (LowT = '%f') or (LowT = '--new-window') or
+              (LowT = '--private-window') or (LowT = '--incognito');
+  end;
+
   function TryResolveCandidate(const RawCand: string): string;
   var
     TmpParams: TStringList;
@@ -1401,7 +1484,8 @@ function ResolvePwaBrowserCmd(
         Result := ExeTok;
         if Assigned(OutParams) then
           for I := 0 to TmpParams.Count - 1 do
-            OutParams.Add(TmpParams[I]);
+            if not ShouldSkipStaleBrowserParam(TmpParams[I]) then
+              OutParams.Add(TmpParams[I]);
         Exit;
       end;
       Found := FindDefaultExecutablePath(ExeTok);
@@ -1414,7 +1498,8 @@ function ResolvePwaBrowserCmd(
         Result := Found;
         if Assigned(OutParams) then
           for I := 0 to TmpParams.Count - 1 do
-            OutParams.Add(TmpParams[I]);
+            if not ShouldSkipStaleBrowserParam(TmpParams[I]) then
+              OutParams.Add(TmpParams[I]);
       end;
     finally
       TmpParams.Free;
@@ -1546,8 +1631,9 @@ function LaunchItemAndWaitGuard(
   const DefaultBrowser: string
 ): TProcess;
 var
-  BrowserExe, WorkDir, ProfileDir: string;
-  IsFlatpak, IsShellAppsFolder: Boolean;
+  BrowserExe, WorkDir, ProfileDir, LaunchUrl, BrowserHint, ParamDump: string;
+  IsFlatpak, IsSnap, IsSandboxed, IsShellAppsFolder: Boolean;
+  PIdx: Integer;
 begin
   Result := nil;
   if Item = nil then Exit;
@@ -1561,15 +1647,22 @@ begin
   try
     if Item.Kind = likPWA then
     begin
+      LaunchUrl := NormalizePwaUrl(Item.PwaURL);
+      if LaunchUrl = '' then
+        raise Exception.Create('Empty PWA URL');
+
       BrowserExe := ResolvePwaBrowserCmd(Item.PwaBrowser, DefaultBrowser, Result.Parameters);
       Result.Executable := BrowserExe;
       IsFlatpak := (Pos('flatpak', LowerCase(BrowserExe)) > 0) or
                    (Pos('flatpak', LowerCase(Item.PwaBrowser)) > 0) or
                    ((Trim(Item.PwaBrowser) = '') and (Pos('flatpak', LowerCase(DefaultBrowser)) > 0));
+      IsSnap := IsSnapBrowserCmd(BrowserExe, Item.PwaBrowser);
+      IsSandboxed := IsFlatpak or IsSnap;
+      BrowserHint := BrowserExe + ' ' + Result.Parameters.Text;
 
-      if IsGeckoBrowserCmd(BrowserExe + ' ' + Result.Parameters.Text) then
+      if IsGeckoBrowserCmd(BrowserHint) then
       begin
-        if (not IsFlatpak) and Item.PwaIsolatedProfile then
+        if (not IsSandboxed) and Item.PwaIsolatedProfile then
         begin
           ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
           Result.Parameters.Add('--no-remote');
@@ -1579,11 +1672,11 @@ begin
         else
           Result.Parameters.Add('--new-window');
         Result.Parameters.Add('--kiosk');
-        Result.Parameters.Add(Item.PwaURL);
+        Result.Parameters.Add(LaunchUrl);
       end
-      else
+      else if IsChromiumBrowserCmd(BrowserHint) then
       begin
-        if (not IsFlatpak) and Item.PwaIsolatedProfile then
+        if (not IsSandboxed) and Item.PwaIsolatedProfile then
         begin
           ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
           Result.Parameters.Add('--user-data-dir=' + ProfileDir);
@@ -1591,9 +1684,22 @@ begin
           Result.Parameters.Add('--no-first-run');
           Result.Parameters.Add('--no-default-browser-check');
         end;
-        Result.Parameters.Add('--app=' + Item.PwaURL);
+        Result.Parameters.Add('--app=' + LaunchUrl);
         Result.Parameters.Add('--start-fullscreen');
+      end
+      else
+      begin
+        // Other GUI browsers (e.g. Epiphany, Falkon, Konqueror): pass URL cleanly without Chromium-only flags
+        Result.Parameters.Add(LaunchUrl);
       end;
+
+      ParamDump := '';
+      for PIdx := 0 to Result.Parameters.Count - 1 do
+      begin
+        if PIdx > 0 then ParamDump := ParamDump + ' ';
+        ParamDump := ParamDump + Result.Parameters[PIdx];
+      end;
+      LogDiag('INFO', 'PWA launch cmd: ' + Result.Executable + ' ' + ParamDump);
     end
     else
     begin
