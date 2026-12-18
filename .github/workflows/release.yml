@@ -228,7 +228,37 @@ jobs:
           if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
             lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
           fi
-          lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+          if ! lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi; then
+            echo "Prebuilt LCL/Qt6 units out of sync with FPC ($(fpc -iV)); rebuilding Lazarus packages for Qt6..."
+            LAZDIR="/usr/lib64/lazarus"
+            if [ -f "$LAZDIR/packager/registration/fcl.lpk" ]; then
+              rm -rf "$LAZDIR/packager/units/x86_64-linux"/*
+              lazbuild -B --widgetset=qt6 "$LAZDIR/packager/registration/fcl.lpk"
+            fi
+            if [ -f "$LAZDIR/components/lazutils/lazutils.lpk" ]; then
+              rm -rf "$LAZDIR/components/lazutils/lib/x86_64-linux"/*
+              lazbuild -B --widgetset=qt6 "$LAZDIR/components/lazutils/lazutils.lpk"
+            fi
+            if [ -f "$LAZDIR/components/freetype/freetypelaz.lpk" ] || [ -f "$LAZDIR/components/freetype/lazfreetype.lpk" ]; then
+              rm -rf "$LAZDIR/components/freetype/lib/x86_64-linux"/*
+              if [ -f "$LAZDIR/components/freetype/freetypelaz.lpk" ]; then
+                lazbuild -B --widgetset=qt6 "$LAZDIR/components/freetype/freetypelaz.lpk"
+              fi
+              if [ -f "$LAZDIR/components/freetype/lazfreetype.lpk" ]; then
+                lazbuild -B --widgetset=qt6 "$LAZDIR/components/freetype/lazfreetype.lpk"
+              fi
+            fi
+            if [ -f "$LAZDIR/lcl/lclbase.lpk" ]; then
+              rm -f "$LAZDIR/lcl/units/x86_64-linux"/*.ppu "$LAZDIR/lcl/units/x86_64-linux"/*.o "$LAZDIR/lcl/units/x86_64-linux"/*.compiled
+              lazbuild -B --widgetset=qt6 "$LAZDIR/lcl/lclbase.lpk"
+            fi
+            if [ -f "$LAZDIR/lcl/interfaces/lcl.lpk" ]; then
+              rm -rf "$LAZDIR/lcl/units/x86_64-linux/qt6"/*
+              lazbuild -B --widgetset=qt6 "$LAZDIR/lcl/interfaces/lcl.lpk"
+            fi
+            rm -rf lib/x86_64-linux
+            lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+          fi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
           for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md; do
@@ -255,6 +285,7 @@ jobs:
         run: |
           zypper --non-interactive refresh
           zypper --non-interactive install -y lazarus fpc qt6-base-devel libX11-devel rpm-build desktop-file-utils gcc tar gzip make
+          zypper --non-interactive install -y lazarus-src || true
           zypper --non-interactive install -y libQt6Pas-devel || zypper --non-interactive install -y qt6pas-devel
           zypper --non-interactive install -y lazarus-lcl-qt6 \
             || zypper --non-interactive install -y lcl-qt6 \
@@ -268,7 +299,37 @@ jobs:
           if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
             lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
           fi
-          lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+          if ! lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi; then
+            echo "Prebuilt LCL/Qt6 units out of sync with FPC ($(fpc -iV)); rebuilding Lazarus packages for Qt6..."
+            LAZDIR="/usr/lib64/lazarus"
+            if [ -f "$LAZDIR/packager/registration/fcl.lpk" ]; then
+              rm -rf "$LAZDIR/packager/units/x86_64-linux"/*
+              lazbuild -B --widgetset=qt6 "$LAZDIR/packager/registration/fcl.lpk"
+            fi
+            if [ -f "$LAZDIR/components/lazutils/lazutils.lpk" ]; then
+              rm -rf "$LAZDIR/components/lazutils/lib/x86_64-linux"/*
+              lazbuild -B --widgetset=qt6 "$LAZDIR/components/lazutils/lazutils.lpk"
+            fi
+            if [ -f "$LAZDIR/components/freetype/freetypelaz.lpk" ] || [ -f "$LAZDIR/components/freetype/lazfreetype.lpk" ]; then
+              rm -rf "$LAZDIR/components/freetype/lib/x86_64-linux"/*
+              if [ -f "$LAZDIR/components/freetype/freetypelaz.lpk" ]; then
+                lazbuild -B --widgetset=qt6 "$LAZDIR/components/freetype/freetypelaz.lpk"
+              fi
+              if [ -f "$LAZDIR/components/freetype/lazfreetype.lpk" ]; then
+                lazbuild -B --widgetset=qt6 "$LAZDIR/components/freetype/lazfreetype.lpk"
+              fi
+            fi
+            if [ -f "$LAZDIR/lcl/lclbase.lpk" ]; then
+              rm -f "$LAZDIR/lcl/units/x86_64-linux"/*.ppu "$LAZDIR/lcl/units/x86_64-linux"/*.o "$LAZDIR/lcl/units/x86_64-linux"/*.compiled
+              lazbuild -B --widgetset=qt6 "$LAZDIR/lcl/lclbase.lpk"
+            fi
+            if [ -f "$LAZDIR/lcl/interfaces/lcl.lpk" ]; then
+              rm -rf "$LAZDIR/lcl/units/x86_64-linux/qt6"/*
+              lazbuild -B --widgetset=qt6 "$LAZDIR/lcl/interfaces/lcl.lpk"
+            fi
+            rm -rf lib/x86_64-linux
+            lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+          fi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
           for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md; do
