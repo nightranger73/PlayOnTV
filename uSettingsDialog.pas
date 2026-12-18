@@ -1,9 +1,9 @@
 { ============================================================================
   uSettingsDialog.pas
   10-foot 3-tab Settings & Categories dialog (TSettings10FootForm):
-    - Tab 0: Appearance & Tiles (wallpaper, accent, tile scale, monitor, header, language)
+    - Tab 0: Appearance & Tiles (layout mode, side rail style, wallpaper, accent, tile scale, monitor, header, language)
     - Tab 1: System & Updates (browser, autostart, sleep inhibit, audio, backup/restore, updates)
-    - Tab 2: Categories (add, rename, reorder, delete main dashboard tabs)
+    - Tab 2: Categories (add, change icon, reorder, delete main dashboard tabs)
   ============================================================================ }
 unit uSettingsDialog;
 
@@ -13,7 +13,7 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
-  uTypes, uInputManager, uAppDiscovery, uI18n, uSystemPower, uBackupManager, uUiAudio,
+  uTypes, uMainHelpers, uInputManager, uAppDiscovery, uI18n, uSystemPower, uBackupManager, uUiAudio,
   uDialogCommon, uFilePickerDialog, uUpdateDialog;
 
 function ShowSettingsAndTabsDialog(
@@ -39,7 +39,7 @@ type
     FFocusIdx: Integer; // 0: Top tab bar; Tab 0/1: 1..RowCount rows, RowCount+1 Apply; Tab 2: 1 list, 2 buttons, 3 Apply
     FSettingsScroll: Integer;
     FSelectedTabRow: Integer;
-    FCatBtnIdx: Integer; // 0: + New, 1: Move Up, 2: Move Down, 3: Delete
+    FCatBtnIdx: Integer; // 0: + New, 1: Icon, 2: Move Up, 3: Move Down, 4: Delete
     FBackups: TBackupFileList;
     FBackupSelIdx: Integer; // 0..High(FBackups): saved archive, Length(FBackups): Browse archive...
     FUpdateInfo: TUpdateCheckInfo;
@@ -50,6 +50,8 @@ type
     procedure SwitchSettingsTab(ANewTab: Integer; AKeepTabBarFocus: Boolean);
     procedure RefreshBackupsList;
     procedure SyncBrowserIndex;
+    procedure CycleLayoutModeSetting(Delta: Integer);
+    procedure CycleSelectedTabIcon(Delta: Integer);
     procedure CycleLanguage(Delta: Integer);
     procedure CycleAccentColor(Delta: Integer);
     procedure CycleTileScale(Delta: Integer);
@@ -102,14 +104,15 @@ const
   SETTINGS_MAX_VIS_TABS = 8;
 
   // Row IDs per section tab (maps cleanly to each setting handler)
-  SETTINGS_TAB0_COUNT = 6;
+  SETTINGS_TAB0_COUNT = 7;
   SETTINGS_TAB0_ROWS: array[0..SETTINGS_TAB0_COUNT - 1] of Integer = (
-    0, // Wallpaper
-    2, // Accent Color
-    3, // Tile Grid Size
-    5, // Target TV Monitor
-    6, // Header Status Indicators
-    1  // Interface Language
+    14, // Launcher Layout Mode (Bento / Android TV / Side Rail)
+    0,  // Wallpaper
+    2,  // Accent Color
+    3,  // Tile Grid Size
+    5,  // Target TV Monitor
+    6,  // Header Status Indicators
+    1   // Interface Language
   );
   SETTINGS_TAB1_COUNT = 8;
   SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
@@ -145,6 +148,7 @@ begin
   RefreshBackupsList;
 
   ConfigureModalOverlayForm(Self, AOwner);
+  Caption := I18n.T('settings.title');
   Width := 960;
   Height := 700;
   Color := $121216;
@@ -267,6 +271,21 @@ begin
   FBackups := ListAvailableBackups;
   if FBackupSelIdx > Length(FBackups) then
     FBackupSelIdx := 0;
+end;
+
+procedure TSettings10FootForm.CycleLayoutModeSetting(Delta: Integer);
+begin
+  FConfig.Settings.LayoutMode := CycleLayoutMode(FConfig.Settings.LayoutMode, Delta);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleSelectedTabIcon(Delta: Integer);
+begin
+  if (FSelectedTabRow < 0) or (FSelectedTabRow > High(FConfig.Tabs)) then Exit;
+  FConfig.Tabs[FSelectedTabRow].IconId := CycleCategoryIconId(FConfig.Tabs[FSelectedTabRow].ResolvedIconId, Delta);
+  FChanged := True;
+  FPaintBox.Invalidate;
 end;
 
 procedure TSettings10FootForm.CycleLanguage(Delta: Integer);
@@ -598,20 +617,22 @@ begin
               end;
             end;
           1:
+            CycleSelectedTabIcon(1);
+          2:
             if (FSelectedTabRow > 0) and (FSelectedTabRow <= High(FConfig.Tabs)) then
             begin
               FConfig.MoveTab(FSelectedTabRow, FSelectedTabRow - 1);
               Dec(FSelectedTabRow);
               FChanged := True;
             end;
-          2:
+          3:
             if (FSelectedTabRow >= 0) and (FSelectedTabRow < High(FConfig.Tabs)) then
             begin
               FConfig.MoveTab(FSelectedTabRow, FSelectedTabRow + 1);
               Inc(FSelectedTabRow);
               FChanged := True;
             end;
-          3:
+          4:
             if (Length(FConfig.Tabs) > 1) and (FSelectedTabRow >= 0) and (FSelectedTabRow <= High(FConfig.Tabs)) then
             begin
               FConfig.RemoveTab(FSelectedTabRow);
@@ -659,6 +680,7 @@ begin
     11: RunQuickRestore;
     12: ToggleAutoCheckUpdates;
     13: RunCheckUpdates;
+    14: CycleLayoutModeSetting(1);
   end;
   FPaintBox.Invalidate;
 end;
@@ -716,7 +738,7 @@ begin
         else if FActiveTab = 2 then
         begin
           case FFocusIdx of
-            SETTINGS_CAT_IDX_LIST: if FSelectedTabRow > 0 then Dec(FSelectedTabRow);
+            SETTINGS_CAT_IDX_LIST: CycleSelectedTabIcon(-1);
             SETTINGS_CAT_IDX_BTNS: if FCatBtnIdx > 0 then Dec(FCatBtnIdx);
           end;
         end
@@ -735,6 +757,7 @@ begin
             9: ToggleUiSounds;
             11: CycleRestoreChoice(-1);
             12: ToggleAutoCheckUpdates;
+            14: CycleLayoutModeSetting(-1);
           end;
         end;
       end;
@@ -748,8 +771,8 @@ begin
         else if FActiveTab = 2 then
         begin
           case FFocusIdx of
-            SETTINGS_CAT_IDX_LIST: if FSelectedTabRow < High(FConfig.Tabs) then Inc(FSelectedTabRow);
-            SETTINGS_CAT_IDX_BTNS: if FCatBtnIdx < 3 then Inc(FCatBtnIdx);
+            SETTINGS_CAT_IDX_LIST: CycleSelectedTabIcon(1);
+            SETTINGS_CAT_IDX_BTNS: if FCatBtnIdx < 4 then Inc(FCatBtnIdx);
           end;
         end
         else
@@ -767,6 +790,7 @@ begin
             9: ToggleUiSounds;
             11: CycleRestoreChoice(1);
             12: ToggleAutoCheckUpdates;
+            14: CycleLayoutModeSetting(1);
           end;
         end;
       end;
@@ -850,18 +874,21 @@ begin
       begin
         FSelectedTabRow := I;
         FFocusIdx := SETTINGS_CAT_IDX_LIST;
+        // Clicking the right-hand icon badge cycles the category icon immediately
+        if X >= Width - 280 then
+          CycleSelectedTabIcon(1);
       end;
       FPaintBox.Invalidate;
       Exit;
     end;
 
-    // Category action buttons bar (Y = 540..588, 4 buttons)
+    // Category action buttons bar (Y = 540..588, 5 buttons: + New | Icon | Move Up | Move Down | Delete)
     if (Y >= 540) and (Y <= 588) and (X >= 36) and (X <= Width - 36) then
     begin
-      BtnW := (Width - 72 - 36) div 4;
+      BtnW := (Width - 72 - 48) div 5;
       BtnIdx := (X - 36) div (BtnW + 12);
       if BtnIdx < 0 then BtnIdx := 0;
-      if BtnIdx > 3 then BtnIdx := 3;
+      if BtnIdx > 4 then BtnIdx := 4;
       FFocusIdx := SETTINGS_CAT_IDX_BTNS;
       FCatBtnIdx := BtnIdx;
       ActivateChoice;
@@ -900,12 +927,12 @@ end;
 procedure TSettings10FootForm.OnPaintSettings(Sender: TObject);
 var
   C: TCanvas;
-  FocusCol, StateCol, SwatchCol: TColor;
-  I, RowSlot, RowId, RowCnt, StartIdx, EndIdx, SlotIdx, Cnt, BtnW, TabW, BX, MonIdx: Integer;
-  R, SwR: TRect;
-  LabelTxt, ValTxt, HintTxt, CountStr, BtnLbl, ScaleCode: string;
+  FocusCol, StateCol, SwatchCol, IconCol: TColor;
+  I, RowSlot, RowId, RowCnt, StartIdx, EndIdx, SlotIdx, Cnt, BtnW, TabW, BX, MonIdx, IconIdx: Integer;
+  R, SwR, IconR: TRect;
+  LabelTxt, ValTxt, HintTxt, CountStr, BtnLbl, ScaleCode, IconIdStr, IconBadgeTxt: string;
   TabLabels: array[0..SETTINGS_TAB_COUNT - 1] of string;
-  CatBtnLabels: array[0..3] of string;
+  CatBtnLabels: array[0..4] of string;
   AccentNameIdx: Integer;
 begin
   C := FPaintBox.Canvas;
@@ -978,7 +1005,7 @@ begin
 
   if FActiveTab = 2 then
   begin
-    // Tab 2: Dedicated Categories Management
+    // Tab 2: Dedicated Categories Management + Icon Picker
     C.Brush.Style := bsClear;
     C.Font.Size := 13;
     C.Font.Style := [fsBold];
@@ -1010,6 +1037,13 @@ begin
       end;
       C.RoundRect(R, 10, 10);
       C.Pen.Width := 1;
+
+      IconIdStr := FConfig.Tabs[I].ResolvedIconId;
+      IconIdx := GetCategoryIconIndex(IconIdStr);
+      IconCol := HexToColorDef(CATEGORY_ICON_PRESETS[IconIdx].ColorHex, FocusCol);
+      IconR := Rect(50, R.Top + 10, 70, R.Top + 30);
+      DrawCategoryIconVector(C, IconR, IconIdStr, IconCol, 2);
+
       C.Brush.Style := bsClear;
       C.Font.Size := 13;
       C.Font.Style := [fsBold];
@@ -1019,7 +1053,14 @@ begin
         CountStr := I18n.Fmt('settings.itemsSingular', ['count', IntToStr(Cnt)])
       else
         CountStr := I18n.Fmt('settings.itemsPlural', ['count', IntToStr(Cnt)]);
-      C.TextOut(54, R.Top + 9, IntToStr(I + 1) + '.  ' + FConfig.Tabs[I].DisplayLabel + '   (' + CountStr + ')');
+      C.TextOut(82, R.Top + 9, IntToStr(I + 1) + '.  ' + FConfig.Tabs[I].DisplayLabel + '   (' + CountStr + ')');
+
+      // Right-aligned icon name badge (Left/Right or click to cycle 18 curated icons)
+      IconBadgeTxt := '< ' + GetCategoryIconLabel(IconIdStr) + ' >';
+      C.Font.Size := 11;
+      C.Font.Style := [fsBold];
+      if I = FSelectedTabRow then C.Font.Color := FocusCol else C.Font.Color := $A1A1AA;
+      C.TextOut(R.Right - 18 - C.TextWidth(IconBadgeTxt), R.Top + 11, IconBadgeTxt);
     end;
 
     // Scroll indicators for categories when > 8 categories exist
@@ -1037,21 +1078,23 @@ begin
       C.TextOut(Width - 24, 500, 'v');
     end;
 
-    // Category action buttons (+ New | Move Up | Move Down | Delete)
+    // Category action buttons (+ New | Icon | Move Up | Move Down | Delete)
     CatBtnLabels[0] := I18n.T('settings.btnNewCategory');
-    CatBtnLabels[1] := I18n.T('settings.btnMoveUp');
-    CatBtnLabels[2] := I18n.T('settings.btnMoveDown');
-    CatBtnLabels[3] := I18n.T('settings.btnDeleteCategory');
-    BtnW := (Width - 72 - 36) div 4;
+    CatBtnLabels[1] := I18n.T('settings.btnCycleIcon');
+    if (CatBtnLabels[1] = '') or (CatBtnLabels[1] = 'settings.btnCycleIcon') then CatBtnLabels[1] := 'Icon';
+    CatBtnLabels[2] := I18n.T('settings.btnMoveUp');
+    CatBtnLabels[3] := I18n.T('settings.btnMoveDown');
+    CatBtnLabels[4] := I18n.T('settings.btnDeleteCategory');
+    BtnW := (Width - 72 - 48) div 5;
 
-    for I := 0 to 3 do
+    for I := 0 to 4 do
     begin
       BX := 36 + I * (BtnW + 12);
       R := Rect(BX, 540, BX + BtnW, 588);
       C.Brush.Style := bsSolid;
       if (FFocusIdx = SETTINGS_CAT_IDX_BTNS) and (FCatBtnIdx = I) then
       begin
-        if I = 3 then
+        if I = 4 then
         begin
           C.Brush.Color := RGBToColor(225, 29, 72);
           C.Font.Color := clWhite;
@@ -1067,7 +1110,7 @@ begin
       else
       begin
         C.Brush.Color := $27272A;
-        if I = 3 then C.Font.Color := $FCA5A5 else C.Font.Color := clWhite;
+        if I = 4 then C.Font.Color := $FCA5A5 else C.Font.Color := clWhite;
         C.Pen.Color := $52525B;
         C.Pen.Width := 1;
       end;
@@ -1113,6 +1156,13 @@ begin
       StateCol := clWhite;
 
       case RowId of
+        14:
+          begin
+            LabelTxt := I18n.T('settings.layoutModeLabel');
+            if (LabelTxt = '') or (LabelTxt = 'settings.layoutModeLabel') then LabelTxt := 'Launcher Layout Style:';
+            ValTxt := GetLayoutModeDisplayLabel(FConfig.Settings.LayoutMode);
+            StateCol := FocusCol;
+          end;
         0:
           begin
             LabelTxt := I18n.T('settings.wallpaperLabel');

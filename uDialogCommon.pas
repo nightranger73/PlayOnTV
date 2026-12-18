@@ -15,6 +15,8 @@ uses
 
 procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 procedure ActivateModalOverlayForm(aForm: TForm);
+procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
+function IsEmbeddedModalActive: Boolean;
 function ShowModalOverOwner(aOwner: TComponent; aChild: TForm): TModalResult;
 
 function ShowMessage10FootDialog(
@@ -47,6 +49,8 @@ function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'use
 procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 begin
   aForm.BorderStyle := bsNone;
+  if Trim(aForm.Caption) = '' then
+    aForm.Caption := 'PlayOnTV Dialog';
   if not Application.Icon.Empty then aForm.Icon.Assign(Application.Icon);
   if aOwner is TCustomForm then
   begin
@@ -62,41 +66,420 @@ begin
   aForm.FormStyle := fsStayOnTop;
 end;
 
+var
+  GEmbeddedModalDepth: Integer = 0;
+
+function IsEmbeddedModalActive: Boolean;
+begin
+  Result := GEmbeddedModalDepth > 0;
+end;
+
 procedure ActivateModalOverlayForm(aForm: TForm);
+var
+  OwnerH, ChildH: PtrUInt;
 begin
   if not Assigned(aForm) then Exit;
   aForm.BringToFront;
-  {$IFDEF WINDOWS}
-  if aForm.HandleAllocated then WinSetForegroundWindow(aForm.Handle);
-  {$ENDIF}
+  // Embedded in-window modal child (parented inside MainForm): never invoke
+  // OS-level window raising or steal top-level focus from the fullscreen host.
+  if Assigned(aForm.Parent) then
+  begin
+    aForm.Invalidate;
+    Exit;
+  end;
+  if aForm.FormStyle in [fsStayOnTop, fsSystemStayOnTop] then
+  begin
+    OwnerH := 0;
+    if Assigned(aForm.PopupParent) and aForm.PopupParent.HandleAllocated then
+      OwnerH := PtrUInt(aForm.PopupParent.Handle)
+    else if (aForm.Owner is TCustomForm) and TCustomForm(aForm.Owner).HandleAllocated then
+      OwnerH := PtrUInt(TCustomForm(aForm.Owner).Handle);
+    if aForm.HandleAllocated then
+      ChildH := PtrUInt(aForm.Handle)
+    else
+      ChildH := 0;
+    RaiseModalOverlayOverOwner(OwnerH, ChildH, aForm.Caption);
+  end
+  else
+  begin
+    {$IFDEF WINDOWS}
+    if aForm.HandleAllocated then WinSetForegroundWindow(aForm.Handle);
+    {$ENDIF}
+  end;
   if aForm.CanFocus then aForm.SetFocus;
 end;
 
-// Temporarily lowers a StayOnTop parent to fsNormal while a child modal is open so only
-// the topmost active dialog holds fsStayOnTop, preventing Z-order inversion on Linux/Windows.
+type
+  // Post-map Z-order guard: re-asserts overlay stacking right after ShowModal maps the window
+  // and any triggering click-to-raise on MainForm settles, then disables itself automatically.
+  TModalRaiseGuard = class(TObject)
+  private
+    FOwnerForm: TForm;
+    FChildForm: TForm;
+    FTimer: TTimer;
+    FRemaining: Integer;
+    procedure OnGuardTimer(Sender: TObject);
+  public
+    constructor Create(aChildForm, aOwnerForm: TForm);
+    destructor Destroy; override;
+  end;
+
+constructor TModalRaiseGuard.Create(aChildForm, aOwnerForm: TForm);
+begin
+  inherited Create;
+  FChildForm := aChildForm;
+  FOwnerForm := aOwnerForm;
+  FRemaining := 4;
+  FTimer := TTimer.Create(nil);
+  FTimer.Interval := 45;
+  FTimer.OnTimer := @OnGuardTimer;
+  FTimer.Enabled := True;
+end;
+
+destructor TModalRaiseGuard.Destroy;
+begin
+  if Assigned(FTimer) then
+  begin
+    FTimer.Enabled := False;
+    FreeAndNil(FTimer);
+  end;
+  inherited Destroy;
+end;
+
+procedure TModalRaiseGuard.OnGuardTimer(Sender: TObject);
+begin
+  if (not Assigned(FChildForm)) or (not FChildForm.Visible) or (FRemaining <= 0) then
+  begin
+    if Assigned(FTimer) then FTimer.Enabled := False;
+    Exit;
+  end;
+  // Stop immediately if a nested child dialog opened above FChildForm
+  if (Screen.ActiveForm <> nil) and
+     (Screen.ActiveForm <> FChildForm) and
+     (Screen.ActiveForm <> FOwnerForm) then
+  begin
+    if Assigned(FTimer) then FTimer.Enabled := False;
+    Exit;
+  end;
+  ActivateModalOverlayForm(FChildForm);
+  Dec(FRemaining);
+  if FRemaining <= 0 then
+    if Assigned(FTimer) then FTimer.Enabled := False;
+end;
+
+type
+  // Post-close repaint guard owned by OwnerForm: re-aligns and repaints the fullscreen
+  // surface after X11/Wayland (Qt5/GTK2) finishes the async wsNormal -> wsFullScreen transition.
+  TOwnerRepaintGuard = class(TComponent)
+  private
+    FOwnerForm: TForm;
+    FTimer: TTimer;
+    FRemaining: Integer;
+    procedure OnRepaintTick(Sender: TObject);
+  public
+    constructor CreateForOwner(aOwnerForm: TForm); reintroduce;
+    procedure Arm;
+  end;
+
+constructor TOwnerRepaintGuard.CreateForOwner(aOwnerForm: TForm);
+begin
+  inherited Create(aOwnerForm);
+  Name := 'PlayOnTVOwnerRepaintGuard';
+  FOwnerForm := aOwnerForm;
+  FRemaining := 0;
+  FTimer := TTimer.Create(Self);
+  FTimer.Enabled := False;
+  FTimer.Interval := 75;
+  FTimer.OnTimer := @OnRepaintTick;
+end;
+
+procedure TOwnerRepaintGuard.Arm;
+begin
+  FRemaining := 5;
+  if Assigned(FTimer) then
+  begin
+    FTimer.Enabled := False;
+    FTimer.Enabled := True;
+  end;
+end;
+
+procedure TOwnerRepaintGuard.OnRepaintTick(Sender: TObject);
+var
+  I: Integer;
+begin
+  if (not Assigned(FOwnerForm)) or (not FOwnerForm.Visible) or (FRemaining <= 0) then
+  begin
+    if Assigned(FTimer) then FTimer.Enabled := False;
+    Exit;
+  end;
+  FOwnerForm.Realign;
+  FOwnerForm.Invalidate;
+  for I := 0 to FOwnerForm.ControlCount - 1 do
+    FOwnerForm.Controls[I].Invalidate;
+  FOwnerForm.Repaint;
+  Dec(FRemaining);
+  if FRemaining <= 0 then
+    if Assigned(FTimer) then FTimer.Enabled := False;
+end;
+
+procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
+var
+  I: Integer;
+  GuardComp: TComponent;
+  Guard: TOwnerRepaintGuard;
+begin
+  if not Assigned(aOwnerForm) then Exit;
+  aOwnerForm.Realign;
+  aOwnerForm.Invalidate;
+  for I := 0 to aOwnerForm.ControlCount - 1 do
+    aOwnerForm.Controls[I].Invalidate;
+  aOwnerForm.Repaint;
+  GuardComp := aOwnerForm.FindComponent('PlayOnTVOwnerRepaintGuard');
+  if GuardComp is TOwnerRepaintGuard then
+    Guard := TOwnerRepaintGuard(GuardComp)
+  else
+    Guard := TOwnerRepaintGuard.CreateForOwner(aOwnerForm);
+  Guard.Arm;
+end;
+
+type
+  // Routes keyboard, wheel, and resize events from the fullscreen MainForm directly
+  // to an embedded in-window modal child form (just like the in-window Power Menu).
+  TEmbeddedModalBridge = class(TObject)
+  private
+    FRootHost: TForm;
+    FChild: TForm;
+    FPrevHostResize: TNotifyEvent;
+    FChildKeyDown: TKeyEvent;
+    FChildMouseWheel: TMouseWheelEvent;
+    FInKeyDispatch: Boolean;
+    procedure DispatchKeyDown(var Key: Word; Shift: TShiftState);
+  public
+    constructor Create(
+      aRootHost, aChild: TForm;
+      aPrevHostResize: TNotifyEvent;
+      aChildKeyDown: TKeyEvent;
+      aChildMouseWheel: TMouseWheelEvent
+    );
+    procedure CenterChild;
+    procedure HandleHostKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure HandleChildKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure HandleHostMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+    procedure HandleHostResize(Sender: TObject);
+  end;
+
+constructor TEmbeddedModalBridge.Create(
+  aRootHost, aChild: TForm;
+  aPrevHostResize: TNotifyEvent;
+  aChildKeyDown: TKeyEvent;
+  aChildMouseWheel: TMouseWheelEvent
+);
+begin
+  inherited Create;
+  FRootHost := aRootHost;
+  FChild := aChild;
+  FPrevHostResize := aPrevHostResize;
+  FChildKeyDown := aChildKeyDown;
+  FChildMouseWheel := aChildMouseWheel;
+  FInKeyDispatch := False;
+end;
+
+procedure TEmbeddedModalBridge.CenterChild;
+var
+  HostW, HostH, ChildW, ChildH, ChildL, ChildT: Integer;
+begin
+  if (not Assigned(FRootHost)) or (not Assigned(FChild)) then Exit;
+  HostW := FRootHost.ClientWidth;
+  HostH := FRootHost.ClientHeight;
+  if (HostW <= 0) or (HostH <= 0) then Exit;
+  ChildW := FChild.Width;
+  ChildH := FChild.Height;
+  if ChildW > HostW - 24 then ChildW := HostW - 24;
+  if ChildH > HostH - 24 then ChildH := HostH - 24;
+  if ChildW < 320 then ChildW := 320;
+  if ChildH < 220 then ChildH := 220;
+  ChildL := (HostW - ChildW) div 2;
+  ChildT := (HostH - ChildH) div 2;
+  if ChildL < 0 then ChildL := 0;
+  if ChildT < 0 then ChildT := 0;
+  FChild.SetBounds(ChildL, ChildT, ChildW, ChildH);
+  FChild.BringToFront;
+end;
+
+procedure TEmbeddedModalBridge.DispatchKeyDown(var Key: Word; Shift: TShiftState);
+begin
+  if (Key = 0) or FInKeyDispatch or (not Assigned(FChild)) then Exit;
+  FInKeyDispatch := True;
+  try
+    if Assigned(FChildKeyDown) then
+      FChildKeyDown(FChild, Key, Shift);
+    Key := 0;
+  finally
+    FInKeyDispatch := False;
+  end;
+end;
+
+procedure TEmbeddedModalBridge.HandleHostKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  DispatchKeyDown(Key, Shift);
+end;
+
+procedure TEmbeddedModalBridge.HandleChildKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  DispatchKeyDown(Key, Shift);
+end;
+
+procedure TEmbeddedModalBridge.HandleHostMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  if Assigned(FChild) and Assigned(FChildMouseWheel) then
+    FChildMouseWheel(FChild, Shift, WheelDelta, MousePos, Handled);
+  Handled := True;
+end;
+
+procedure TEmbeddedModalBridge.HandleHostResize(Sender: TObject);
+begin
+  if Assigned(FPrevHostResize) then
+    FPrevHostResize(Sender);
+  CenterChild;
+end;
+
+// Renders 10-foot modal dialogs directly INSIDE PlayOnTV's main window (like the Power Menu),
+// keeping fullscreen intact with zero OS window Z-order inversion or Linux gray-screen glitches.
+// Falls back to top-level ShowModal only if no visible host form exists (e.g. external overlays).
 function ShowModalOverOwner(aOwner: TComponent; aChild: TForm): TModalResult;
 var
-  OwnerForm: TForm;
-  PrevStyle: TFormStyle;
+  OwnerForm, RootHost: TForm;
+  PrevHostKeyDown, PrevChildKeyDown: TKeyEvent;
+  PrevHostMouseWheel: TMouseWheelEvent;
+  PrevHostResize: TNotifyEvent;
+  PrevHostKeyPreview: Boolean;
+  DisabledCtrls: array of TControl;
+  I, DisCnt: Integer;
+  Bridge: TEmbeddedModalBridge;
+  Guard: TModalRaiseGuard;
 begin
+  Result := mrCancel;
+  if not Assigned(aChild) then Exit;
+
   OwnerForm := nil;
-  PrevStyle := fsNormal;
+  RootHost := nil;
   if aOwner is TForm then
   begin
     OwnerForm := TForm(aOwner);
-    PrevStyle := OwnerForm.FormStyle;
-    if PrevStyle <> fsNormal then
-      OwnerForm.FormStyle := fsNormal;
+    RootHost := OwnerForm;
+    while Assigned(RootHost.Parent) and (RootHost.Parent is TForm) do
+      RootHost := TForm(RootHost.Parent);
   end;
+
+  // Embedded in-window modal path (keeps MainForm in wsFullScreen with zero OS WM flicker)
+  if Assigned(RootHost) and RootHost.Visible and (RootHost.WindowState <> wsMinimized) and
+     (RootHost.ClientWidth >= 320) and (RootHost.ClientHeight >= 220) then
+  begin
+    PrevHostKeyDown := RootHost.OnKeyDown;
+    PrevHostKeyPreview := RootHost.KeyPreview;
+    PrevHostMouseWheel := RootHost.OnMouseWheel;
+    PrevHostResize := RootHost.OnResize;
+    PrevChildKeyDown := aChild.OnKeyDown;
+
+    // Disable background controls on RootHost (TPaintBox still paints the dimmed UI behind aChild)
+    SetLength(DisabledCtrls, 0);
+    DisCnt := 0;
+    for I := 0 to RootHost.ControlCount - 1 do
+    begin
+      if (RootHost.Controls[I] <> aChild) and RootHost.Controls[I].Enabled then
+      begin
+        SetLength(DisabledCtrls, DisCnt + 1);
+        DisabledCtrls[DisCnt] := RootHost.Controls[I];
+        Inc(DisCnt);
+        RootHost.Controls[I].Enabled := False;
+      end;
+    end;
+
+    Bridge := TEmbeddedModalBridge.Create(
+      RootHost, aChild, PrevHostResize, PrevChildKeyDown, aChild.OnMouseWheel
+    );
+    Inc(GEmbeddedModalDepth);
+    try
+      RootHost.KeyPreview := True;
+      RootHost.OnKeyDown := @Bridge.HandleHostKeyDown;
+      RootHost.OnMouseWheel := @Bridge.HandleHostMouseWheel;
+      RootHost.OnResize := @Bridge.HandleHostResize;
+
+      aChild.Visible := False;
+      aChild.FormStyle := fsNormal;
+      aChild.PopupMode := pmNone;
+      aChild.PopupParent := nil;
+      aChild.BorderStyle := bsNone;
+      aChild.Position := poDesigned;
+      aChild.ModalResult := mrNone;
+      aChild.OnKeyDown := @Bridge.HandleChildKeyDown;
+
+      aChild.Parent := RootHost;
+      Bridge.CenterChild;
+      aChild.Realign;
+      aChild.Show;
+      aChild.BringToFront;
+      if Assigned(aChild.OnShow) then
+        aChild.OnShow(aChild);
+
+      // Repaint RootHost so the dimmed backdrop scrim appears immediately behind aChild
+      RootHost.Invalidate;
+      for I := 0 to RootHost.ControlCount - 1 do
+        RootHost.Controls[I].Invalidate;
+      aChild.Invalidate;
+      for I := 0 to aChild.ControlCount - 1 do
+        aChild.Controls[I].Invalidate;
+
+      if RootHost.CanFocus then RootHost.SetFocus;
+
+      while (aChild.ModalResult = mrNone) and aChild.Visible and
+            (not Application.Terminated) and RootHost.Visible do
+      begin
+        Application.HandleMessage;
+      end;
+      Result := aChild.ModalResult;
+    finally
+      if GEmbeddedModalDepth > 0 then
+        Dec(GEmbeddedModalDepth);
+      aChild.OnKeyDown := PrevChildKeyDown;
+      aChild.Visible := False;
+      aChild.Parent := nil;
+
+      RootHost.OnKeyDown := PrevHostKeyDown;
+      RootHost.KeyPreview := PrevHostKeyPreview;
+      RootHost.OnMouseWheel := PrevHostMouseWheel;
+      RootHost.OnResize := PrevHostResize;
+
+      for I := 0 to High(DisabledCtrls) do
+        if Assigned(DisabledCtrls[I]) then
+          DisabledCtrls[I].Enabled := True;
+
+      Bridge.Free;
+
+      if Assigned(OwnerForm) and (OwnerForm <> RootHost) and Assigned(OwnerForm.Parent) then
+      begin
+        OwnerForm.BringToFront;
+        OwnerForm.Invalidate;
+        for I := 0 to OwnerForm.ControlCount - 1 do
+          OwnerForm.Controls[I].Invalidate;
+      end
+      else
+      begin
+        ForceRepaintOwnerForm(RootHost);
+        if RootHost.CanFocus then RootHost.SetFocus;
+      end;
+    end;
+    Exit;
+  end;
+
+  // Fallback top-level ShowModal path (when host form is hidden/minimized or absent)
+  Guard := TModalRaiseGuard.Create(aChild, OwnerForm);
   try
     Result := aChild.ShowModal;
   finally
-    if Assigned(OwnerForm) then
-    begin
-      if PrevStyle <> fsNormal then
-        OwnerForm.FormStyle := PrevStyle;
+    Guard.Free;
+    if Assigned(OwnerForm) and OwnerForm.Visible then
       ActivateModalOverlayForm(OwnerForm);
-    end;
   end;
 end;
 
@@ -592,17 +975,19 @@ end;
 
 procedure TVirtualKeyboardForm.OnShowKB(Sender: TObject);
 begin
-  BringToFront;
   if FExternalMode then
   begin
+    BringToFront;
     if HandleAllocated then
       ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
     else
       ForceOverlayWindowToForeground(0, True, Caption);
     FFocusAttempts := 5;
     FFocusTimer.Enabled := True;
-  end;
-  if CanFocus then SetFocus;
+    if CanFocus then SetFocus;
+  end
+  else
+    ActivateModalOverlayForm(Self);
   FInput.PausePolling(False);
 end;
 

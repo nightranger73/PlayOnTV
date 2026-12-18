@@ -83,6 +83,7 @@ begin
   FBtnCount := 1;
 
   ConfigureModalOverlayForm(Self, AOwner);
+  Caption := I18n.T('update.dialogTitle');
   Width := 780;
   Height := 520;
   Color := $121216;

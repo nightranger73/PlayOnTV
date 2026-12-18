@@ -81,7 +81,11 @@
     "defaultCategoryName": "Categoría",
     "defaultAppTitle": "Nueva app",
     "defaultWebAppTitle": "App Web",
-    "defaultSubmenuTitle": "Submenú"
+    "defaultSubmenuTitle": "Submenú",
+    "layoutSwitchedToast": "Diseño cambiado a {mode}",
+    "layoutBentoShort": "Bento",
+    "layoutAndroidTvShort": "Android TV",
+    "layoutSideRailShort": "Lateral"
   },
   "keyboard": {
     "titlePrefix": "Teclado: ",
@@ -215,7 +219,7 @@
     "autostartEnabled": "Activado",
     "autostartDisabled": "Desactivado",
     "autostartToggleHint": "[Enter / Izq / Der]",
-    "categoriesLabel": "Categorías / Pestañas (Arriba/Abajo para elegir, Enter para acciones):",
+    "categoriesLabel": "Categorías / Pestañas (Arriba/Abajo: elegir, Izq/Der: icono):",
     "itemsSingular": "{count} elemento",
     "itemsPlural": "{count} elementos",
     "btnNewCategory": "+ Nueva",
@@ -274,7 +278,12 @@
     "tabAppearance": "Apariencia y Mosaicos",
     "tabSystem": "Sistema y Actualizaciones",
     "tabCategories": "Categorías",
-    "tabNavHint": "[Q/E · LB/RB] Sección   [Flechas/D-Pad] Navegar   [Enter/(A)] Cambiar   [Esc/(B)] Cerrar"
+    "tabNavHint": "[Q/E · LB/RB] Sección   [Flechas/D-Pad] Navegar   [Enter/(A)] Cambiar   [Esc/(B)] Cerrar",
+    "layoutModeLabel": "Estilo de Diseño del Launcher:",
+    "sideRailStyleLabel": "Estilo de Barra Lateral:",
+    "sideRailExpanded": "Expandida (Iconos + Nombres)",
+    "sideRailCompact": "Compacta (Solo Iconos)",
+    "btnCycleIcon": "Icono"
   },
   "update": {
     "headerBadge": "Actualizar v{ver} [U]",
@@ -297,5 +306,37 @@
     "btnDownloadInstall": "Descargar e instalar",
     "btnSkipVersion": "Omitir esta versión",
     "btnLater": "Más tarde"
+  },
+  "layout": {
+    "bento": "Cuadrícula Bento",
+    "androidTv": "Android TV",
+    "sideRail": "Barra Lateral",
+    "sideRailCompact": "Compacta",
+    "sideRailExpand": "Expandir",
+    "switchHint": "[V] Diseño",
+    "heroLaunch": "Pulsa Enter / OK para abrir",
+    "heroOpenFolder": "Pulsa Enter / OK para abrir la carpeta",
+    "heroFolderSubtitle": "Carpeta · {count} apps dentro",
+    "appsCount": "{count} apps"
+  },
+  "categoryIcons": {
+    "streaming": "Streaming",
+    "games": "Juegos",
+    "apps": "Apps",
+    "social": "Social",
+    "movies": "Películas",
+    "series": "Series TV",
+    "music": "Música",
+    "retro": "Retro y Emuladores",
+    "sports": "Deportes",
+    "kids": "Niños y Familia",
+    "favorites": "Favoritos",
+    "cloud": "Nube",
+    "photos": "Fotos",
+    "news": "Noticias y Clima",
+    "smarthome": "Hogar Inteligente",
+    "web": "Web y Navegador",
+    "tools": "Utilidades",
+    "folder": "Personalizada"
   }
 }

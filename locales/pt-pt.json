@@ -81,7 +81,11 @@
     "defaultCategoryName": "Categoria",
     "defaultAppTitle": "Nova Aplicação",
     "defaultWebAppTitle": "Aplicação Web",
-    "defaultSubmenuTitle": "Submenu"
+    "defaultSubmenuTitle": "Submenu",
+    "layoutSwitchedToast": "Disposição alterada para {mode}",
+    "layoutBentoShort": "Bento",
+    "layoutAndroidTvShort": "Android TV",
+    "layoutSideRailShort": "Lateral"
   },
   "keyboard": {
     "titlePrefix": "Teclado: ",
@@ -215,7 +219,7 @@
     "autostartEnabled": "Ativado",
     "autostartDisabled": "Desativado",
     "autostartToggleHint": "[Enter / Esquerda / Direita]",
-    "categoriesLabel": "Categorias / Separadores (Cima/Baixo para selecionar, Enter para ações):",
+    "categoriesLabel": "Categorias / Separadores (Cima/Baixo: escolher, Esq/Dir: ícone):",
     "itemsSingular": "{count} item",
     "itemsPlural": "{count} itens",
     "btnNewCategory": "+ Nova",
@@ -274,7 +278,12 @@
     "tabAppearance": "Aspeto e Mosaicos",
     "tabSystem": "Sistema e Atualizações",
     "tabCategories": "Categorias",
-    "tabNavHint": "[Q/E · LB/RB] Secção   [Setas/D-Pad] Navegar   [Enter/(A)] Alterar   [Esc/(B)] Fechar"
+    "tabNavHint": "[Q/E · LB/RB] Secção   [Setas/D-Pad] Navegar   [Enter/(A)] Alterar   [Esc/(B)] Fechar",
+    "layoutModeLabel": "Estilo de Disposição:",
+    "sideRailStyleLabel": "Estilo da Barra Lateral:",
+    "sideRailExpanded": "Expandida (Ícones + Nomes)",
+    "sideRailCompact": "Compacta (Só Ícones)",
+    "btnCycleIcon": "Ícone"
   },
   "update": {
     "headerBadge": "Atualização v{ver} [U]",
@@ -297,5 +306,37 @@
     "btnDownloadInstall": "Transferir e Instalar",
     "btnSkipVersion": "Ignorar Esta Versão",
     "btnLater": "Mais Tarde"
+  },
+  "layout": {
+    "bento": "Grelha Bento",
+    "androidTv": "Android TV",
+    "sideRail": "Barra Lateral",
+    "sideRailCompact": "Compacta",
+    "sideRailExpand": "Expandir",
+    "switchHint": "[V] Disposição",
+    "heroLaunch": "Prima Enter / OK para iniciar",
+    "heroOpenFolder": "Prima Enter / OK para abrir a pasta",
+    "heroFolderSubtitle": "Pasta · {count} apps incluídas",
+    "appsCount": "{count} apps"
+  },
+  "categoryIcons": {
+    "streaming": "Streaming",
+    "games": "Jogos",
+    "apps": "Aplicações",
+    "social": "Social",
+    "movies": "Filmes",
+    "series": "Séries TV",
+    "music": "Música",
+    "retro": "Retro e Emuladores",
+    "sports": "Desporto",
+    "kids": "Crianças e Família",
+    "favorites": "Favoritos",
+    "cloud": "Nuvem",
+    "photos": "Fotos",
+    "news": "Notícias e Tempo",
+    "smarthome": "Casa Inteligente",
+    "web": "Web e Navegador",
+    "tools": "Utilitários",
+    "folder": "Personalizada"
   }
 }

@@ -81,7 +81,11 @@
     "defaultCategoryName": "Kategorie",
     "defaultAppTitle": "Neue App",
     "defaultWebAppTitle": "Web-App",
-    "defaultSubmenuTitle": "Untermenü"
+    "defaultSubmenuTitle": "Untermenü",
+    "layoutSwitchedToast": "Layout gewechselt zu {mode}",
+    "layoutBentoShort": "Bento",
+    "layoutAndroidTvShort": "Android TV",
+    "layoutSideRailShort": "Seitenleiste"
   },
   "keyboard": {
     "titlePrefix": "Tastatur: ",
@@ -215,7 +219,7 @@
     "autostartEnabled": "Aktiviert",
     "autostartDisabled": "Deaktiviert",
     "autostartToggleHint": "[Enter / Links / Rechts]",
-    "categoriesLabel": "Kategorien / Tabs (Hoch/Runter zum Wählen, Enter für Aktionen):",
+    "categoriesLabel": "Kategorien / Tabs (Hoch/Runter: wählen, Links/Rechts: Symbol):",
     "itemsSingular": "{count} Element",
     "itemsPlural": "{count} Elemente",
     "btnNewCategory": "+ Neu",
@@ -274,7 +278,12 @@
     "tabAppearance": "Aussehen & Kacheln",
     "tabSystem": "System & Updates",
     "tabCategories": "Kategorien",
-    "tabNavHint": "[Q/E · LB/RB] Bereich   [Pfeile/D-Pad] Navigieren   [Enter/(A)] Ändern   [Esc/(B)] Schließen"
+    "tabNavHint": "[Q/E · LB/RB] Bereich   [Pfeile/D-Pad] Navigieren   [Enter/(A)] Ändern   [Esc/(B)] Schließen",
+    "layoutModeLabel": "Launcher-Layout-Modus:",
+    "sideRailStyleLabel": "Seitenleisten-Stil:",
+    "sideRailExpanded": "Erweitert (Symbole + Namen)",
+    "sideRailCompact": "Kompakt (Nur Symbole)",
+    "btnCycleIcon": "Symbol"
   },
   "update": {
     "headerBadge": "Update v{ver} [U]",
@@ -297,5 +306,37 @@
     "btnDownloadInstall": "Herunterladen & Installieren",
     "btnSkipVersion": "Version überspringen",
     "btnLater": "Später"
+  },
+  "layout": {
+    "bento": "Bento-Raster",
+    "androidTv": "Android TV",
+    "sideRail": "Seitenleiste",
+    "sideRailCompact": "Kompakt",
+    "sideRailExpand": "Erweitern",
+    "switchHint": "[V] Layout",
+    "heroLaunch": "Enter / OK zum Starten drücken",
+    "heroOpenFolder": "Enter / OK zum Öffnen drücken",
+    "heroFolderSubtitle": "Ordner · {count} Apps enthalten",
+    "appsCount": "{count} Apps"
+  },
+  "categoryIcons": {
+    "streaming": "Streaming",
+    "games": "Spiele",
+    "apps": "Apps",
+    "social": "Soziales",
+    "movies": "Filme",
+    "series": "TV-Serien",
+    "music": "Musik",
+    "retro": "Retro & Emulatoren",
+    "sports": "Sport",
+    "kids": "Kinder & Familie",
+    "favorites": "Favoriten",
+    "cloud": "Cloud",
+    "photos": "Fotos",
+    "news": "News & Wetter",
+    "smarthome": "Smart Home",
+    "web": "Web & Browser",
+    "tools": "Werkzeuge",
+    "folder": "Benutzerdefiniert"
   }
 }

@@ -1,8 +1,8 @@
 { ============================================================================
   uMainHelpers.pas
   Pure 10-foot dashboard rendering primitives (color blending, translucent
-  glass rounded bitmaps, outlined text, vector folder icons) and the Bento
-  tile grid layout + 2D spatial focus neighbor solver.
+  glass rounded bitmaps, outlined text, vector folder & category icons) and
+  the Bento tile grid layout + 2D spatial focus neighbor solver.
   ============================================================================ }
 unit uMainHelpers;
 
@@ -28,6 +28,13 @@ type
 function BlendRgbColor(aColA, aColB: TColor; aWeightA: Double): TColor;
 function CreateTranslucentRoundedBitmap(aW, aH, aRadius: Integer; aCol: TColor; aAlphaPct: Integer): TBitmap;
 procedure DrawOutlinedText(aCanvas: TCanvas; aX, aY: Integer; const aText: string; aTextColor: TColor = clWhite);
+procedure DrawCategoryIconVector(
+  aCanvas: TCanvas;
+  const aRect: TRect;
+  const aIconId: string;
+  aColor: TColor;
+  aStrokeW: Integer = 2
+);
 procedure DrawFolderCategoryIconScaled(
   aCanvas: TCanvas;
   const aIconR: TRect;
@@ -150,6 +157,230 @@ begin
   aCanvas.TextOut(aX + 1, aY + 1, aText);
   aCanvas.Font.Color := aTextColor;
   aCanvas.TextOut(aX, aY, aText);
+end;
+
+procedure DrawCategoryIconVector(aCanvas: TCanvas; const aRect: TRect; const aIconId: string;
+  aColor: TColor; aStrokeW: Integer = 2);
+var
+  Id: string;
+  L, T, W, H, Cx, Cy, R, Sw: Integer;
+  OldPenCol, OldBrushCol: TColor;
+  OldPenW: Integer;
+  OldPenStyle: TPenStyle;
+  OldBrushStyle: TBrushStyle;
+  TriPts: array[0..2] of TPoint;
+  StarPts: array[0..9] of TPoint;
+  HousePts: array[0..2] of TPoint;
+
+  function PX(Pct: Integer): Integer;
+  begin
+    Result := L + (W * Pct) div 100;
+  end;
+
+  function PY(Pct: Integer): Integer;
+  begin
+    Result := T + (H * Pct) div 100;
+  end;
+
+begin
+  W := aRect.Right - aRect.Left;
+  H := aRect.Bottom - aRect.Top;
+  if (W < 6) or (H < 6) then Exit;
+  L := aRect.Left;
+  T := aRect.Top;
+  Cx := L + W div 2;
+  Cy := T + H div 2;
+  Sw := aStrokeW;
+  if Sw < 1 then Sw := 1;
+
+  OldPenCol := aCanvas.Pen.Color;
+  OldPenW := aCanvas.Pen.Width;
+  OldPenStyle := aCanvas.Pen.Style;
+  OldBrushCol := aCanvas.Brush.Color;
+  OldBrushStyle := aCanvas.Brush.Style;
+  try
+    aCanvas.Pen.Color := aColor;
+    aCanvas.Pen.Width := Sw;
+    aCanvas.Pen.Style := psSolid;
+    aCanvas.Brush.Style := bsClear;
+    aCanvas.Brush.Color := aColor;
+
+    Id := LowerCase(Trim(aIconId));
+
+    if Id = 'streaming' then
+    begin
+      // TV screen + play triangle + stand
+      aCanvas.RoundRect(PX(8), PY(14), PX(92), PY(74), 4, 4);
+      aCanvas.MoveTo(PX(34), PY(88)); aCanvas.LineTo(PX(66), PY(88));
+      aCanvas.MoveTo(Cx, PY(74)); aCanvas.LineTo(Cx, PY(88));
+      TriPts[0] := Point(PX(42), PY(30));
+      TriPts[1] := Point(PX(42), PY(58));
+      TriPts[2] := Point(PX(65), PY(44));
+      aCanvas.Brush.Style := bsSolid;
+      aCanvas.Polygon(TriPts);
+    end
+    else if Id = 'games' then
+    begin
+      // Gamepad body + D-pad + action dots
+      aCanvas.RoundRect(PX(8), PY(24), PX(92), PY(76), 10, 10);
+      aCanvas.MoveTo(PX(26), PY(40)); aCanvas.LineTo(PX(26), PY(60));
+      aCanvas.MoveTo(PX(16), PY(50)); aCanvas.LineTo(PX(36), PY(50));
+      aCanvas.Brush.Style := bsSolid;
+      aCanvas.Ellipse(PX(64), PY(38), PX(74), PY(48));
+      aCanvas.Ellipse(PX(74), PY(50), PX(84), PY(60));
+    end
+    else if Id = 'apps' then
+    begin
+      // 2x2 Bento squares
+      aCanvas.RoundRect(PX(12), PY(12), PX(45), PY(45), 3, 3);
+      aCanvas.RoundRect(PX(55), PY(12), PX(88), PY(45), 3, 3);
+      aCanvas.RoundRect(PX(12), PY(55), PX(45), PY(88), 3, 3);
+      aCanvas.RoundRect(PX(55), PY(55), PX(88), PY(88), 3, 3);
+    end
+    else if Id = 'social' then
+    begin
+      // Two people / chat silhouette
+      aCanvas.Ellipse(PX(24), PY(18), PX(52), PY(46));
+      aCanvas.RoundRect(PX(12), PY(52), PX(64), PY(84), 8, 8);
+      aCanvas.Ellipse(PX(58), PY(24), PX(80), PY(46));
+      aCanvas.MoveTo(PX(68), PY(54)); aCanvas.LineTo(PX(88), PY(54));
+      aCanvas.LineTo(PX(88), PY(78));
+    end
+    else if Id = 'movies' then
+    begin
+      // Film strip frame with sprocket holes
+      aCanvas.RoundRect(PX(10), PY(16), PX(90), PY(84), 3, 3);
+      aCanvas.MoveTo(PX(28), PY(16)); aCanvas.LineTo(PX(28), PY(84));
+      aCanvas.MoveTo(PX(72), PY(16)); aCanvas.LineTo(PX(72), PY(84));
+      aCanvas.MoveTo(PX(10), PY(38)); aCanvas.LineTo(PX(28), PY(38));
+      aCanvas.MoveTo(PX(10), PY(62)); aCanvas.LineTo(PX(28), PY(62));
+      aCanvas.MoveTo(PX(72), PY(38)); aCanvas.LineTo(PX(90), PY(38));
+      aCanvas.MoveTo(PX(72), PY(62)); aCanvas.LineTo(PX(90), PY(62));
+    end
+    else if Id = 'series' then
+    begin
+      // Clapperboard
+      aCanvas.RoundRect(PX(12), PY(32), PX(88), PY(86), 4, 4);
+      aCanvas.MoveTo(PX(12), PY(32)); aCanvas.LineTo(PX(86), PY(16));
+      aCanvas.MoveTo(PX(32), PY(28)); aCanvas.LineTo(PX(42), PY(46));
+      aCanvas.MoveTo(PX(58), PY(22)); aCanvas.LineTo(PX(68), PY(40));
+    end
+    else if Id = 'music' then
+    begin
+      // Beamed eighth notes
+      aCanvas.MoveTo(PX(34), PY(72)); aCanvas.LineTo(PX(34), PY(22));
+      aCanvas.LineTo(PX(80), PY(14)); aCanvas.LineTo(PX(80), PY(64));
+      aCanvas.Brush.Style := bsSolid;
+      aCanvas.Ellipse(PX(18), PY(64), PX(38), PY(84));
+      aCanvas.Ellipse(PX(64), PY(56), PX(84), PY(76));
+    end
+    else if Id = 'retro' then
+    begin
+      // Arcade joystick
+      aCanvas.RoundRect(PX(14), PY(64), PX(86), PY(88), 5, 5);
+      aCanvas.MoveTo(Cx, PY(64)); aCanvas.LineTo(Cx, PY(34));
+      aCanvas.Brush.Style := bsSolid;
+      aCanvas.Ellipse(PX(34), PY(12), PX(66), PY(42));
+    end
+    else if Id = 'sports' then
+    begin
+      // Trophy cup
+      aCanvas.RoundRect(PX(26), PY(14), PX(74), PY(58), 8, 8);
+      aCanvas.MoveTo(PX(26), PY(24)); aCanvas.LineTo(PX(12), PY(24)); aCanvas.LineTo(PX(12), PY(42)); aCanvas.LineTo(PX(26), PY(42));
+      aCanvas.MoveTo(PX(74), PY(24)); aCanvas.LineTo(PX(88), PY(24)); aCanvas.LineTo(PX(88), PY(42)); aCanvas.LineTo(PX(74), PY(42));
+      aCanvas.MoveTo(Cx, PY(58)); aCanvas.LineTo(Cx, PY(82));
+      aCanvas.MoveTo(PX(30), PY(84)); aCanvas.LineTo(PX(70), PY(84));
+    end
+    else if Id = 'kids' then
+    begin
+      // Smiling face
+      aCanvas.Ellipse(PX(12), PY(12), PX(88), PY(88));
+      aCanvas.Brush.Style := bsSolid;
+      aCanvas.Ellipse(PX(32), PY(36), PX(42), PY(46));
+      aCanvas.Ellipse(PX(58), PY(36), PX(68), PY(46));
+      aCanvas.Brush.Style := bsClear;
+      aCanvas.MoveTo(PX(34), PY(60)); aCanvas.LineTo(Cx, PY(68)); aCanvas.LineTo(PX(66), PY(60));
+    end
+    else if Id = 'favorites' then
+    begin
+      // 5-point star
+      StarPts[0] := Point(PX(50), PY(10));
+      StarPts[1] := Point(PX(62), PY(36));
+      StarPts[2] := Point(PX(90), PY(40));
+      StarPts[3] := Point(PX(70), PY(60));
+      StarPts[4] := Point(PX(75), PY(88));
+      StarPts[5] := Point(PX(50), PY(74));
+      StarPts[6] := Point(PX(25), PY(88));
+      StarPts[7] := Point(PX(30), PY(60));
+      StarPts[8] := Point(PX(10), PY(40));
+      StarPts[9] := Point(PX(38), PY(36));
+      aCanvas.Polygon(StarPts);
+    end
+    else if Id = 'cloud' then
+    begin
+      // Cloud outline
+      aCanvas.RoundRect(PX(12), PY(44), PX(88), PY(78), 12, 12);
+      aCanvas.Ellipse(PX(26), PY(22), PX(64), PY(60));
+      aCanvas.Ellipse(PX(50), PY(30), PX(78), PY(62));
+    end
+    else if Id = 'photos' then
+    begin
+      // Camera body + lens
+      aCanvas.RoundRect(PX(10), PY(26), PX(90), PY(82), 5, 5);
+      aCanvas.MoveTo(PX(34), PY(26)); aCanvas.LineTo(PX(40), PY(14));
+      aCanvas.LineTo(PX(60), PY(14)); aCanvas.LineTo(PX(66), PY(26));
+      aCanvas.Ellipse(PX(34), PY(38), PX(66), PY(70));
+    end
+    else if Id = 'news' then
+    begin
+      // Newspaper sheet + lines
+      aCanvas.RoundRect(PX(12), PY(14), PX(88), PY(86), 4, 4);
+      aCanvas.RoundRect(PX(22), PY(24), PX(50), PY(48), 2, 2);
+      aCanvas.MoveTo(PX(58), PY(28)); aCanvas.LineTo(PX(78), PY(28));
+      aCanvas.MoveTo(PX(58), PY(42)); aCanvas.LineTo(PX(78), PY(42));
+      aCanvas.MoveTo(PX(22), PY(62)); aCanvas.LineTo(PX(78), PY(62));
+      aCanvas.MoveTo(PX(22), PY(74)); aCanvas.LineTo(PX(66), PY(74));
+    end
+    else if Id = 'smarthome' then
+    begin
+      // House roof + base
+      HousePts[0] := Point(PX(12), PY(48));
+      HousePts[1] := Point(Cx, PY(14));
+      HousePts[2] := Point(PX(88), PY(48));
+      aCanvas.Polyline(HousePts);
+      aCanvas.RoundRect(PX(22), PY(46), PX(78), PY(86), 3, 3);
+      aCanvas.RoundRect(PX(42), PY(60), PX(58), PY(86), 2, 2);
+    end
+    else if Id = 'web' then
+    begin
+      // Globe with meridian & equator
+      aCanvas.Ellipse(PX(12), PY(12), PX(88), PY(88));
+      aCanvas.Ellipse(PX(32), PY(12), PX(68), PY(88));
+      aCanvas.MoveTo(PX(12), Cy); aCanvas.LineTo(PX(88), Cy);
+    end
+    else if Id = 'tools' then
+    begin
+      // Wrench / gear cross
+      R := W div 5;
+      if R < 3 then R := 3;
+      aCanvas.MoveTo(PX(20), PY(80)); aCanvas.LineTo(PX(72), PY(28));
+      aCanvas.Ellipse(PX(62) - R, PY(22) - R div 2, PX(62) + R + 4, PY(22) + R + 4);
+      aCanvas.MoveTo(PX(24), PY(24)); aCanvas.LineTo(PX(76), PY(76));
+    end
+    else
+    begin
+      // Default: crisp folder outline
+      aCanvas.RoundRect(PX(12), PY(28), PX(88), PY(82), 4, 4);
+      aCanvas.MoveTo(PX(12), PY(32)); aCanvas.LineTo(PX(12), PY(18));
+      aCanvas.LineTo(PX(44), PY(18)); aCanvas.LineTo(PX(52), PY(28));
+    end;
+  finally
+    aCanvas.Pen.Color := OldPenCol;
+    aCanvas.Pen.Width := OldPenW;
+    aCanvas.Pen.Style := OldPenStyle;
+    aCanvas.Brush.Color := OldBrushCol;
+    aCanvas.Brush.Style := OldBrushStyle;
+  end;
 end;
 
 procedure DrawFolderCategoryIconScaled(aCanvas: TCanvas; const aIconR: TRect; const aIconKey: string; aAccentCol: TColor; aTabRadius, aBodyRadius, aFontPt: Integer);

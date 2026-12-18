@@ -81,7 +81,11 @@
     "defaultCategoryName": "Categoria",
     "defaultAppTitle": "Nuova app",
     "defaultWebAppTitle": "Web App",
-    "defaultSubmenuTitle": "Sottomenu"
+    "defaultSubmenuTitle": "Sottomenu",
+    "layoutSwitchedToast": "Layout cambiato in {mode}",
+    "layoutBentoShort": "Bento",
+    "layoutAndroidTvShort": "Android TV",
+    "layoutSideRailShort": "Laterale"
   },
   "keyboard": {
     "titlePrefix": "Tastiera: ",
@@ -215,7 +219,7 @@
     "autostartEnabled": "Attivo",
     "autostartDisabled": "Disattivo",
     "autostartToggleHint": "[Invio / Sinistra / Destra]",
-    "categoriesLabel": "Categorie / Schede (Su/Giù per scegliere, Invio per azioni):",
+    "categoriesLabel": "Categorie / Schede (Su/Giù: scegli, Sinistra/Destra: cambia icona):",
     "itemsSingular": "{count} elemento",
     "itemsPlural": "{count} elementi",
     "btnNewCategory": "+ Nuova",
@@ -274,7 +278,12 @@
     "tabAppearance": "Aspetto e Tile",
     "tabSystem": "Sistema e Aggiornamenti",
     "tabCategories": "Categorie",
-    "tabNavHint": "[Q/E · LB/RB] Sezione   [Frecce/D-Pad] Naviga   [Invio/(A)] Modifica   [Esc/(B)] Chiudi"
+    "tabNavHint": "[Q/E · LB/RB] Sezione   [Frecce/D-Pad] Naviga   [Invio/(A)] Modifica   [Esc/(B)] Chiudi",
+    "layoutModeLabel": "Modalità Layout Launcher:",
+    "sideRailStyleLabel": "Stile Barra Laterale:",
+    "sideRailExpanded": "Espansa (Icone + Nomi)",
+    "sideRailCompact": "Compatta (Solo Icone)",
+    "btnCycleIcon": "Icona"
   },
   "update": {
     "headerBadge": "Aggiorna v{ver} [U]",
@@ -297,5 +306,37 @@
     "btnDownloadInstall": "Scarica e installa",
     "btnSkipVersion": "Ignora versione",
     "btnLater": "Più tardi"
+  },
+  "layout": {
+    "bento": "Griglia Bento",
+    "androidTv": "Android TV",
+    "sideRail": "Barra Laterale",
+    "sideRailCompact": "Compatta",
+    "sideRailExpand": "Espandi",
+    "switchHint": "[V] Layout",
+    "heroLaunch": "Premi Invio / OK per avviare",
+    "heroOpenFolder": "Premi Invio / OK per aprire la cartella",
+    "heroFolderSubtitle": "Cartella · {count} app all'interno",
+    "appsCount": "{count} app"
+  },
+  "categoryIcons": {
+    "streaming": "Streaming",
+    "games": "Giochi",
+    "apps": "App",
+    "social": "Social",
+    "movies": "Film e Cinema",
+    "series": "Serie TV",
+    "music": "Musica",
+    "retro": "Retro ed Emulatori",
+    "sports": "Sport",
+    "kids": "Bambini e Famiglia",
+    "favorites": "Preferiti",
+    "cloud": "Cloud",
+    "photos": "Foto",
+    "news": "News e Meteo",
+    "smarthome": "Domotica",
+    "web": "Web e Browser",
+    "tools": "Utility",
+    "folder": "Personalizzata"
   }
 }

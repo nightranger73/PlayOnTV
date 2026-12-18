@@ -30,7 +30,36 @@ type
     ColorHex: string;
   end;
 
+  TCategoryIconPreset = record
+    Id: string;
+    LabelKey: string;
+    DefaultLabel: string;
+    ColorHex: string;
+  end;
+
 const
+  CATEGORY_ICON_COUNT = 18;
+  CATEGORY_ICON_PRESETS: array[0..CATEGORY_ICON_COUNT - 1] of TCategoryIconPreset = (
+    (Id: 'streaming'; LabelKey: 'categoryIcons.streaming'; DefaultLabel: 'Streaming';         ColorHex: '#38bdf8'),
+    (Id: 'games';     LabelKey: 'categoryIcons.games';     DefaultLabel: 'Games';             ColorHex: '#60a5fa'),
+    (Id: 'apps';      LabelKey: 'categoryIcons.apps';      DefaultLabel: 'Apps';              ColorHex: '#a78bfa'),
+    (Id: 'social';    LabelKey: 'categoryIcons.social';    DefaultLabel: 'Social';            ColorHex: '#22d3ee'),
+    (Id: 'movies';    LabelKey: 'categoryIcons.movies';    DefaultLabel: 'Movies';            ColorHex: '#fb7185'),
+    (Id: 'series';    LabelKey: 'categoryIcons.series';    DefaultLabel: 'TV Series';         ColorHex: '#c084fc'),
+    (Id: 'music';     LabelKey: 'categoryIcons.music';     DefaultLabel: 'Music';             ColorHex: '#34d399'),
+    (Id: 'retro';     LabelKey: 'categoryIcons.retro';     DefaultLabel: 'Retro & Emulators'; ColorHex: '#fbbf24'),
+    (Id: 'sports';    LabelKey: 'categoryIcons.sports';    DefaultLabel: 'Sports';            ColorHex: '#fb923c'),
+    (Id: 'kids';      LabelKey: 'categoryIcons.kids';      DefaultLabel: 'Kids & Family';     ColorHex: '#f472b6'),
+    (Id: 'favorites'; LabelKey: 'categoryIcons.favorites'; DefaultLabel: 'Favorites';         ColorHex: '#facc15'),
+    (Id: 'cloud';     LabelKey: 'categoryIcons.cloud';     DefaultLabel: 'Cloud';             ColorHex: '#38bdf8'),
+    (Id: 'photos';    LabelKey: 'categoryIcons.photos';    DefaultLabel: 'Photos';            ColorHex: '#f59e0b'),
+    (Id: 'news';      LabelKey: 'categoryIcons.news';      DefaultLabel: 'News & Weather';    ColorHex: '#2dd4bf'),
+    (Id: 'smarthome'; LabelKey: 'categoryIcons.smarthome'; DefaultLabel: 'Smart Home';        ColorHex: '#4ade80'),
+    (Id: 'web';       LabelKey: 'categoryIcons.web';       DefaultLabel: 'Web & Browser';     ColorHex: '#60a5fa'),
+    (Id: 'tools';     LabelKey: 'categoryIcons.tools';     DefaultLabel: 'Utilities';         ColorHex: '#94a3b8'),
+    (Id: 'folder';    LabelKey: 'categoryIcons.folder';    DefaultLabel: 'Custom';            ColorHex: '#a1a1aa')
+  );
+
   FolderCategoryDefs: array[0..11] of TFolderCategoryDef = (
     (IconKey: 'builtin:folder';        LabelKey: 'folderCategories.folder'; LabelText: 'General';        ColorHex: '#38bdf8'),
     (IconKey: 'builtin:folder-movies'; LabelKey: 'folderCategories.movies'; LabelText: 'Movies & Cinema'; ColorHex: '#e11d48'),
@@ -87,6 +116,7 @@ type
   public
     ID: string;
     LabelText: string;
+    IconId: string;
     Items: array of TLauncherItem;
     destructor Destroy; override;
     procedure AddItem(Item: TLauncherItem);
@@ -94,6 +124,7 @@ type
     function ExtractItem(Index: Integer): TLauncherItem;
     procedure MoveItem(FromIdx, ToIdx: Integer);
     function DisplayLabel: string;
+    function ResolvedIconId: string;
   end;
 
   TLauncherSettings = record
@@ -106,6 +137,8 @@ type
     AutoSuspendOnFocusLoss: Boolean;
     StartOnBoot: Boolean;
     TileScale: string;
+    LayoutMode: string;
+    SideRailCompact: Boolean;
     TargetMonitorIndex: Integer;
     ShowHeaderStatus: Boolean;
     PreventScreenSleep: Boolean;
@@ -134,6 +167,14 @@ type
 function NormalizeTileSize(const S: string): string;
 function CycleTileSize(const Current: string; Delta: Integer = 1): string;
 procedure GetTileSpan(const ATileSize: string; out ColSpan, RowSpan: Integer);
+function NormalizeLayoutMode(const S: string): string;
+function CycleLayoutMode(const Current: string; Delta: Integer = 1): string;
+function GetLayoutModeDisplayLabel(const AMode: string): string;
+function IsValidCategoryIconId(const S: string): Boolean;
+function InferCategoryIconFromLabel(const ALabel: string): string;
+function GetCategoryIconIndex(const AIconId: string): Integer;
+function GetCategoryIconLabel(const AIconId: string): string;
+function CycleCategoryIconId(const Current: string; Delta: Integer = 1): string;
 function HexToColorDef(const HexStr: string; DefaultColor: TColor): TColor;
 function GetKillBrowserSignalFile: string;
 function GetVirtualKeyboardSignalFile: string;
@@ -335,6 +376,129 @@ begin
     ColSpan := 1;
     RowSpan := 1;
   end;
+end;
+
+function NormalizeLayoutMode(const S: string): string;
+var
+  Clean: string;
+begin
+  Clean := LowerCase(Trim(S));
+  if (Clean = 'android-tv') or (Clean = 'side-rail') then
+    Result := Clean
+  else
+    Result := 'bento';
+end;
+
+function CycleLayoutMode(const Current: string; Delta: Integer = 1): string;
+const
+  Modes: array[0..2] of string = ('bento', 'android-tv', 'side-rail');
+var
+  Idx, I: Integer;
+  Norm: string;
+begin
+  Norm := NormalizeLayoutMode(Current);
+  Idx := 0;
+  for I := 0 to 2 do
+    if Modes[I] = Norm then
+    begin
+      Idx := I;
+      Break;
+    end;
+  Idx := ((Idx + Delta) mod 3 + 3) mod 3;
+  Result := Modes[Idx];
+end;
+
+function GetLayoutModeDisplayLabel(const AMode: string): string;
+var
+  Norm, Key, Translated: string;
+begin
+  Norm := NormalizeLayoutMode(AMode);
+  if Norm = 'android-tv' then Key := 'layout.androidTv'
+  else if Norm = 'side-rail' then Key := 'layout.sideRail'
+  else Key := 'layout.bento';
+  Translated := I18n.T(Key);
+  if (Translated = '') or (Translated = Key) then
+  begin
+    if Norm = 'android-tv' then Result := 'Android TV'
+    else if Norm = 'side-rail' then Result := 'Side Rail'
+    else Result := 'Bento Grid';
+  end
+  else
+    Result := Translated;
+end;
+
+function IsValidCategoryIconId(const S: string): Boolean;
+var
+  Clean: string;
+  I: Integer;
+begin
+  Result := False;
+  Clean := LowerCase(Trim(S));
+  if Clean = '' then Exit;
+  for I := 0 to CATEGORY_ICON_COUNT - 1 do
+    if CATEGORY_ICON_PRESETS[I].Id = Clean then
+      Exit(True);
+end;
+
+function InferCategoryIconFromLabel(const ALabel: string): string;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(ALabel));
+  if S = '' then Exit('folder');
+  if (Pos('movie', S) > 0) or (Pos('film', S) > 0) or (Pos('cinema', S) > 0) or (Pos('kino', S) > 0) or (Pos('cine', S) > 0) then Exit('movies');
+  if (Pos('series', S) > 0) or (Pos('serie', S) > 0) or (Pos('anime', S) > 0) or (Pos('show', S) > 0) then Exit('series');
+  if (Pos('retro', S) > 0) or (Pos('emulat', S) > 0) or (Pos('arcade', S) > 0) or (Pos('mame', S) > 0) then Exit('retro');
+  if (Pos('music', S) > 0) or (Pos('musica', S) > 0) or (Pos('musik', S) > 0) or (Pos('audio', S) > 0) or (Pos('radio', S) > 0) or (Pos('spotify', S) > 0) then Exit('music');
+  if (Pos('sport', S) > 0) or (Pos('calcio', S) > 0) or (Pos('football', S) > 0) or (Pos('racing', S) > 0) then Exit('sports');
+  if (Pos('kid', S) > 0) or (Pos('bambini', S) > 0) or (Pos('famigl', S) > 0) or (Pos('family', S) > 0) or (Pos('kinder', S) > 0) or (Pos('enfant', S) > 0) then Exit('kids');
+  if (Pos('fav', S) > 0) or (Pos('preferit', S) > 0) or (Pos('star', S) > 0) or (Pos('top', S) > 0) then Exit('favorites');
+  if (Pos('cloud', S) > 0) or (Pos('geforce', S) > 0) or (Pos('xcloud', S) > 0) or (Pos('nas', S) > 0) then Exit('cloud');
+  if (Pos('photo', S) > 0) or (Pos('foto', S) > 0) or (Pos('galler', S) > 0) or (Pos('bilder', S) > 0) then Exit('photos');
+  if (Pos('news', S) > 0) or (Pos('notizi', S) > 0) or (Pos('meteo', S) > 0) or (Pos('weather', S) > 0) then Exit('news');
+  if (Pos('domot', S) > 0) or (Pos('smart', S) > 0) or (Pos('iot', S) > 0) or (Pos('casa', S) > 0) or (Pos('hass', S) > 0) then Exit('smarthome');
+  if (Pos('web', S) > 0) or (Pos('browser', S) > 0) or (Pos('internet', S) > 0) or (Pos('pwa', S) > 0) then Exit('web');
+  if (Pos('tool', S) > 0) or (Pos('util', S) > 0) or (Pos('sistem', S) > 0) or (Pos('system', S) > 0) then Exit('tools');
+  if (Pos('social', S) > 0) or (Pos('chat', S) > 0) or (Pos('discord', S) > 0) or (Pos('sozial', S) > 0) then Exit('social');
+  if (Pos('game', S) > 0) or (Pos('gioch', S) > 0) or (Pos('jeux', S) > 0) or (Pos('spiel', S) > 0) or (Pos('juego', S) > 0) or (Pos('jogo', S) > 0) or (Pos('steam', S) > 0) then Exit('games');
+  if (Pos('stream', S) > 0) or (Pos('tv', S) > 0) or (Pos('video', S) > 0) or (Pos('live', S) > 0) or (Pos('media', S) > 0) then Exit('streaming');
+  if (Pos('app', S) > 0) or (Pos('soft', S) > 0) or (Pos('program', S) > 0) then Exit('apps');
+  Result := 'folder';
+end;
+
+function GetCategoryIconIndex(const AIconId: string): Integer;
+var
+  Clean: string;
+  I: Integer;
+begin
+  Clean := LowerCase(Trim(AIconId));
+  for I := 0 to CATEGORY_ICON_COUNT - 1 do
+    if CATEGORY_ICON_PRESETS[I].Id = Clean then
+      Exit(I);
+  Result := CATEGORY_ICON_COUNT - 1; // 'folder'
+end;
+
+function GetCategoryIconLabel(const AIconId: string): string;
+var
+  Idx: Integer;
+  Key, Translated: string;
+begin
+  Idx := GetCategoryIconIndex(AIconId);
+  Key := CATEGORY_ICON_PRESETS[Idx].LabelKey;
+  Translated := I18n.T(Key);
+  if (Translated = '') or (Translated = Key) then
+    Result := CATEGORY_ICON_PRESETS[Idx].DefaultLabel
+  else
+    Result := Translated;
+end;
+
+function CycleCategoryIconId(const Current: string; Delta: Integer = 1): string;
+var
+  Idx: Integer;
+begin
+  Idx := GetCategoryIconIndex(Current);
+  Idx := ((Idx + Delta) mod CATEGORY_ICON_COUNT + CATEGORY_ICON_COUNT) mod CATEGORY_ICON_COUNT;
+  Result := CATEGORY_ICON_PRESETS[Idx].Id;
 end;
 
 function GetKillBrowserSignalFile: string;
@@ -891,6 +1055,20 @@ begin
   Result := LabelText;
 end;
 
+function TLauncherTab.ResolvedIconId: string;
+var
+  CleanID: string;
+begin
+  if IsValidCategoryIconId(IconId) then
+    Exit(LowerCase(Trim(IconId)));
+  CleanID := LowerCase(Trim(ID));
+  if CleanID = 'tab-streaming' then Exit('streaming');
+  if (CleanID = 'tab-games') or (CleanID = 'tab-giochi') then Exit('games');
+  if (CleanID = 'tab-apps') or (CleanID = 'tab-app') then Exit('apps');
+  if CleanID = 'tab-social' then Exit('social');
+  Result := InferCategoryIconFromLabel(LabelText);
+end;
+
 constructor TLauncherConfig.Create;
 begin
   inherited Create;
@@ -902,6 +1080,8 @@ begin
   Settings.AutoSuspendOnFocusLoss := True;
   Settings.StartOnBoot := False;
   Settings.TileScale := 'medium';
+  Settings.LayoutMode := 'bento';
+  Settings.SideRailCompact := False;
   Settings.TargetMonitorIndex := -1;
   Settings.ShowHeaderStatus := True;
   Settings.PreventScreenSleep := True;
@@ -930,6 +1110,7 @@ begin
   Result := TLauncherTab.Create;
   Result.ID := 'tab_' + IntToStr(GetTickCount64) + '_' + IntToStr(Length(Tabs));
   Result.LabelText := ALabel;
+  Result.IconId := InferCategoryIconFromLabel(ALabel);
   SetLength(Tabs, Length(Tabs) + 1);
   Tabs[High(Tabs)] := Result;
 end;
@@ -963,6 +1144,8 @@ begin
 end;
 
 procedure TLauncherConfig.EnsureDefaults;
+var
+  T: TLauncherTab;
 begin
   if Settings.Language = '' then
     Settings.Language := 'auto';
@@ -970,15 +1153,17 @@ begin
   if (Settings.TileScale <> 'small') and (Settings.TileScale <> 'large') then
     Settings.TileScale := 'medium';
 
+  Settings.LayoutMode := NormalizeLayoutMode(Settings.LayoutMode);
+
   if Settings.WallpaperPath = '' then
     Settings.WallpaperPath := 'assets/gamepad-dark.jpg';
 
   if Length(Tabs) > 0 then Exit;
 
-  AddTab('Streaming').ID := 'tab-streaming';
-  AddTab('Games').ID := 'tab-games';
-  AddTab('Apps').ID := 'tab-apps';
-  AddTab('Social').ID := 'tab-social';
+  T := AddTab('Streaming'); T.ID := 'tab-streaming'; T.IconId := 'streaming';
+  T := AddTab('Games');     T.ID := 'tab-games';     T.IconId := 'games';
+  T := AddTab('Apps');      T.ID := 'tab-apps';      T.IconId := 'apps';
+  T := AddTab('Social');    T.ID := 'tab-social';    T.IconId := 'social';
 end;
 
 function TLauncherConfig.LoadSingleFile(const AFileName: string): Boolean;
@@ -1025,6 +1210,8 @@ begin
           Settings.TileScale := LowerCase(Trim(SetObj.Get('tileScale', 'medium')));
           if (Settings.TileScale <> 'small') and (Settings.TileScale <> 'large') then
             Settings.TileScale := 'medium';
+          Settings.LayoutMode := NormalizeLayoutMode(SetObj.Get('layoutMode', 'bento'));
+          Settings.SideRailCompact := SetObj.Get('sideRailCompact', False);
           Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
           Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
           Settings.PreventScreenSleep := SetObj.Get('preventScreenSleep', True);
@@ -1046,6 +1233,9 @@ begin
             Tabs[ValidTabs] := TLauncherTab.Create;
             Tabs[ValidTabs].ID := TabObj.Get('id', 'tab');
             Tabs[ValidTabs].LabelText := TabObj.Get('label', I18n.T('main.defaultCategoryName'));
+            Tabs[ValidTabs].IconId := Trim(TabObj.Get('iconId', ''));
+            if not IsValidCategoryIconId(Tabs[ValidTabs].IconId) then
+              Tabs[ValidTabs].IconId := Tabs[ValidTabs].ResolvedIconId;
             ItemsNode := TabObj.Find('items');
             if ItemsNode is TJSONArray then
             begin
@@ -1133,6 +1323,8 @@ begin
       SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
       SetObj.Add('startOnBoot', Settings.StartOnBoot);
       SetObj.Add('tileScale', Settings.TileScale);
+      SetObj.Add('layoutMode', NormalizeLayoutMode(Settings.LayoutMode));
+      SetObj.Add('sideRailCompact', Settings.SideRailCompact);
       SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
       SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
       SetObj.Add('preventScreenSleep', Settings.PreventScreenSleep);
@@ -1148,6 +1340,7 @@ begin
         TabObj := TJSONObject.Create;
         TabObj.Add('id', Tabs[I].ID);
         TabObj.Add('label', Tabs[I].LabelText);
+        TabObj.Add('iconId', Tabs[I].ResolvedIconId);
         ItemsArr := TJSONArray.Create;
         for J := 0 to High(Tabs[I].Items) do
           if Assigned(Tabs[I].Items[J]) then

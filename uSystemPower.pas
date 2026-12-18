@@ -46,6 +46,7 @@ procedure MinimizeLauncherWindowNoActivate(aWinHandle: PtrUInt);
 procedure BringExternalWindowToForeground(aWnd: PtrUInt);
 procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
 procedure ForceOverlayWindowToForeground(aWinHandle: PtrUInt; aKeepTopMost: Boolean = True; const aWindowTitle: string = '');
+procedure RaiseModalOverlayOverOwner(aOwnerHandle, aChildHandle: PtrUInt; const aChildTitle: string = '');
 procedure FocusLaunchedProcessWindow(aPid: Integer; aMaxWaitMs: Integer = 2500);
 procedure SnapshotVisibleTopLevelWindows(aLauncherHandle: PtrUInt; out aWnds: TPtrUIntArray);
 function IsWindowInSnapshot(aWnd: PtrUInt; const aWnds: TPtrUIntArray): Boolean;
@@ -584,6 +585,7 @@ type
   TX11RaiseWindowFn = function(Display: Pointer; W: PtrUInt): LongInt; cdecl;
   TX11SetInputFocusFn = function(Display: Pointer; Focus: PtrUInt; RevertTo: LongInt; Time: PtrUInt): LongInt; cdecl;
   TX11FlushFn = function(Display: Pointer): LongInt; cdecl;
+  TX11SetTransientForHintFn = function(Display: Pointer; W, PropWindow: PtrUInt): LongInt; cdecl;
 
 var
   GX11FocusLib: TLibHandle = NilHandle;
@@ -599,6 +601,7 @@ var
   GX11FocusRaiseWindow: TX11RaiseWindowFn = nil;
   GX11FocusSetInputFocus: TX11SetInputFocusFn = nil;
   GX11FocusFlush: TX11FlushFn = nil;
+  GX11FocusSetTransientForHint: TX11SetTransientForHintFn = nil;
 
 function EnsureX11FocusLoaded: Boolean;
 begin
@@ -619,6 +622,7 @@ begin
   Pointer(GX11FocusRaiseWindow) := GetProcedureAddress(GX11FocusLib, 'XRaiseWindow');
   Pointer(GX11FocusSetInputFocus) := GetProcedureAddress(GX11FocusLib, 'XSetInputFocus');
   Pointer(GX11FocusFlush) := GetProcedureAddress(GX11FocusLib, 'XFlush');
+  Pointer(GX11FocusSetTransientForHint) := GetProcedureAddress(GX11FocusLib, 'XSetTransientForHint');
 
   GX11FocusReady :=
     Assigned(GX11FocusOpenDisplay) and Assigned(GX11FocusCloseDisplay) and
@@ -1067,6 +1071,244 @@ begin
         RunCommand(WmctrlExe, ['-i', '-a', TargetWid], OutStr, [poNoConsole]);
     end;
   end;
+end;
+{$ENDIF}
+
+{$IFNDEF WINDOWS}
+function X11ReadWindowTitle(Dpy: Pointer; Win, AtomNetWmName, AtomWmName: PtrUInt): string;
+var
+  ActualType, NItems, BytesAfter: PtrUInt;
+  ActualFormat: LongInt;
+  PropData: PByte;
+  TmpStr: AnsiString;
+begin
+  Result := '';
+  if (Dpy = nil) or (Win = 0) then Exit;
+  if AtomNetWmName <> 0 then
+  begin
+    PropData := nil;
+    ActualType := 0; ActualFormat := 0; NItems := 0; BytesAfter := 0;
+    if GX11FocusGetWindowProperty(Dpy, Win, AtomNetWmName, 0, 256, 0, 0,
+         ActualType, ActualFormat, NItems, BytesAfter, PropData) = 0 then
+    begin
+      try
+        if (PropData <> nil) and (NItems > 0) and (ActualFormat = 8) then
+        begin
+          SetString(TmpStr, PAnsiChar(PropData), Integer(NItems));
+          Result := Trim(string(TmpStr));
+        end;
+      finally
+        if PropData <> nil then GX11FocusFree(PropData);
+      end;
+    end;
+  end;
+  if (Result = '') and (AtomWmName <> 0) then
+  begin
+    PropData := nil;
+    ActualType := 0; ActualFormat := 0; NItems := 0; BytesAfter := 0;
+    if GX11FocusGetWindowProperty(Dpy, Win, AtomWmName, 0, 256, 0, 0,
+         ActualType, ActualFormat, NItems, BytesAfter, PropData) = 0 then
+    begin
+      try
+        if (PropData <> nil) and (NItems > 0) and (ActualFormat = 8) then
+        begin
+          SetString(TmpStr, PAnsiChar(PropData), Integer(NItems));
+          Result := Trim(string(TmpStr));
+        end;
+      finally
+        if PropData <> nil then GX11FocusFree(PropData);
+      end;
+    end;
+  end;
+end;
+
+function X11WindowHasAtomProp(Dpy: Pointer; Win, PropAtom, TargetAtom: PtrUInt): Boolean;
+var
+  ActualType, NItems, BytesAfter: PtrUInt;
+  ActualFormat, I, MaxItems: LongInt;
+  PropData: PByte;
+  Atoms: PX11UIntArray;
+begin
+  Result := False;
+  if (Dpy = nil) or (Win = 0) or (PropAtom = 0) or (TargetAtom = 0) then Exit;
+  PropData := nil;
+  ActualType := 0; ActualFormat := 0; NItems := 0; BytesAfter := 0;
+  if GX11FocusGetWindowProperty(Dpy, Win, PropAtom, 0, 64, 0, 0,
+       ActualType, ActualFormat, NItems, BytesAfter, PropData) = 0 then
+  begin
+    try
+      if (PropData <> nil) and (NItems > 0) and (ActualFormat = 32) then
+      begin
+        Atoms := PX11UIntArray(PropData);
+        if NItems > 64 then MaxItems := 64 else MaxItems := LongInt(NItems);
+        for I := 0 to MaxItems - 1 do
+          if Atoms^[I] = TargetAtom then Exit(True);
+      end;
+    finally
+      if PropData <> nil then GX11FocusFree(PropData);
+    end;
+  end;
+end;
+
+procedure X11SendNetWmStateAdd(Dpy: Pointer; Root, Win, AtomNetWmState, StateAtom1, StateAtom2: PtrUInt);
+var
+  Ev: TX11ClientMessageEvent;
+begin
+  if (Dpy = nil) or (Root = 0) or (Win = 0) or (AtomNetWmState = 0) then Exit;
+  FillChar(Ev, SizeOf(Ev), 0);
+  Ev.EvType := X11_CLIENT_MESSAGE;
+  Ev.SendEvent := 1;
+  Ev.Display := Dpy;
+  Ev.Window := Win;
+  Ev.MessageType := AtomNetWmState;
+  Ev.Format := 32;
+  Ev.DataL[0] := 1; // _NET_WM_STATE_ADD
+  Ev.DataL[1] := PtrInt(StateAtom1);
+  Ev.DataL[2] := PtrInt(StateAtom2);
+  Ev.DataL[3] := 2; // source indication: pager/active request
+  Ev.DataL[4] := 0;
+  GX11FocusSendEvent(Dpy, Root, 0,
+    X11_SUBSTRUCTURE_REDIRECT_MASK or X11_SUBSTRUCTURE_NOTIFY_MASK, @Ev);
+end;
+{$ENDIF}
+
+procedure RaiseModalOverlayOverOwner(aOwnerHandle, aChildHandle: PtrUInt; const aChildTitle: string = '');
+{$IFDEF WINDOWS}
+var
+  OwnerWnd, ChildWnd: Windows.HWND;
+begin
+  if aChildTitle = '' then ;
+  if aOwnerHandle <> 0 then
+  begin
+    OwnerWnd := Windows.HWND(aOwnerHandle);
+    if IsWindow(OwnerWnd) then
+      SetWindowPos(OwnerWnd, HWND_NOTOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE or SWP_NOSIZE or SWP_NOACTIVATE);
+  end;
+  if aChildHandle <> 0 then
+  begin
+    ChildWnd := Windows.HWND(aChildHandle);
+    if IsWindow(ChildWnd) then
+    begin
+      SetWindowPos(ChildWnd, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
+      BringWindowToTop(ChildWnd);
+      SetForegroundWindow(ChildWnd);
+      Windows.SetActiveWindow(ChildWnd);
+      Windows.SetFocus(ChildWnd);
+    end;
+  end;
+end;
+{$ELSE}
+var
+  Dpy: Pointer;
+  Root, AtomClientList, AtomPid, AtomState, AtomFullScreen, AtomAbove, AtomModal,
+  AtomActive, AtomNetWmName, AtomWmName, MyPid, OwnerWin, FallbackOwner, ChildWin, CandWin: PtrUInt;
+  ActualType, NItems, BytesAfter: PtrUInt;
+  ActualFormat, I, MaxItems: LongInt;
+  PropData: PByte;
+  WinList: PX11UIntArray;
+  CandTitle, WantTitle: string;
+  IsFs: Boolean;
+  Ev: TX11ClientMessageEvent;
+begin
+  if (aOwnerHandle = 0) and (aChildHandle = 0) then ;
+  WantTitle := LowerCase(Trim(aChildTitle));
+  if (Trim(GetEnvironmentVariable('DISPLAY')) <> '') and EnsureX11FocusLoaded then
+  begin
+    Dpy := GX11FocusOpenDisplay(nil);
+    if Dpy <> nil then
+    begin
+      try
+        try
+          MyPid := PtrUInt(GetProcessID);
+          Root := GX11FocusDefaultRootWindow(Dpy);
+          AtomClientList := GX11FocusInternAtom(Dpy, '_NET_CLIENT_LIST', 1);
+          AtomPid := GX11FocusInternAtom(Dpy, '_NET_WM_PID', 1);
+          AtomState := GX11FocusInternAtom(Dpy, '_NET_WM_STATE', 0);
+          AtomFullScreen := GX11FocusInternAtom(Dpy, '_NET_WM_STATE_FULLSCREEN', 0);
+          AtomAbove := GX11FocusInternAtom(Dpy, '_NET_WM_STATE_ABOVE', 0);
+          AtomModal := GX11FocusInternAtom(Dpy, '_NET_WM_STATE_MODAL', 0);
+          AtomActive := GX11FocusInternAtom(Dpy, '_NET_ACTIVE_WINDOW', 0);
+          AtomNetWmName := GX11FocusInternAtom(Dpy, '_NET_WM_NAME', 1);
+          AtomWmName := GX11FocusInternAtom(Dpy, 'WM_NAME', 1);
+          OwnerWin := 0;
+          FallbackOwner := 0;
+          ChildWin := 0;
+          if (Root <> 0) and (AtomClientList <> 0) and (AtomPid <> 0) then
+          begin
+            PropData := nil;
+            ActualType := 0; ActualFormat := 0; NItems := 0; BytesAfter := 0;
+            if GX11FocusGetWindowProperty(Dpy, Root, AtomClientList, 0, 4096, 0, 0,
+                 ActualType, ActualFormat, NItems, BytesAfter, PropData) = 0 then
+            begin
+              try
+                if (PropData <> nil) and (NItems > 0) and (ActualFormat = 32) then
+                begin
+                  WinList := PX11UIntArray(PropData);
+                  if NItems > 65536 then MaxItems := 65536 else MaxItems := LongInt(NItems);
+                  for I := 0 to MaxItems - 1 do
+                  begin
+                    CandWin := WinList^[I];
+                    if X11ReadWindowPid(Dpy, CandWin, AtomPid) <> MyPid then Continue;
+                    CandTitle := LowerCase(X11ReadWindowTitle(Dpy, CandWin, AtomNetWmName, AtomWmName));
+                    IsFs := X11WindowHasAtomProp(Dpy, CandWin, AtomState, AtomFullScreen);
+                    if IsFs or (CandTitle = 'playontv') then
+                    begin
+                      if OwnerWin = 0 then OwnerWin := CandWin;
+                    end
+                    else
+                    begin
+                      if FallbackOwner = 0 then FallbackOwner := CandWin;
+                      if (WantTitle <> '') and (Pos(WantTitle, CandTitle) > 0) then
+                        ChildWin := CandWin
+                      else if (ChildWin = 0) or (WantTitle = '') then
+                        ChildWin := CandWin;
+                    end;
+                  end;
+                end;
+              finally
+                if PropData <> nil then GX11FocusFree(PropData);
+              end;
+            end;
+          end;
+          if (OwnerWin = 0) and (FallbackOwner <> 0) and (FallbackOwner <> ChildWin) then
+            OwnerWin := FallbackOwner;
+          if (ChildWin <> 0) and (ChildWin <> OwnerWin) then
+          begin
+            if (OwnerWin <> 0) and Assigned(GX11FocusSetTransientForHint) then
+              GX11FocusSetTransientForHint(Dpy, ChildWin, OwnerWin);
+            X11SendNetWmStateAdd(Dpy, Root, ChildWin, AtomState, AtomAbove, AtomModal);
+            if AtomActive <> 0 then
+            begin
+              FillChar(Ev, SizeOf(Ev), 0);
+              Ev.EvType := X11_CLIENT_MESSAGE;
+              Ev.SendEvent := 1;
+              Ev.Display := Dpy;
+              Ev.Window := ChildWin;
+              Ev.MessageType := AtomActive;
+              Ev.Format := 32;
+              Ev.DataL[0] := 2;
+              Ev.DataL[1] := 0;
+              Ev.DataL[2] := 0;
+              GX11FocusSendEvent(Dpy, Root, 0,
+                X11_SUBSTRUCTURE_REDIRECT_MASK or X11_SUBSTRUCTURE_NOTIFY_MASK, @Ev);
+            end;
+            GX11FocusRaiseWindow(Dpy, ChildWin);
+            if Assigned(GX11FocusSetInputFocus) then
+              GX11FocusSetInputFocus(Dpy, ChildWin, X11_REVERT_TO_PARENT, 0);
+            GX11FocusFlush(Dpy);
+            Exit;
+          end;
+        except
+        end;
+      finally
+        GX11FocusCloseDisplay(Dpy);
+      end;
+    end;
+  end;
+  if (not IsWaylandSession) and (Trim(aChildTitle) <> '') then
+    ForceOverlayWindowToForeground(0, True, aChildTitle);
 end;
 {$ENDIF}
 

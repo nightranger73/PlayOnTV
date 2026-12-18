@@ -81,7 +81,11 @@
     "defaultCategoryName": "Catégorie",
     "defaultAppTitle": "Nouvelle app",
     "defaultWebAppTitle": "Application Web",
-    "defaultSubmenuTitle": "Sous-menu"
+    "defaultSubmenuTitle": "Sous-menu",
+    "layoutSwitchedToast": "Disposition : {mode}",
+    "layoutBentoShort": "Bento",
+    "layoutAndroidTvShort": "Android TV",
+    "layoutSideRailShort": "Latérale"
   },
   "keyboard": {
     "titlePrefix": "Clavier : ",
@@ -215,7 +219,7 @@
     "autostartEnabled": "Activé",
     "autostartDisabled": "Désactivé",
     "autostartToggleHint": "[Entrée / Gauche / Droite]",
-    "categoriesLabel": "Catégories / Onglets (Haut/Bas pour choisir, Entrée pour actions) :",
+    "categoriesLabel": "Catégories / Onglets (Haut/Bas : choisir, Gauche/Droite : icône) :",
     "itemsSingular": "{count} élément",
     "itemsPlural": "{count} éléments",
     "btnNewCategory": "+ Nouvelle",
@@ -274,7 +278,12 @@
     "tabAppearance": "Apparence et Tuiles",
     "tabSystem": "Système et Mises à jour",
     "tabCategories": "Catégories",
-    "tabNavHint": "[Q/E · LB/RB] Section   [Flèches/D-Pad] Naviguer   [Entrée/(A)] Modifier   [Échap/(B)] Fermer"
+    "tabNavHint": "[Q/E · LB/RB] Section   [Flèches/D-Pad] Naviguer   [Entrée/(A)] Modifier   [Échap/(B)] Fermer",
+    "layoutModeLabel": "Style de Disposition :",
+    "sideRailStyleLabel": "Style de Barre Latérale :",
+    "sideRailExpanded": "Étendue (Icônes + Noms)",
+    "sideRailCompact": "Compacte (Icônes seules)",
+    "btnCycleIcon": "Icône"
   },
   "update": {
     "headerBadge": "MàJ v{ver} [U]",
@@ -297,5 +306,37 @@
     "btnDownloadInstall": "Télécharger et installer",
     "btnSkipVersion": "Ignorer cette version",
     "btnLater": "Plus tard"
+  },
+  "layout": {
+    "bento": "Grille Bento",
+    "androidTv": "Android TV",
+    "sideRail": "Barre Latérale",
+    "sideRailCompact": "Compacte",
+    "sideRailExpand": "Étendre",
+    "switchHint": "[V] Disposition",
+    "heroLaunch": "Appuyez sur Entrée / OK pour lancer",
+    "heroOpenFolder": "Appuyez sur Entrée / OK pour ouvrir le dossier",
+    "heroFolderSubtitle": "Dossier · {count} apps incluses",
+    "appsCount": "{count} apps"
+  },
+  "categoryIcons": {
+    "streaming": "Streaming",
+    "games": "Jeux",
+    "apps": "Applications",
+    "social": "Social",
+    "movies": "Films",
+    "series": "Séries TV",
+    "music": "Musique",
+    "retro": "Rétro & Émulateurs",
+    "sports": "Sports",
+    "kids": "Enfants & Famille",
+    "favorites": "Favoris",
+    "cloud": "Cloud",
+    "photos": "Photos",
+    "news": "Actualités & Météo",
+    "smarthome": "Maison Connectée",
+    "web": "Web & Navigateur",
+    "tools": "Utilitaires",
+    "folder": "Personnalisée"
   }
 }

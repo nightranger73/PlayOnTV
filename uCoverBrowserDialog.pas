@@ -369,6 +369,7 @@ begin
   FStatusMsg := I18n.T('coverBrowser.searchingCancelHint');
 
   ConfigureModalOverlayForm(Self, AOwner);
+  Caption := I18n.T('coverBrowser.title');
   Width := 1180;
   Height := 740;
   Color := $121216;

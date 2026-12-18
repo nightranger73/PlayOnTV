@@ -155,6 +155,7 @@ begin
   RebuildFilter;
 
   ConfigureModalOverlayForm(Self, AOwner);
+  Caption := I18n.T('appBrowser.title');
   Width := 1180;
   Height := 740;
   Color := $121216;
@@ -611,6 +612,8 @@ begin
     if FBrowsers[I].IsDefault then FBrowserIdx := I;
 
   ConfigureModalOverlayForm(Self, AOwner);
+  if aIsNew then Caption := I18n.T('editor.newTitle')
+  else Caption := I18n.T('editor.editTitle');
   Width := 1180;
   Height := 740;
   Color := $121216;
