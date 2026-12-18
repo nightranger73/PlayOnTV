@@ -1265,18 +1265,23 @@ begin
   end;
   if FPhysicalTypingMode then
   begin
-    if Key = VK_RETURN then
+    if (Key = VK_RETURN) or (Key = VK_SELECT) or (Key = VK_MEDIA_PLAY_PAUSE) then
     begin
       FSendEnterAfter := FExternalMode;
       ModalResult := mrOk;
+      Key := 0;
+    end
+    else if Key = VK_BROWSER_BACK then
+    begin
+      ModalResult := mrCancel;
       Key := 0;
     end
     else if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT] then
       Key := 0;
     Exit;
   end;
-  // Arrow keys & Enter navigate the on-screen keyboard so remotes and D-pads keep working
-  if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN] then
+  // Arrow keys, Enter, and TV remote keys navigate the on-screen keyboard so remotes and D-pads keep working
+  if Key in [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SELECT, VK_MEDIA_PLAY_PAUSE, VK_BROWSER_BACK, VK_PRIOR, VK_NEXT] then
     FInput.HandleFormKeyDown(Key, Shift);
 end;
 

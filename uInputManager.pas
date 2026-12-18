@@ -1862,6 +1862,7 @@ begin
           SetActiveMode(idmRemote);
           if Assigned(FOnNavAction) then
             FOnNavAction(Self, lAction);
+          if FModalPaused then Break;
         end;
       end;
     end;
@@ -1965,29 +1966,42 @@ begin
 end;
 
 function TInputManager.CheckOSForegroundWindow: Boolean;
-{$IFDEF WINDOWS}
 var
+  RootForm: TCustomForm;
+  IsEmbeddedModal: Boolean;
+{$IFDEF WINDOWS}
   FgWnd: Windows.HWND;
+{$ENDIF}
 begin
   Result := False;
   if (not Assigned(FOwnerForm)) or (csDestroying in FOwnerForm.ComponentState) then Exit;
-  if (not FOwnerForm.HandleAllocated) or (not FOwnerForm.Visible) then Exit;
+  if not FOwnerForm.Visible then Exit;
+
+  RootForm := GetParentForm(FOwnerForm, True);
+  if not Assigned(RootForm) then
+    RootForm := FOwnerForm;
+  IsEmbeddedModal := (RootForm <> FOwnerForm);
+
+{$IFDEF WINDOWS}
+  if not RootForm.HandleAllocated then Exit;
   FgWnd := GetForegroundWindow;
   if FgWnd = 0 then Exit;
-  if (FgWnd = FOwnerForm.Handle) or (WinGetAncestor(FgWnd, WIN_GA_ROOT) = FOwnerForm.Handle) then
+  if (FOwnerForm.HandleAllocated and ((FgWnd = FOwnerForm.Handle) or (WinGetAncestor(FgWnd, WIN_GA_ROOT) = FOwnerForm.Handle))) or
+     (FgWnd = RootForm.Handle) or (WinGetAncestor(FgWnd, WIN_GA_ROOT) = RootForm.Handle) then
     Exit(True);
-  // Borderless (bsNone) modal dialogs with only a TPaintBox often report Active=False or keep
+  // Borderless (bsNone) modal dialogs (both top-level and embedded inside MainForm) often keep
   // the Win32 foreground handle on the parent form; allow input whenever our own UI thread
   // owns the foreground window while this modal form is active.
-  if (fsModal in FOwnerForm.FormState) and (GetWindowThreadProcessId(FgWnd, nil) = GetCurrentThreadId) then
+  if ((fsModal in FOwnerForm.FormState) or IsEmbeddedModal) and
+     (GetWindowThreadProcessId(FgWnd, nil) = GetCurrentThreadId) then
     Exit(True);
-end;
 {$ELSE}
-begin
-  Result := Assigned(FOwnerForm) and (not (csDestroying in FOwnerForm.ComponentState)) and
-    FOwnerForm.Visible and (FOwnerForm.Active or (Screen.ActiveForm = FOwnerForm) or (fsModal in FOwnerForm.FormState));
-end;
+  Result := FOwnerForm.Active or RootForm.Active or
+    (Screen.ActiveForm = FOwnerForm) or (Screen.ActiveForm = RootForm) or
+    (fsModal in FOwnerForm.FormState) or
+    (IsEmbeddedModal and Application.Active);
 {$ENDIF}
+end;
 
 procedure TInputManager.UpdateSuspensionState;
 var
@@ -2473,7 +2487,10 @@ begin
             else
             begin
               if (FXHoldStartTick > 0) and (not FXHoldFired) and Assigned(FOnNavAction) then
+              begin
                 FOnNavAction(Self, naNewCategory);
+                if FModalPaused then Break;
+              end;
               FXHoldStartTick := 0;
               FXHoldFired := False;
             end;
@@ -2493,7 +2510,10 @@ begin
               10: lAction := naResizeTile;
             end;
             if (lAction <> naNone) and Assigned(FOnNavAction) then
+            begin
               FOnNavAction(Self, lAction);
+              if FModalPaused then Break;
+            end;
           end;
         end;
       end
@@ -2520,6 +2540,7 @@ begin
             begin
               FLastNavTick := NowTick;
               FOnNavAction(Self, lAction);
+              if FModalPaused then Break;
             end;
           end;
         end;
@@ -2646,18 +2667,48 @@ begin
       else
         FKillComboTick := 0;
     end
-    else if not FExternalAppRunning then
+    else if (not FExternalAppRunning) and (not FModalPaused) then
     begin
-      if ((FLinuxJoyBtns and (DWord(1) shl 2)) <> 0) and (FXHoldStartTick > 0) and (not FXHoldFired) and (NowTick - FXHoldStartTick >= 520) then
+      if (not FInputsSuspended) and (NowTick - FLastNavTick > 175) then
       begin
-        FXHoldFired := True;
-        SetActiveMode(idmGamepad);
-        if Assigned(FOnNavAction) then FOnNavAction(Self, naContextMenu);
-      end
-      else if (FLinuxJoyBtns and (DWord(1) shl 2)) = 0 then
+        if (FLinuxAxisSeen[7] and (FLinuxAxes[7] < -16000)) or (FLinuxAxisSeen[1] and (FLinuxAxes[1] < -16000)) then
+        begin
+          FLastNavTick := NowTick;
+          SetActiveMode(idmGamepad);
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naUp);
+        end
+        else if (FLinuxAxisSeen[7] and (FLinuxAxes[7] > 16000)) or (FLinuxAxisSeen[1] and (FLinuxAxes[1] > 16000)) then
+        begin
+          FLastNavTick := NowTick;
+          SetActiveMode(idmGamepad);
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naDown);
+        end
+        else if (FLinuxAxisSeen[6] and (FLinuxAxes[6] < -16000)) or (FLinuxAxisSeen[0] and (FLinuxAxes[0] < -16000)) then
+        begin
+          FLastNavTick := NowTick;
+          SetActiveMode(idmGamepad);
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naLeft);
+        end
+        else if (FLinuxAxisSeen[6] and (FLinuxAxes[6] > 16000)) or (FLinuxAxisSeen[0] and (FLinuxAxes[0] > 16000)) then
+        begin
+          FLastNavTick := NowTick;
+          SetActiveMode(idmGamepad);
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naRight);
+        end;
+      end;
+      if not FModalPaused then
       begin
-        FXHoldStartTick := 0;
-        FXHoldFired := False;
+        if ((FLinuxJoyBtns and (DWord(1) shl 2)) <> 0) and (FXHoldStartTick > 0) and (not FXHoldFired) and (NowTick - FXHoldStartTick >= 520) then
+        begin
+          FXHoldFired := True;
+          SetActiveMode(idmGamepad);
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naContextMenu);
+        end
+        else if (FLinuxJoyBtns and (DWord(1) shl 2)) = 0 then
+        begin
+          FXHoldStartTick := 0;
+          FXHoldFired := False;
+        end;
       end;
     end;
     FPrevLinuxJoyBtns := FLinuxJoyBtns;

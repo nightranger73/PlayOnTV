@@ -267,7 +267,7 @@ var
   IsMoving, NeedRepaint: Boolean;
 begin
   if (not Visible) or (WindowState = wsMinimized) or
-     FPendingMinimize or (Screen.ActiveForm <> Self) or
+     FPendingMinimize or IsEmbeddedModalActive or (Screen.ActiveForm <> Self) or
      (Assigned(FInputMgr) and FInputMgr.ExternalAppRunning) then
   begin
     FLastAnimTick := GetTickCount64;
@@ -798,7 +798,7 @@ begin
     FinishExternalAppSession(True);
     Exit;
   end;
-  if (Screen.ActiveForm = Self) and (not FVirtualKeyboardOpen) then
+  if (Screen.ActiveForm = Self) and (not FVirtualKeyboardOpen) and (not IsEmbeddedModalActive) then
     FInputMgr.PausePolling(False);
 end;
 
@@ -2330,7 +2330,7 @@ begin
   end;
 
   // Never fight external apps launched by the user, open PlayOnTV dialogs, or intentional minimize
-  if FVirtualKeyboardOpen or FShowPowerOverlay or
+  if FVirtualKeyboardOpen or FShowPowerOverlay or IsEmbeddedModalActive or
      FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
      Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa or
      (WindowState = wsMinimized) or
@@ -2382,7 +2382,7 @@ begin
     RestoreLauncherToForeground;
     FRestoreReinforceCount := 3;
     if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := True;
-    if Assigned(FInputMgr) and (not FVirtualKeyboardOpen) then
+    if Assigned(FInputMgr) and (not FVirtualKeyboardOpen) and (not IsEmbeddedModalActive) then
       FInputMgr.PausePolling(False);
   end;
 end;
@@ -2393,6 +2393,7 @@ var
 begin
   if (FRestoreReinforceCount <= 0) or
      FVirtualKeyboardOpen or
+     IsEmbeddedModalActive or
      FInputMgr.ExternalAppRunning or
      ProcessMonitorTimer.Enabled or
      Assigned(FRunningProcess) or

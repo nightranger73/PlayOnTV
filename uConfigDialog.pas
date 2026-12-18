@@ -289,14 +289,11 @@ end;
 
 procedure TAppBrowser10FootForm.OnKeyDownBrowser(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
-  if Key = VK_BACK then
+  if (Key = VK_BACK) and (Length(FFilterText) > 0) then
   begin
-    if Length(FFilterText) > 0 then
-    begin
-      Delete(FFilterText, Length(FFilterText), 1);
-      RebuildFilter;
-      FPaintBox.Invalidate;
-    end;
+    Delete(FFilterText, Length(FFilterText), 1);
+    RebuildFilter;
+    FPaintBox.Invalidate;
     Key := 0;
     Exit;
   end;
