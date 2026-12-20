@@ -29,7 +29,7 @@ Download the latest package for your system from the **Releases** page:
 - **Debian / Ubuntu**: `PlayOnTV-*-linux-amd64.deb`.
 - **Universal Linux**: `PlayOnTV-*-x86_64.AppImage` (portable, bundles Qt5 libraries and plugins).
 - **Fedora / openSUSE**: `PlayOnTV-*-fedora.x86_64.rpm` or `PlayOnTV-*-opensuse.x86_64.rpm`.
-- **Arch Linux**: Build directly using `packaging/arch/PKGBUILD`.
+- **Arch Linux & derivatives**: Install `playontv-git` from the AUR using any AUR package manager (e.g. `yay -S playontv-git` or `paru -S playontv-git`), or build directly using `packaging/arch/PKGBUILD`.
 
 ## Controls & Shortcuts
 PlayOnTV starts in **clean daily-use mode** (immutable layout: no "+ Add App" tile, no "+ Category" button, and tile-editing shortcuts disabled to prevent accidental changes; **System Settings** stays always accessible).
@@ -115,7 +115,7 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
   lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi
   ```
 - **Arch Linux ARM / Manjaro ARM (Qt6 — Raspberry Pi, Pinebook Pro, Pine64 SBCs)**:
-  Build via `packaging/arch/PKGBUILD` (`makepkg -si`, already supports `aarch64`) or directly with:
+  Install `playontv-git` from the AUR using any AUR package manager (e.g. `yay -S playontv-git` or `paru -S playontv-git`), build via `packaging/arch/PKGBUILD` (`makepkg -si`, already supports `aarch64`), or compile directly with:
   ```bash
   sudo pacman -S lazarus-qt6 fpc qt6pas qt6-base libx11
   lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
