@@ -5,5 +5,6 @@ Comment=10-foot TV launcher with remote, gamepad, and PWA support
 Exec=playontv
 Icon=playontv
 Terminal=false
+StartupWMClass=PlayOnTV
 Categories=AudioVideo;Video;TV;
 Keywords=tv;launcher;htpc;gamepad;kodi;

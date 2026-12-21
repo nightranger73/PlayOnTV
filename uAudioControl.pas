@@ -53,6 +53,8 @@ type
     NetworkDetail: string;
     CpuLoadPercent: Integer;     // -1 if unavailable
     CpuTempC: Integer;           // -1 if unavailable
+    GpuLoadPercent: Integer;     // -1 if unavailable
+    GpuTempC: Integer;           // -1 if unavailable
     MemoryUsedMB: Integer;       // -1 if unavailable
     MemoryTotalMB: Integer;      // -1 if unavailable
     GamepadConnected: Boolean;
@@ -395,13 +397,13 @@ begin
       end;
       if not InAudio then Continue;
 
-      if Pos('Sinks:', Clean) > 0 then
+      if Pos('sinks:', LowerCase(Clean)) > 0 then
       begin
         InSinks := True;
         Continue;
       end;
-      if InSinks and ((Pos('Sources:', Clean) > 0) or (Pos('Streams:', Clean) > 0) or
-         (Pos('Filters:', Clean) > 0) or (Pos('Endpoints:', Clean) > 0)) then
+      if InSinks and ((Pos('sources:', LowerCase(Clean)) > 0) or (Pos('streams:', LowerCase(Clean)) > 0) or
+         (Pos('filters:', LowerCase(Clean)) > 0) or (Pos('endpoints:', LowerCase(Clean)) > 0)) then
       begin
         InSinks := False;
         Continue;
@@ -409,9 +411,9 @@ begin
       if not InSinks then Continue;
 
       // Strip leading tree drawing characters (ASCII or UTF-8 box drawing bytes)
-      IsDef := Pos('*', Line) > 0;
       DotPos := Pos('.', Line);
       if DotPos <= 1 then Continue;
+      IsDef := Pos('*', Copy(Line, 1, DotPos - 1)) > 0;
 
       // Walk backwards from '.' to extract numeric WirePlumber node ID
       Idx := DotPos - 1;
@@ -601,16 +603,60 @@ end;
 function QueryLinuxCpuTempC: Integer;
 var
   SR: TSearchRec;
-  ZoneDir, TypeStr, TempStr: string;
+  ZoneDir, TypeStr, TempStr, HwDir, HwName, LblStr: string;
   SL: TStringList;
-  RawVal, TempC, FallbackTemp: Integer;
+  RawVal, TempC, FallbackTemp, K: Integer;
 begin
   Result := -1;
   FallbackTemp := -1;
-  if not DirectoryExists('/sys/class/thermal') then Exit;
   SL := TStringList.Create;
   try
-    if FindFirst('/sys/class/thermal/thermal_zone*', faDirectory, SR) = 0 then
+    // 1. Prefer /sys/class/hwmon (more accurate on AMD k10temp/zenpower & Intel coretemp)
+    if DirectoryExists('/sys/class/hwmon') and
+       (FindFirst('/sys/class/hwmon/hwmon*', faAnyFile, SR) = 0) then
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') then Continue;
+        HwDir := '/sys/class/hwmon/' + SR.Name + '/';
+        if not FileExists(HwDir + 'name') then Continue;
+        try
+          SL.LoadFromFile(HwDir + 'name');
+          if SL.Count = 0 then Continue;
+          HwName := LowerCase(Trim(SL[0]));
+          if (Pos('coretemp', HwName) = 0) and (Pos('k10temp', HwName) = 0) and
+             (Pos('zenpower', HwName) = 0) and (Pos('cpu_thermal', HwName) = 0) and
+             (Pos('acpitz', HwName) = 0) and (Pos('thinkpad', HwName) = 0) then
+            Continue;
+          for K := 1 to 8 do
+          begin
+            if not FileExists(HwDir + 'temp' + IntToStr(K) + '_input') then Continue;
+            SL.LoadFromFile(HwDir + 'temp' + IntToStr(K) + '_input');
+            if SL.Count = 0 then Continue;
+            RawVal := StrToIntDef(Trim(SL[0]), 0);
+            if RawVal > 1000 then TempC := RawVal div 1000 else TempC := RawVal;
+            if (TempC < 10) or (TempC > 115) then Continue;
+            LblStr := '';
+            if FileExists(HwDir + 'temp' + IntToStr(K) + '_label') then
+            begin
+              SL.LoadFromFile(HwDir + 'temp' + IntToStr(K) + '_label');
+              if SL.Count > 0 then LblStr := LowerCase(Trim(SL[0]));
+            end;
+            if (LblStr = '') or (Pos('package', LblStr) > 0) or (Pos('tctl', LblStr) > 0) or
+               (Pos('tdie', LblStr) > 0) or (Pos('cpu', LblStr) > 0) or (Pos('core 0', LblStr) > 0) then
+              Exit(TempC);
+            if FallbackTemp < 0 then FallbackTemp := TempC;
+          end;
+        except
+          // Ignore unreadable hwmon sensor
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
+
+    // 2. Fallback to /sys/class/thermal/thermal_zone*
+    if DirectoryExists('/sys/class/thermal') and
+       (FindFirst('/sys/class/thermal/thermal_zone*', faAnyFile, SR) = 0) then
     try
       repeat
         if (SR.Name = '.') or (SR.Name = '..') then Continue;
@@ -648,6 +694,138 @@ begin
     SL.Free;
   end;
   Result := FallbackTemp;
+end;
+
+procedure QueryLinuxGpuMetrics(out aLoadPct, aTempC: Integer);
+var
+  SR, HwSR: TSearchRec;
+  CardDevDir, HwDir, HwName, OutStr, Line: string;
+  SL: TStringList;
+  RawVal, CommaPos: Integer;
+begin
+  aLoadPct := -1;
+  aTempC := -1;
+  SL := TStringList.Create;
+  try
+    // 1. Instant sysfs DRM sensors (AMD amdgpu, radeon, Intel i915/xe, nouveau)
+    if DirectoryExists('/sys/class/drm') and
+       (FindFirst('/sys/class/drm/card*', faAnyFile, SR) = 0) then
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') or (Pos('-', SR.Name) > 0) then Continue;
+        CardDevDir := '/sys/class/drm/' + SR.Name + '/device/';
+        if (aLoadPct < 0) and FileExists(CardDevDir + 'gpu_busy_percent') then
+        begin
+          try
+            SL.LoadFromFile(CardDevDir + 'gpu_busy_percent');
+            if SL.Count > 0 then
+            begin
+              RawVal := StrToIntDef(Trim(SL[0]), -1);
+              if (RawVal >= 0) and (RawVal <= 100) then
+                aLoadPct := RawVal;
+            end;
+          except
+          end;
+        end;
+        if (aTempC < 0) and DirectoryExists(CardDevDir + 'hwmon') and
+           (FindFirst(CardDevDir + 'hwmon/hwmon*', faAnyFile, HwSR) = 0) then
+        try
+          repeat
+            if (HwSR.Name = '.') or (HwSR.Name = '..') then Continue;
+            HwDir := CardDevDir + 'hwmon/' + HwSR.Name + '/';
+            if FileExists(HwDir + 'temp1_input') then
+            begin
+              try
+                SL.LoadFromFile(HwDir + 'temp1_input');
+                if SL.Count > 0 then
+                begin
+                  RawVal := StrToIntDef(Trim(SL[0]), 0);
+                  if RawVal > 1000 then RawVal := RawVal div 1000;
+                  if (RawVal >= 15) and (RawVal <= 120) then
+                  begin
+                    aTempC := RawVal;
+                    Break;
+                  end;
+                end;
+              except
+              end;
+            end;
+          until FindNext(HwSR) <> 0;
+        finally
+          FindClose(HwSR);
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
+
+    // 2. Fallback hwmon scan for GPU drivers if DRM hwmon link wasn't present
+    if (aTempC < 0) and DirectoryExists('/sys/class/hwmon') and
+       (FindFirst('/sys/class/hwmon/hwmon*', faAnyFile, SR) = 0) then
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') then Continue;
+        HwDir := '/sys/class/hwmon/' + SR.Name + '/';
+        if not FileExists(HwDir + 'name') then Continue;
+        try
+          SL.LoadFromFile(HwDir + 'name');
+          if SL.Count = 0 then Continue;
+          HwName := LowerCase(Trim(SL[0]));
+          if (Pos('amdgpu', HwName) > 0) or (Pos('radeon', HwName) > 0) or
+             (Pos('nouveau', HwName) > 0) or (Pos('i915', HwName) > 0) or
+             (Pos('xe', HwName) = 1) then
+          begin
+            if FileExists(HwDir + 'temp1_input') then
+            begin
+              SL.LoadFromFile(HwDir + 'temp1_input');
+              if SL.Count > 0 then
+              begin
+                RawVal := StrToIntDef(Trim(SL[0]), 0);
+                if RawVal > 1000 then RawVal := RawVal div 1000;
+                if (RawVal >= 15) and (RawVal <= 120) then
+                begin
+                  aTempC := RawVal;
+                  Break;
+                end;
+              end;
+            end;
+          end;
+        except
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
+
+    // 3. NVIDIA proprietary GPU fallback via nvidia-smi (if installed)
+    if ((aLoadPct < 0) or (aTempC < 0)) and (FindDefaultExecutablePath('nvidia-smi') <> '') then
+    begin
+      if RunLinuxCmdCapture('nvidia-smi', ['--query-gpu=utilization.gpu,temperature.gpu', '--format=csv,noheader,nounits'], OutStr, 1000) then
+      begin
+        SL.Text := OutStr;
+        if SL.Count > 0 then
+        begin
+          Line := Trim(SL[0]);
+          CommaPos := Pos(',', Line);
+          if CommaPos > 1 then
+          begin
+            if aLoadPct < 0 then
+            begin
+              RawVal := StrToIntDef(Trim(Copy(Line, 1, CommaPos - 1)), -1);
+              if (RawVal >= 0) and (RawVal <= 100) then aLoadPct := RawVal;
+            end;
+            if aTempC < 0 then
+            begin
+              RawVal := StrToIntDef(Trim(Copy(Line, CommaPos + 1, Length(Line))), -1);
+              if (RawVal >= 15) and (RawVal <= 120) then aTempC := RawVal;
+            end;
+          end;
+        end;
+      end;
+    end;
+  finally
+    SL.Free;
+  end;
 end;
 
 procedure QueryLinuxMemoryMB(out aUsedMB, aTotalMB: Integer);
@@ -721,7 +899,7 @@ begin
   if not DirectoryExists('/sys/class/power_supply') then Exit;
   SL := TStringList.Create;
   try
-    if FindFirst('/sys/class/power_supply/*', faDirectory, SR) = 0 then
+    if FindFirst('/sys/class/power_supply/*', faAnyFile, SR) = 0 then
     try
       repeat
         if (SR.Name = '.') or (SR.Name = '..') then Continue;
@@ -1243,6 +1421,386 @@ begin
     end;
   end;
 end;
+
+// --- Native Windows GPU (NVML / AMD ADL / PDH) & ACPI CPU Temperature (PDH) ---
+// Zero PowerShell spawns, zero console flash, zero administrator privileges required.
+const
+  WIN_PDH_FMT_DOUBLE = $00000200;
+  WIN_PDH_MORE_DATA  = LongWord($800007D2);
+  WIN_NVML_TEMP_GPU  = 0;
+
+type
+  TNvmlUtilization = record
+    gpu: LongWord;
+    memory: LongWord;
+  end;
+  TNvmlInitFn = function: LongInt; cdecl;
+  TNvmlShutdownFn = function: LongInt; cdecl;
+  TNvmlGetHandleByIdxFn = function(index: LongWord; out device: Pointer): LongInt; cdecl;
+  TNvmlGetUtilFn = function(device: Pointer; out util: TNvmlUtilization): LongInt; cdecl;
+  TNvmlGetTempFn = function(device: Pointer; sensorType: LongWord; out temp: LongWord): LongInt; cdecl;
+
+  TAdlAllocCallback = function(iSize: LongInt): Pointer; cdecl;
+  TAdlTemperature = record
+    iSize: LongInt;
+    iTemperature: LongInt; // millidegrees Celsius
+  end;
+  TAdlPmActivity = record
+    iSize: LongInt;
+    iEngineClock: LongInt;
+    iMemoryClock: LongInt;
+    iVddc: LongInt;
+    iActivityPercent: LongInt;
+    iCurrentPerformanceLevel: LongInt;
+    iCurrentBusSpeed: LongInt;
+    iCurrentBusLanes: LongInt;
+    iMaximumBusLanes: LongInt;
+    iReserved: LongInt;
+  end;
+  TAdlMainCreateFn = function(callback: TAdlAllocCallback; iEnumConnectedAdapters: LongInt): LongInt; cdecl;
+  TAdlMainDestroyFn = function: LongInt; cdecl;
+  TAdlNumAdaptersFn = function(out lpNumAdapters: LongInt): LongInt; cdecl;
+  TAdlAdapterActiveFn = function(iAdapterIndex: LongInt; out lpStatus: LongInt): LongInt; cdecl;
+  TAdlOd5TempFn = function(iAdapterIndex, iThermalControllerIndex: LongInt; var lpTemperature: TAdlTemperature): LongInt; cdecl;
+  TAdlOd5ActivityFn = function(iAdapterIndex: LongInt; var lpActivity: TAdlPmActivity): LongInt; cdecl;
+  TAdl2MainCreateFn = function(callback: TAdlAllocCallback; iEnumConnectedAdapters: LongInt; out context: Pointer): LongInt; cdecl;
+  TAdl2MainDestroyFn = function(context: Pointer): LongInt; cdecl;
+  TAdl2OdNTempFn = function(context: Pointer; iAdapterIndex, iTemperatureType: LongInt; out iTemperature: LongInt): LongInt; cdecl;
+
+  TPdhFmtCounterValue = record
+    CStatus: DWORD;
+    case Integer of
+      0: (longValue: LongInt);
+      1: (doubleValue: Double);
+      2: (largeValue: Int64);
+  end;
+  TPdhFmtCounterValueItemW = record
+    szName: PWideChar;
+    FmtValue: TPdhFmtCounterValue;
+  end;
+  PPdhFmtCounterValueItemW = ^TPdhFmtCounterValueItemW;
+
+  TPdhOpenQueryWFn = function(szDataSource: PWideChar; dwUserData: PtrUInt; out phQuery: THandle): LongWord; stdcall;
+  TPdhAddEnglishCounterWFn = function(hQuery: THandle; szFullCounterPath: PWideChar; dwUserData: PtrUInt; out phCounter: THandle): LongWord; stdcall;
+  TPdhCollectQueryDataFn = function(hQuery: THandle): LongWord; stdcall;
+  TPdhGetFormattedCounterArrayWFn = function(hCounter: THandle; dwFormat: DWORD; var lpdwBufferSize: DWORD; out lpdwItemCount: DWORD; ItemBuffer: Pointer): LongWord; stdcall;
+  TPdhCloseQueryFn = function(hQuery: THandle): LongWord; stdcall;
+
+var
+  GNvmlTried: Boolean = False;
+  GNvmlReady: Boolean = False;
+  GNvmlLib: HMODULE = 0;
+  GNvmlShutdown: TNvmlShutdownFn = nil;
+  GNvmlGetHandle: TNvmlGetHandleByIdxFn = nil;
+  GNvmlGetUtil: TNvmlGetUtilFn = nil;
+  GNvmlGetTemp: TNvmlGetTempFn = nil;
+
+  GAdlTried: Boolean = False;
+  GAdlReady: Boolean = False;
+  GAdlLib: HMODULE = 0;
+  GAdlContext: Pointer = nil;
+  GAdlActiveAdapter: LongInt = 0;
+  GAdlDestroy: TAdlMainDestroyFn = nil;
+  GAdl2Destroy: TAdl2MainDestroyFn = nil;
+  GAdlOd5Temp: TAdlOd5TempFn = nil;
+  GAdlOd5Act: TAdlOd5ActivityFn = nil;
+  GAdl2OdNTemp: TAdl2OdNTempFn = nil;
+
+  GPdhTried: Boolean = False;
+  GPdhReady: Boolean = False;
+  GPdhLib: HMODULE = 0;
+  GPdhQuery: THandle = 0;
+  GPdhGpuCounter: THandle = 0;
+  GPdhTempHiCounter: THandle = 0;
+  GPdhTempLoCounter: THandle = 0;
+  GPdhCollectCount: Integer = 0;
+  GPdhCollectFn: TPdhCollectQueryDataFn = nil;
+  GPdhGetArrayFn: TPdhGetFormattedCounterArrayWFn = nil;
+  GPdhCloseFn: TPdhCloseQueryFn = nil;
+
+function AdlAllocCallback(iSize: LongInt): Pointer; cdecl;
+begin
+  if iSize <= 0 then Result := nil
+  else Result := GetMem(iSize);
+end;
+
+procedure QueryWinNvmlGpu(var aLoadPct, aTempC: Integer);
+var
+  InitFn: TNvmlInitFn;
+  Dev: Pointer;
+  Util: TNvmlUtilization;
+  TempVal: LongWord;
+begin
+  if not GNvmlTried then
+  begin
+    GNvmlTried := True;
+    try
+      GNvmlLib := LoadLibrary('nvml.dll');
+      if GNvmlLib = 0 then
+        GNvmlLib := LoadLibrary('C:\Program Files\NVIDIA Corporation\NVSMI\nvml.dll');
+      if GNvmlLib <> 0 then
+      begin
+        Pointer(InitFn) := GetProcAddress(GNvmlLib, 'nvmlInit_v2');
+        if not Assigned(InitFn) then Pointer(InitFn) := GetProcAddress(GNvmlLib, 'nvmlInit');
+        Pointer(GNvmlShutdown) := GetProcAddress(GNvmlLib, 'nvmlShutdown');
+        Pointer(GNvmlGetHandle) := GetProcAddress(GNvmlLib, 'nvmlDeviceGetHandleByIndex_v2');
+        if not Assigned(GNvmlGetHandle) then Pointer(GNvmlGetHandle) := GetProcAddress(GNvmlLib, 'nvmlDeviceGetHandleByIndex');
+        Pointer(GNvmlGetUtil) := GetProcAddress(GNvmlLib, 'nvmlDeviceGetUtilizationRates');
+        Pointer(GNvmlGetTemp) := GetProcAddress(GNvmlLib, 'nvmlDeviceGetTemperature');
+        if Assigned(InitFn) and Assigned(GNvmlGetHandle) and (InitFn() = 0) then
+          GNvmlReady := True;
+      end;
+    except
+      GNvmlReady := False;
+    end;
+  end;
+  if not GNvmlReady then Exit;
+  try
+    Dev := nil;
+    if GNvmlGetHandle(0, Dev) <> 0 then Exit;
+    if (aLoadPct < 0) and Assigned(GNvmlGetUtil) then
+    begin
+      FillChar(Util, SizeOf(Util), 0);
+      if GNvmlGetUtil(Dev, Util) = 0 then
+        aLoadPct := ClampInt(Integer(Util.gpu), 0, 100);
+    end;
+    if (aTempC < 0) and Assigned(GNvmlGetTemp) then
+    begin
+      TempVal := 0;
+      if (GNvmlGetTemp(Dev, WIN_NVML_TEMP_GPU, TempVal) = 0) and (TempVal >= 15) and (TempVal <= 120) then
+        aTempC := Integer(TempVal);
+    end;
+  except
+  end;
+end;
+
+procedure QueryWinAmdAdlGpu(var aLoadPct, aTempC: Integer);
+var
+  CreateFn: TAdlMainCreateFn;
+  Create2Fn: TAdl2MainCreateFn;
+  NumFn: TAdlNumAdaptersFn;
+  ActFn: TAdlAdapterActiveFn;
+  NumAdapters, I, ActiveFlag, RawTemp: LongInt;
+  TempRec: TAdlTemperature;
+  PmRec: TAdlPmActivity;
+begin
+  if not GAdlTried then
+  begin
+    GAdlTried := True;
+    try
+      {$IFDEF CPU64}
+      GAdlLib := LoadLibrary('atiadlxx.dll');
+      {$ELSE}
+      GAdlLib := LoadLibrary('atiadlxy.dll');
+      if GAdlLib = 0 then GAdlLib := LoadLibrary('atiadlxx.dll');
+      {$ENDIF}
+      if GAdlLib <> 0 then
+      begin
+        Pointer(CreateFn) := GetProcAddress(GAdlLib, 'ADL_Main_Control_Create');
+        Pointer(GAdlDestroy) := GetProcAddress(GAdlLib, 'ADL_Main_Control_Destroy');
+        Pointer(NumFn) := GetProcAddress(GAdlLib, 'ADL_Adapter_NumberOfAdapters_Get');
+        Pointer(ActFn) := GetProcAddress(GAdlLib, 'ADL_Adapter_Active_Get');
+        Pointer(GAdlOd5Temp) := GetProcAddress(GAdlLib, 'ADL_Overdrive5_Temperature_Get');
+        Pointer(GAdlOd5Act) := GetProcAddress(GAdlLib, 'ADL_Overdrive5_CurrentActivity_Get');
+        Pointer(Create2Fn) := GetProcAddress(GAdlLib, 'ADL2_Main_Control_Create');
+        Pointer(GAdl2Destroy) := GetProcAddress(GAdlLib, 'ADL2_Main_Control_Destroy');
+        Pointer(GAdl2OdNTemp) := GetProcAddress(GAdlLib, 'ADL2_OverdriveN_Temperature_Get');
+        if Assigned(CreateFn) and (CreateFn(@AdlAllocCallback, 1) = 0) then
+        begin
+          GAdlReady := True;
+          GAdlActiveAdapter := 0;
+          NumAdapters := 0;
+          if Assigned(NumFn) and Assigned(ActFn) and (NumFn(NumAdapters) = 0) and (NumAdapters > 0) then
+          begin
+            for I := 0 to NumAdapters - 1 do
+            begin
+              ActiveFlag := 0;
+              if (ActFn(I, ActiveFlag) = 0) and (ActiveFlag <> 0) then
+              begin
+                GAdlActiveAdapter := I;
+                Break;
+              end;
+            end;
+          end;
+          if Assigned(Create2Fn) then
+            Create2Fn(@AdlAllocCallback, 1, GAdlContext);
+        end;
+      end;
+    except
+      GAdlReady := False;
+    end;
+  end;
+  if not GAdlReady then Exit;
+  try
+    if (aTempC < 0) and Assigned(GAdl2OdNTemp) and (GAdlContext <> nil) then
+    begin
+      RawTemp := 0;
+      if GAdl2OdNTemp(GAdlContext, GAdlActiveAdapter, 1, RawTemp) = 0 then
+      begin
+        if RawTemp > 1000 then RawTemp := RawTemp div 1000;
+        if (RawTemp >= 15) and (RawTemp <= 120) then
+          aTempC := RawTemp;
+      end;
+    end;
+    if (aTempC < 0) and Assigned(GAdlOd5Temp) then
+    begin
+      FillChar(TempRec, SizeOf(TempRec), 0);
+      TempRec.iSize := SizeOf(TempRec);
+      if GAdlOd5Temp(GAdlActiveAdapter, 0, TempRec) = 0 then
+      begin
+        RawTemp := TempRec.iTemperature div 1000;
+        if (RawTemp >= 15) and (RawTemp <= 120) then
+          aTempC := RawTemp;
+      end;
+    end;
+    if (aLoadPct < 0) and Assigned(GAdlOd5Act) then
+    begin
+      FillChar(PmRec, SizeOf(PmRec), 0);
+      PmRec.iSize := SizeOf(PmRec);
+      if GAdlOd5Act(GAdlActiveAdapter, PmRec) = 0 then
+      begin
+        if (PmRec.iActivityPercent >= 0) and (PmRec.iActivityPercent <= 100) then
+          aLoadPct := PmRec.iActivityPercent;
+      end;
+    end;
+  except
+  end;
+end;
+
+procedure QueryWinPdhMetrics(var aCpuTempC, aGpuLoadPct: Integer);
+var
+  OpenFn: TPdhOpenQueryWFn;
+  AddFn: TPdhAddEnglishCounterWFn;
+  BufSize, ItemCount, Status, I: DWORD;
+  Buf: Pointer;
+  ItemPtr: PPdhFmtCounterValueItemW;
+  SumVal, BestTempC, CandC: Double;
+begin
+  if not GPdhTried then
+  begin
+    GPdhTried := True;
+    try
+      GPdhLib := LoadLibrary('pdh.dll');
+      if GPdhLib <> 0 then
+      begin
+        Pointer(OpenFn) := GetProcAddress(GPdhLib, 'PdhOpenQueryW');
+        Pointer(AddFn) := GetProcAddress(GPdhLib, 'PdhAddEnglishCounterW');
+        Pointer(GPdhCollectFn) := GetProcAddress(GPdhLib, 'PdhCollectQueryData');
+        Pointer(GPdhGetArrayFn) := GetProcAddress(GPdhLib, 'PdhGetFormattedCounterArrayW');
+        Pointer(GPdhCloseFn) := GetProcAddress(GPdhLib, 'PdhCloseQuery');
+        if Assigned(OpenFn) and Assigned(AddFn) and Assigned(GPdhCollectFn) and Assigned(GPdhGetArrayFn) then
+        begin
+          if OpenFn(nil, 0, GPdhQuery) = 0 then
+          begin
+            AddFn(GPdhQuery, PWideChar(WideString('\GPU Engine(*engtype_3D)\Utilization Percentage')), 0, GPdhGpuCounter);
+            AddFn(GPdhQuery, PWideChar(WideString('\Thermal Zone Information(*)\High Precision Temperature')), 0, GPdhTempHiCounter);
+            AddFn(GPdhQuery, PWideChar(WideString('\Thermal Zone Information(*)\Temperature')), 0, GPdhTempLoCounter);
+            GPdhReady := (GPdhGpuCounter <> 0) or (GPdhTempHiCounter <> 0) or (GPdhTempLoCounter <> 0);
+          end;
+        end;
+      end;
+    except
+      GPdhReady := False;
+    end;
+  end;
+  if (not GPdhReady) or (GPdhQuery = 0) then Exit;
+
+  try
+    if GPdhCollectFn(GPdhQuery) <> 0 then Exit;
+    Inc(GPdhCollectCount);
+
+    // 1. Universal Windows 10/11 GPU 3D Utilization (requires >= 2 samples)
+    if (aGpuLoadPct < 0) and (GPdhGpuCounter <> 0) and (GPdhCollectCount >= 2) then
+    begin
+      BufSize := 0;
+      ItemCount := 0;
+      Status := GPdhGetArrayFn(GPdhGpuCounter, WIN_PDH_FMT_DOUBLE, BufSize, ItemCount, nil);
+      if (Status = WIN_PDH_MORE_DATA) and (BufSize > 0) and (ItemCount > 0) and (BufSize < 1048576) then
+      begin
+        Buf := GetMem(BufSize);
+        try
+          if GPdhGetArrayFn(GPdhGpuCounter, WIN_PDH_FMT_DOUBLE, BufSize, ItemCount, Buf) = 0 then
+          begin
+            SumVal := 0.0;
+            for I := 0 to ItemCount - 1 do
+            begin
+              ItemPtr := PPdhFmtCounterValueItemW(PtrUInt(Buf) + PtrUInt(I) * SizeOf(TPdhFmtCounterValueItemW));
+              if (ItemPtr^.FmtValue.CStatus = 0) and (ItemPtr^.FmtValue.doubleValue > 0.0) then
+                SumVal := SumVal + ItemPtr^.FmtValue.doubleValue;
+            end;
+            aGpuLoadPct := ClampInt(Round(SumVal), 0, 100);
+          end;
+        finally
+          FreeMem(Buf);
+        end;
+      end;
+    end;
+
+    // 2. ACPI Thermal Zone CPU Temperature (High Precision tenths-of-Kelvin first, then whole Kelvin)
+    if (aCpuTempC < 0) and (GPdhTempHiCounter <> 0) then
+    begin
+      BufSize := 0;
+      ItemCount := 0;
+      Status := GPdhGetArrayFn(GPdhTempHiCounter, WIN_PDH_FMT_DOUBLE, BufSize, ItemCount, nil);
+      if (Status = WIN_PDH_MORE_DATA) and (BufSize > 0) and (ItemCount > 0) and (BufSize < 262144) then
+      begin
+        Buf := GetMem(BufSize);
+        try
+          if GPdhGetArrayFn(GPdhTempHiCounter, WIN_PDH_FMT_DOUBLE, BufSize, ItemCount, Buf) = 0 then
+          begin
+            BestTempC := -1.0;
+            for I := 0 to ItemCount - 1 do
+            begin
+              ItemPtr := PPdhFmtCounterValueItemW(PtrUInt(Buf) + PtrUInt(I) * SizeOf(TPdhFmtCounterValueItemW));
+              if ItemPtr^.FmtValue.CStatus = 0 then
+              begin
+                CandC := (ItemPtr^.FmtValue.doubleValue / 10.0) - 273.15;
+                if (CandC >= 15.0) and (CandC <= 115.0) and (CandC > BestTempC) then
+                  BestTempC := CandC;
+              end;
+            end;
+            if BestTempC >= 15.0 then
+              aCpuTempC := Round(BestTempC);
+          end;
+        finally
+          FreeMem(Buf);
+        end;
+      end;
+    end;
+
+    if (aCpuTempC < 0) and (GPdhTempLoCounter <> 0) then
+    begin
+      BufSize := 0;
+      ItemCount := 0;
+      Status := GPdhGetArrayFn(GPdhTempLoCounter, WIN_PDH_FMT_DOUBLE, BufSize, ItemCount, nil);
+      if (Status = WIN_PDH_MORE_DATA) and (BufSize > 0) and (ItemCount > 0) and (BufSize < 262144) then
+      begin
+        Buf := GetMem(BufSize);
+        try
+          if GPdhGetArrayFn(GPdhTempLoCounter, WIN_PDH_FMT_DOUBLE, BufSize, ItemCount, Buf) = 0 then
+          begin
+            BestTempC := -1.0;
+            for I := 0 to ItemCount - 1 do
+            begin
+              ItemPtr := PPdhFmtCounterValueItemW(PtrUInt(Buf) + PtrUInt(I) * SizeOf(TPdhFmtCounterValueItemW));
+              if ItemPtr^.FmtValue.CStatus = 0 then
+              begin
+                CandC := ItemPtr^.FmtValue.doubleValue - 273.15;
+                if (CandC >= 15.0) and (CandC <= 115.0) and (CandC > BestTempC) then
+                  BestTempC := CandC;
+              end;
+            end;
+            if BestTempC >= 15.0 then
+              aCpuTempC := Round(BestTempC);
+          end;
+        finally
+          FreeMem(Buf);
+        end;
+      end;
+    end;
+  except
+  end;
+end;
 {$ENDIF}
 
 function QueryAudioState(out aStatus: TAudioStatus; out aDevices: TAudioOutputArray): Boolean;
@@ -1356,6 +1914,8 @@ begin
   Result.NetworkConnected := IsNetworkConnected;
   Result.CpuLoadPercent := -1;
   Result.CpuTempC := -1;
+  Result.GpuLoadPercent := -1;
+  Result.GpuTempC := -1;
   Result.MemoryUsedMB := -1;
   Result.MemoryTotalMB := -1;
   Result.GamepadConnected := aGamepadConnected;
@@ -1365,12 +1925,17 @@ begin
 
   {$IFDEF WINDOWS}
   Result.CpuLoadPercent := QueryWinCpuLoadPercent;
+  QueryWinNvmlGpu(Result.GpuLoadPercent, Result.GpuTempC);
+  if (Result.GpuLoadPercent < 0) or (Result.GpuTempC < 0) then
+    QueryWinAmdAdlGpu(Result.GpuLoadPercent, Result.GpuTempC);
+  QueryWinPdhMetrics(Result.CpuTempC, Result.GpuLoadPercent);
   QueryWinMemoryMB(Result.MemoryUsedMB, Result.MemoryTotalMB);
   if aGamepadConnected then
     Result.GamepadBatteryPct := QueryWinGamepadBatteryPct;
   {$ELSE}
   Result.CpuLoadPercent := QueryLinuxCpuLoadPercent;
   Result.CpuTempC := QueryLinuxCpuTempC;
+  QueryLinuxGpuMetrics(Result.GpuLoadPercent, Result.GpuTempC);
   QueryLinuxMemoryMB(Result.MemoryUsedMB, Result.MemoryTotalMB);
   if aGamepadConnected then
     Result.GamepadBatteryPct := QueryLinuxGamepadBatteryPct;
@@ -1381,6 +1946,41 @@ end;
 
 {$IFDEF WINDOWS}
 finalization
+  if (GPdhQuery <> 0) and Assigned(GPdhCloseFn) then
+  begin
+    GPdhCloseFn(GPdhQuery);
+    GPdhQuery := 0;
+  end;
+  if GPdhLib <> 0 then
+  begin
+    FreeLibrary(GPdhLib);
+    GPdhLib := 0;
+  end;
+  if GNvmlReady and Assigned(GNvmlShutdown) then
+  begin
+    try GNvmlShutdown(); except end;
+    GNvmlReady := False;
+  end;
+  if GNvmlLib <> 0 then
+  begin
+    FreeLibrary(GNvmlLib);
+    GNvmlLib := 0;
+  end;
+  if GAdlReady then
+  begin
+    try
+      if (GAdlContext <> nil) and Assigned(GAdl2Destroy) then GAdl2Destroy(GAdlContext);
+      if Assigned(GAdlDestroy) then GAdlDestroy();
+    except
+    end;
+    GAdlContext := nil;
+    GAdlReady := False;
+  end;
+  if GAdlLib <> 0 then
+  begin
+    FreeLibrary(GAdlLib);
+    GAdlLib := 0;
+  end;
   if GXInputBattLib <> 0 then
   begin
     FreeLibrary(GXInputBattLib);

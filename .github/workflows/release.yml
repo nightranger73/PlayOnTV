@@ -7,12 +7,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.2.0)'
+        description: 'Release version (e.g. 1.2.4)'
         required: false
-        default: '1.2.0'
+        default: '1.2.4'
 
 permissions:
-  contents: write
+  contents: read
 
 env:
   APP_NAME: playontv
@@ -24,13 +24,20 @@ jobs:
       version: ${{ steps.ver.outputs.version }}
     steps:
       - id: ver
+        env:
+          INPUT_VER: ${{ github.event.inputs.version }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+          if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
+            VER="${GITHUB_REF_NAME#v}"
           else
-            RAW_VER="${{ github.event.inputs.version || '1.2.0' }}"
-            echo "version=${RAW_VER#v}" >> "$GITHUB_OUTPUT"
+            RAW_VER="${INPUT_VER:-1.2.4}"
+            VER="${RAW_VER#v}"
           fi
+          if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid SemVer release version: '$VER'" >&2
+            exit 1
+          fi
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
 
   build-linux-deb-appimage:
     needs: meta
@@ -46,70 +53,77 @@ jobs:
           apt-get install -y ca-certificates lazarus fpc lcl-qt5 lcl-units lcl-utils libqt5pas-dev qtbase5-dev qt5-qmake libqt5x11extras5-dev qtwayland5 libx11-dev dpkg-dev desktop-file-utils librsvg2-bin patchelf curl wget file zsync binutils
 
       - name: Build Qt5 Release with lazbuild
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          VER="${{ needs.meta.outputs.version }}"
           printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${VER}" > version.inc
           lazbuild -B --widgetset=qt5 --build-mode=Release PlayOnTV.lpi
           strip bin/PlayOnTV || true
 
       - name: Package .deb (Debian/Ubuntu - Qt5)
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          VER="${{ needs.meta.outputs.version }}"
-          PKG_DIR="dist-deb/${{ env.APP_NAME }}_${VER}_amd64"
+          PKG_DIR="dist-deb/${APP_NAME}_${VER}_amd64"
           mkdir -p "$PKG_DIR/DEBIAN"
           mkdir -p "$PKG_DIR/usr/bin"
-          mkdir -p "$PKG_DIR/usr/share/${{ env.APP_NAME }}/assets"
-          mkdir -p "$PKG_DIR/usr/share/${{ env.APP_NAME }}/locales"
+          mkdir -p "$PKG_DIR/usr/share/${APP_NAME}/assets"
+          mkdir -p "$PKG_DIR/usr/share/${APP_NAME}/locales"
+          mkdir -p "$PKG_DIR/usr/share/doc/${APP_NAME}"
           mkdir -p "$PKG_DIR/usr/share/applications"
-          mkdir -p "$PKG_DIR/etc/xdg/autostart"
           mkdir -p "$PKG_DIR/usr/share/icons/hicolor/256x256/apps"
           mkdir -p "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
 
-          install -m 755 bin/PlayOnTV "$PKG_DIR/usr/bin/${{ env.APP_NAME }}"
-          if [ -d assets ]; then cp -r assets/* "$PKG_DIR/usr/share/${{ env.APP_NAME }}/assets/"; fi
-          if [ -d locales ]; then cp -r locales/* "$PKG_DIR/usr/share/${{ env.APP_NAME }}/locales/"; fi
-          if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$PKG_DIR/usr/share/${{ env.APP_NAME }}/launcher_config.json"; fi
-          if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md "$PKG_DIR/usr/share/${{ env.APP_NAME }}/GAMEPAD_MOUSE_CHEATSHEET.md"; fi
-          if [ -f README.md ]; then install -m 644 README.md "$PKG_DIR/usr/share/${{ env.APP_NAME }}/README.md"; fi
-          install -m 644 packaging/linux/playontv.desktop "$PKG_DIR/usr/share/applications/${{ env.APP_NAME }}.desktop"
-          if [ -f packaging/linux/playontv-autostart.desktop ]; then
-            install -m 644 packaging/linux/playontv-autostart.desktop "$PKG_DIR/etc/xdg/autostart/${{ env.APP_NAME }}.desktop"
+          install -m 755 bin/PlayOnTV "$PKG_DIR/usr/bin/${APP_NAME}"
+          if [ -d assets ]; then cp -r assets/* "$PKG_DIR/usr/share/${APP_NAME}/assets/"; fi
+          if [ -d locales ]; then cp -r locales/* "$PKG_DIR/usr/share/${APP_NAME}/locales/"; fi
+          if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$PKG_DIR/usr/share/${APP_NAME}/launcher_config.json"; fi
+          if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md "$PKG_DIR/usr/share/${APP_NAME}/GAMEPAD_MOUSE_CHEATSHEET.md"; fi
+          if [ -f README.md ]; then install -m 644 README.md "$PKG_DIR/usr/share/${APP_NAME}/README.md"; fi
+          if [ -f LICENSE.txt ]; then
+            install -m 644 LICENSE.txt "$PKG_DIR/usr/share/doc/${APP_NAME}/copyright"
+            install -m 644 LICENSE.txt "$PKG_DIR/usr/share/${APP_NAME}/LICENSE.txt"
           fi
+          install -m 644 packaging/linux/playontv.desktop "$PKG_DIR/usr/share/applications/${APP_NAME}.desktop"
           if [ -f packaging/linux/icon.png ]; then
-            install -m 644 packaging/linux/icon.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/${{ env.APP_NAME }}.png"
+            install -m 644 packaging/linux/icon.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
           elif [ -f assets/app_icon.png ]; then
-            install -m 644 assets/app_icon.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/${{ env.APP_NAME }}.png"
+            install -m 644 assets/app_icon.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
           fi
           if [ -f packaging/linux/icon.svg ]; then
-            install -m 644 packaging/linux/icon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/${{ env.APP_NAME }}.svg"
+            install -m 644 packaging/linux/icon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg"
           elif [ -f assets/app_icon.svg ]; then
-            install -m 644 assets/app_icon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/${{ env.APP_NAME }}.svg"
+            install -m 644 assets/app_icon.svg "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/${APP_NAME}.svg"
           fi
 
-          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${{ env.APP_NAME }}" "${VER}" > "$PKG_DIR/DEBIAN/control"
+          INSTALLED_SIZE="$(du -sk "$PKG_DIR" | awk '{print $1}')"
+          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/PlayOnTV\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
 
           mkdir -p out
           dpkg-deb --build "$PKG_DIR" "out/PlayOnTV-${VER}-linux-amd64.deb"
 
       - name: Build AppImage x86_64 (Qt5 + bundled QPA plugins, glibc 2.35)
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          VER="${{ needs.meta.outputs.version }}"
           APPDIR="AppDir"
           mkdir -p "$APPDIR/usr/bin"
           mkdir -p "$APPDIR/usr/lib"
           mkdir -p "$APPDIR/usr/plugins/platforms"
-          mkdir -p "$APPDIR/usr/share/${{ env.APP_NAME }}/assets"
-          mkdir -p "$APPDIR/usr/share/${{ env.APP_NAME }}/locales"
+          mkdir -p "$APPDIR/usr/share/${APP_NAME}/assets"
+          mkdir -p "$APPDIR/usr/share/${APP_NAME}/locales"
           mkdir -p "$APPDIR/usr/share/applications"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
-          install -m 755 bin/PlayOnTV "$APPDIR/usr/bin/${{ env.APP_NAME }}"
+          install -m 755 bin/PlayOnTV "$APPDIR/usr/bin/${APP_NAME}"
           cp -av /usr/lib/x86_64-linux-gnu/libQt5Pas.so* "$APPDIR/usr/lib/" || true
-          if [ -d assets ]; then cp -r assets/* "$APPDIR/usr/share/${{ env.APP_NAME }}/assets/"; fi
-          if [ -d locales ]; then cp -r locales/* "$APPDIR/usr/share/${{ env.APP_NAME }}/locales/"; fi
-          if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$APPDIR/usr/share/${{ env.APP_NAME }}/launcher_config.json"; fi
-          if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md "$APPDIR/usr/share/${{ env.APP_NAME }}/GAMEPAD_MOUSE_CHEATSHEET.md"; fi
+          if [ -d assets ]; then cp -r assets/* "$APPDIR/usr/share/${APP_NAME}/assets/"; fi
+          if [ -d locales ]; then cp -r locales/* "$APPDIR/usr/share/${APP_NAME}/locales/"; fi
+          if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$APPDIR/usr/share/${APP_NAME}/launcher_config.json"; fi
+          if [ -f GAMEPAD_MOUSE_CHEATSHEET.md ]; then install -m 644 GAMEPAD_MOUSE_CHEATSHEET.md "$APPDIR/usr/share/${APP_NAME}/GAMEPAD_MOUSE_CHEATSHEET.md"; fi
+          if [ -f README.md ]; then install -m 644 README.md "$APPDIR/usr/share/${APP_NAME}/README.md"; fi
+          if [ -f LICENSE.txt ]; then install -m 644 LICENSE.txt "$APPDIR/usr/share/${APP_NAME}/LICENSE.txt"; fi
 
           ICON_SRC="/tmp/playontv.png"
           if [ -f packaging/linux/icon.png ]; then
@@ -177,7 +191,7 @@ jobs:
           else
             export PLAYONTV_ORIG_QT_QPA_PLATFORM="__UNSET__"
           fi
-          export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+          export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export QT_PLUGIN_PATH="$HERE/usr/plugins"
           export QT_QPA_PLATFORM_PLUGIN_PATH="$HERE/usr/plugins/platforms"
           if [ -z "${QT_QPA_PLATFORM:-}" ]; then
@@ -222,8 +236,9 @@ jobs:
             || dnf install -y '/usr/lib64/lazarus/lcl/interfaces/qt6/alllclintfunits.pas'
 
       - name: Build Qt6 and create Fedora RPM
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          VER="${{ needs.meta.outputs.version }}"
           printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${VER}" > version.inc
           if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
             lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
@@ -261,7 +276,7 @@ jobs:
           fi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
-          for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md; do
+          for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md LICENSE.txt; do
             if [ -e "$item" ]; then cp -r "$item" "playontv-${VER}/"; fi
           done
           tar -czf "$HOME/rpmbuild/SOURCES/playontv.tar.gz" "playontv-${VER}"
@@ -293,8 +308,9 @@ jobs:
             || zypper --non-interactive install -y '/usr/lib64/lazarus/lcl/interfaces/qt6/alllclintfunits.pas'
 
       - name: Build Qt6 and create openSUSE RPM
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          VER="${{ needs.meta.outputs.version }}"
           printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${VER}" > version.inc
           if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
             lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
@@ -332,7 +348,7 @@ jobs:
           fi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
           mkdir -p "playontv-${VER}"
-          for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md; do
+          for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md LICENSE.txt; do
             if [ -e "$item" ]; then cp -r "$item" "playontv-${VER}/"; fi
           done
           tar -czf "$HOME/rpmbuild/SOURCES/playontv.tar.gz" "playontv-${VER}"
@@ -376,8 +392,10 @@ jobs:
 
       - name: Build PlayOnTV.exe
         shell: powershell
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          $ver = "${{ needs.meta.outputs.version }}"
+          $ver = $env:VER
           @(
             "const"
             "  APP_VERSION = '$ver';"
@@ -387,8 +405,10 @@ jobs:
 
       - name: Prepare staging + Inno Setup Installer
         shell: powershell
+        env:
+          VER: ${{ needs.meta.outputs.version }}
         run: |
-          $ver = "${{ needs.meta.outputs.version }}"
+          $ver = $env:VER
           New-Item -ItemType Directory -Force -Path "packaging/windows/staging/assets" | Out-Null
           New-Item -ItemType Directory -Force -Path "packaging/windows/staging/locales" | Out-Null
           Copy-Item "bin/PlayOnTV.exe" "packaging/windows/staging/"
@@ -398,6 +418,7 @@ jobs:
           if (Test-Path "launcher_config.json") { Copy-Item "launcher_config.json" "packaging/windows/staging/" }
           if (Test-Path "GAMEPAD_MOUSE_CHEATSHEET.md") { Copy-Item "GAMEPAD_MOUSE_CHEATSHEET.md" "packaging/windows/staging/" }
           if (Test-Path "README.md") { Copy-Item "README.md" "packaging/windows/staging/" }
+          if (Test-Path "LICENSE.txt") { Copy-Item "LICENSE.txt" "packaging/windows/staging/" }
 
           New-Item -ItemType Directory -Force -Path "out" | Out-Null
           # PlayOnTV.iss includes the optional Windows autostart task (HKCU\...\Run)
@@ -410,7 +431,6 @@ jobs:
 
   publish-release:
     needs: [meta, build-linux-deb-appimage, build-fedora-rpm, build-opensuse-rpm, build-windows]
-    if: ${{ always() && needs.meta.result == 'success' && (needs.build-linux-deb-appimage.result == 'success' || needs.build-fedora-rpm.result == 'success' || needs.build-opensuse-rpm.result == 'success' || needs.build-windows.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -420,8 +440,11 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: List collected release assets
-        run: ls -la release-assets
+      - name: Generate SHA256SUMS and list collected release assets
+        run: |
+          (cd release-assets && sha256sum * > SHA256SUMS)
+          ls -la release-assets
+          cat release-assets/SHA256SUMS
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
@@ -430,5 +453,5 @@ jobs:
           target_commitish: ${{ github.sha }}
           name: PlayOnTV v${{ needs.meta.outputs.version }}
           generate_release_notes: true
-          fail_on_unmatched_files: false
+          fail_on_unmatched_files: true
           files: release-assets/*

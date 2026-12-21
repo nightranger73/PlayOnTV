@@ -142,6 +142,9 @@ type
     TargetMonitorIndex: Integer;
     ShowHeaderStatus: Boolean;
     PreventScreenSleep: Boolean;
+    SuspendOnDisplayOff: Boolean;
+    SuspendDisplayOutput: string;
+    SuspendDisplayDelaySec: Integer;
     UiSoundsEnabled: Boolean;
     AutoCheckUpdates: Boolean;
     SkippedUpdateVersion: string;
@@ -1091,6 +1094,9 @@ begin
   Settings.TargetMonitorIndex := -1;
   Settings.ShowHeaderStatus := True;
   Settings.PreventScreenSleep := True;
+  Settings.SuspendOnDisplayOff := False;
+  Settings.SuspendDisplayOutput := '';
+  Settings.SuspendDisplayDelaySec := 10;
   Settings.UiSoundsEnabled := True;
   Settings.AutoCheckUpdates := True;
   Settings.SkippedUpdateVersion := '';
@@ -1161,6 +1167,12 @@ begin
 
   Settings.LayoutMode := NormalizeLayoutMode(Settings.LayoutMode);
 
+  if (Settings.SuspendDisplayDelaySec <> 5) and
+     (Settings.SuspendDisplayDelaySec <> 10) and
+     (Settings.SuspendDisplayDelaySec <> 15) and
+     (Settings.SuspendDisplayDelaySec <> 30) then
+    Settings.SuspendDisplayDelaySec := 10;
+
   if Settings.WallpaperPath = '' then
     Settings.WallpaperPath := 'assets/gamepad-dark.jpg';
 
@@ -1221,6 +1233,14 @@ begin
           Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
           Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
           Settings.PreventScreenSleep := SetObj.Get('preventScreenSleep', True);
+          Settings.SuspendOnDisplayOff := SetObj.Get('suspendOnDisplayOff', False);
+          Settings.SuspendDisplayOutput := Trim(SetObj.Get('suspendDisplayOutput', ''));
+          Settings.SuspendDisplayDelaySec := SetObj.Get('suspendDisplayDelaySec', 10);
+          if (Settings.SuspendDisplayDelaySec <> 5) and
+             (Settings.SuspendDisplayDelaySec <> 10) and
+             (Settings.SuspendDisplayDelaySec <> 15) and
+             (Settings.SuspendDisplayDelaySec <> 30) then
+            Settings.SuspendDisplayDelaySec := 10;
           Settings.UiSoundsEnabled := SetObj.Get('uiSoundsEnabled', True);
           Settings.AutoCheckUpdates := SetObj.Get('autoCheckUpdates', True);
           Settings.SkippedUpdateVersion := Trim(SetObj.Get('skippedUpdateVersion', ''));
@@ -1334,6 +1354,9 @@ begin
       SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
       SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
       SetObj.Add('preventScreenSleep', Settings.PreventScreenSleep);
+      SetObj.Add('suspendOnDisplayOff', Settings.SuspendOnDisplayOff);
+      SetObj.Add('suspendDisplayOutput', Trim(Settings.SuspendDisplayOutput));
+      SetObj.Add('suspendDisplayDelaySec', Settings.SuspendDisplayDelaySec);
       SetObj.Add('uiSoundsEnabled', Settings.UiSoundsEnabled);
       SetObj.Add('autoCheckUpdates', Settings.AutoCheckUpdates);
       SetObj.Add('skippedUpdateVersion', Settings.SkippedUpdateVersion);

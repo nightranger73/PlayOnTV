@@ -112,6 +112,8 @@ var
   GDBusCookieGnome: LongWord = 0;
   GDBusHasCookiePM: Boolean = False;
   GDBusCookiePM: LongWord = 0;
+  GDBusProbeFailedTick: QWord = 0;
+  GDBusLegacySSMissing: Boolean = False;
 
   GDBusErrorInit: TDBusErrorInitFn = nil;
   GDBusErrorIsSet: TDBusErrorIsSetFn = nil;
@@ -354,6 +356,9 @@ begin
     StopDBusScreenInhibitors;
   end;
 
+  if (GDBusProbeFailedTick > 0) and (GetTickCount64 - GDBusProbeFailedTick < 300000) then
+    Exit;
+
   FillChar(ErrBuf, SizeOf(ErrBuf), 0);
   GDBusErrorInit(@ErrBuf[0]);
   try
@@ -366,6 +371,7 @@ begin
         GDBusConnUnref(GDBusConn);
         GDBusConn := nil;
       end;
+      GDBusProbeFailedTick := GetTickCount64;
       Exit;
     end;
   finally
@@ -387,9 +393,15 @@ begin
     'org.freedesktop.PowerManagement.Inhibit', GDBusCookiePM
   );
 
-  // If no desktop inhibitor service answered (e.g. minimal X11 WM), release unused bus socket
+  GDBusLegacySSMissing := not GDBusHasCookieSS;
+  // If no desktop inhibitor service answered (e.g. minimal X11 WM), release unused bus socket and back off 5 min
   if (not GDBusHasCookieSS) and (not GDBusHasCookieGnome) and (not GDBusHasCookiePM) then
+  begin
+    GDBusProbeFailedTick := GetTickCount64;
     StopDBusScreenInhibitors;
+  end
+  else
+    GDBusProbeFailedTick := 0;
 end;
 
 procedure StartSystemdIdleInhibitor;
@@ -421,13 +433,33 @@ begin
 end;
 
 procedure StopSystemdIdleInhibitor;
+var
+  WaitCnt: Integer;
 begin
   StopDBusScreenInhibitors;
   if Assigned(GInhibitProc) then
   begin
     try
       if GInhibitProc.Running then
+      begin
         GInhibitProc.Terminate(0);
+        WaitCnt := 0;
+        while GInhibitProc.Running and (WaitCnt < 30) do
+        begin
+          Sleep(10);
+          Inc(WaitCnt);
+        end;
+        if GInhibitProc.Running and (GInhibitProc.ProcessID > 0) then
+        begin
+          FpKill(GInhibitProc.ProcessID, SIGKILL);
+          WaitCnt := 0;
+          while GInhibitProc.Running and (WaitCnt < 10) do
+          begin
+            Sleep(10);
+            Inc(WaitCnt);
+          end;
+        end;
+      end;
     except
     end;
     FreeAndNil(GInhibitProc);
@@ -436,7 +468,15 @@ begin
   begin
     try
       if GKeepAliveProc.Running then
+      begin
         GKeepAliveProc.Terminate(0);
+        WaitCnt := 0;
+        while GKeepAliveProc.Running and (WaitCnt < 20) do
+        begin
+          Sleep(10);
+          Inc(WaitCnt);
+        end;
+      end;
     except
     end;
     FreeAndNil(GKeepAliveProc);
@@ -477,9 +517,10 @@ begin
   end;
 
   // 4. Fallback D-Bus SimulateUserActivity only when no persistent libdbus lock could be acquired
+  //    and org.freedesktop.ScreenSaver was not already confirmed absent on this desktop
   if Assigned(GKeepAliveProc) and (not GKeepAliveProc.Running) then
     FreeAndNil(GKeepAliveProc);
-  if (GDBusConn = nil) and (GKeepAliveProc = nil) then
+  if (GDBusConn = nil) and (not GDBusLegacySSMissing) and (GKeepAliveProc = nil) then
   begin
     DbusBin := FindDefaultExecutablePath('dbus-send');
     if DbusBin <> '' then

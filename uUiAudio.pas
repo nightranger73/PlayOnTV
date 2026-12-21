@@ -73,12 +73,13 @@ type
   TLinuxUiAudioThread = class(TThread)
   private
     FCS: TRTLCriticalSection;
+    FEvent: PRTLEvent;
     FHasPending: Boolean;
     FPendingKind: TUISoundKind;
     FReleaseReq: Boolean;
     FPaLib: TLibHandle;
     FPaProbed: Boolean;
-    FPaFailed: Boolean;
+    FPaRetryAfterTick: QWord;
     FPaNew: TPaSimpleNew;
     FPaWrite: TPaSimpleWrite;
     FPaDrain: TPaSimpleDrain;
@@ -86,6 +87,7 @@ type
     FPaStream: Pointer;
     FPaLastUseTick: QWord;
     FCliMode: Integer; // -1 = not probed, 0 = unavailable, 1..6 = active CLI backend
+    FCliRetryAfterTick: QWord;
     FCliExe: string;
     FLoggedBackend: Boolean;
     FPcmCache: array[TUISoundKind] of TPcmS16Buffer;
@@ -103,6 +105,7 @@ type
     destructor Destroy; override;
     procedure EnqueueSound(AKind: TUISoundKind);
     procedure RequestReleaseStream;
+    procedure WakeWorker;
   end;
 {$ENDIF}
 
@@ -292,12 +295,13 @@ begin
   inherited Create(True);
   FreeOnTerminate := False;
   InitCriticalSection(FCS);
+  FEvent := RTLEventCreate;
   FHasPending := False;
   FPendingKind := uskNav;
   FReleaseReq := False;
   FPaLib := NilHandle;
   FPaProbed := False;
-  FPaFailed := False;
+  FPaRetryAfterTick := 0;
   FPaNew := nil;
   FPaWrite := nil;
   FPaDrain := nil;
@@ -305,6 +309,7 @@ begin
   FPaStream := nil;
   FPaLastUseTick := 0;
   FCliMode := -1;
+  FCliRetryAfterTick := 0;
   FCliExe := '';
   FLoggedBackend := False;
   for K := Low(TUISoundKind) to High(TUISoundKind) do
@@ -317,8 +322,19 @@ end;
 
 destructor TLinuxUiAudioThread.Destroy;
 begin
+  if FEvent <> nil then
+  begin
+    RTLEventDestroy(FEvent);
+    FEvent := nil;
+  end;
   DoneCriticalSection(FCS);
   inherited Destroy;
+end;
+
+procedure TLinuxUiAudioThread.WakeWorker;
+begin
+  if FEvent <> nil then
+    RTLEventSetEvent(FEvent);
 end;
 
 procedure TLinuxUiAudioThread.EnqueueSound(AKind: TUISoundKind);
@@ -331,6 +347,7 @@ begin
   finally
     LeaveCriticalSection(FCS);
   end;
+  WakeWorker;
 end;
 
 procedure TLinuxUiAudioThread.RequestReleaseStream;
@@ -341,6 +358,7 @@ begin
   finally
     LeaveCriticalSection(FCS);
   end;
+  WakeWorker;
 end;
 
 procedure TLinuxUiAudioThread.ClosePaStream(ADoDrain: Boolean);
@@ -388,10 +406,10 @@ var
   ErrCode: LongInt;
 begin
   Result := False;
-  if FPaFailed then Exit;
+  if (FPaRetryAfterTick > 0) and (GetTickCount64 < FPaRetryAfterTick) then Exit;
   if not EnsurePaLib then
   begin
-    FPaFailed := True;
+    FPaRetryAfterTick := GetTickCount64 + 60000;
     Exit;
   end;
 
@@ -420,7 +438,7 @@ begin
     FPaStream := FPaNew(nil, 'PlayOnTV', 1, nil, 'UI Sounds', @Spec, nil, @BufAttr, @ErrCode);
     if FPaStream = nil then
     begin
-      FPaFailed := True;
+      FPaRetryAfterTick := GetTickCount64 + 10000;
       LogDiag('INFO', 'libpulse-simple connection failed (err=' + IntToStr(ErrCode) + '), falling back to CLI audio player');
       Exit;
     end;
@@ -433,13 +451,14 @@ begin
 
   if FPaWrite(FPaStream, @FPcmCache[AKind][0], PtrUInt(Length(FPcmCache[AKind]) * SizeOf(SmallInt)), @ErrCode) = 0 then
   begin
+    FPaRetryAfterTick := 0;
     FPaLastUseTick := GetTickCount64;
     Result := True;
   end
   else
   begin
     ClosePaStream(False);
-    FPaFailed := True;
+    FPaRetryAfterTick := GetTickCount64 + 10000;
     LogDiag('WARN', 'libpulse-simple write failed (err=' + IntToStr(ErrCode) + '), switching to CLI audio fallback');
   end;
 end;
@@ -461,6 +480,7 @@ end;
 function TLinuxUiAudioThread.TryRunCliBackend(AMode: Integer; const AExePath, AWavPath: string): Boolean;
 var
   Proc: TProcess;
+  WaitMs: Integer;
 begin
   Result := False;
   if (AExePath = '') or (not FileExists(AExePath)) then Exit;
@@ -499,9 +519,23 @@ begin
         else
           Exit;
       end;
-      Proc.Options := [poNoConsole, poWaitOnExit];
+      Proc.Options := [poNoConsole];
       SanitizeAppImageChildEnvironment(Proc);
       Proc.Execute;
+      WaitMs := 0;
+      while Proc.Running and (not Terminated) and (WaitMs < 2000) do
+      begin
+        Sleep(15);
+        Inc(WaitMs, 15);
+      end;
+      if Proc.Running then
+      begin
+        try
+          Proc.Terminate(0);
+        except
+        end;
+        Exit(False);
+      end;
       Result := (Proc.ExitStatus = 0);
     except
       Result := False;
@@ -519,7 +553,11 @@ var
   M: Integer;
 begin
   Result := False;
-  if FCliMode = 0 then Exit;
+  if FCliMode = 0 then
+  begin
+    if GetTickCount64 < FCliRetryAfterTick then Exit;
+    FCliMode := -1;
+  end;
 
   WavFile := EnsureUiSoundWavFile(AKind);
   if (WavFile = '') or (not FileExists(WavFile)) then Exit;
@@ -552,6 +590,7 @@ begin
   end;
 
   FCliMode := 0;
+  FCliRetryAfterTick := GetTickCount64 + 10000;
   if not FLoggedBackend then
   begin
     FLoggedBackend := True;
@@ -596,7 +635,10 @@ begin
     begin
       if DoRelease or ((FPaStream <> nil) and (GetTickCount64 - FPaLastUseTick >= 4000)) then
         ClosePaStream(True);
-      Sleep(15);
+      if FEvent <> nil then
+        RTLEventWaitFor(FEvent, 250)
+      else
+        Sleep(15);
     end;
   end;
 
@@ -646,6 +688,7 @@ finalization
   if Assigned(GUnixAudioThread) then
   begin
     GUnixAudioThread.Terminate;
+    GUnixAudioThread.WakeWorker;
     GUnixAudioThread.WaitFor;
     FreeAndNil(GUnixAudioThread);
   end;

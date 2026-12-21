@@ -294,6 +294,14 @@ begin
   end;
 end;
 
+function IsGnuTarBinary(const aTarBin: string): Boolean;
+var
+  VerOut: string;
+begin
+  Result := (RunTarCaptureStdOut(aTarBin, ['--version'], VerOut) = 0) and
+            (Pos('gnu tar', LowerCase(VerOut)) > 0);
+end;
+
 function RunTarCommand(const aTarBin: string; const aParams: array of string): Integer;
 var
   Proc: TProcess;
@@ -471,10 +479,10 @@ begin
       ManifestSL.Add('}');
       ManifestSL.SaveToFile(IncludeTrailingPathDelimiter(StagingDir) + 'backup_manifest.json');
 
-      // 4. Pack staging directory into ZIP (Windows default) or TAR.GZ (Linux default)
+      // 4. Pack staging directory atomically via .tmp into ZIP (Windows) or TAR.GZ (Linux)
       DestDir := ExcludeTrailingPathDelimiter(ExtractFileDir(aDestFile));
       if DestDir <> '' then ForceDirectories(DestDir);
-      if FileExists(aDestFile) then DeleteFile(aDestFile);
+      if FileExists(aDestFile + '.tmp') then DeleteFile(aDestFile + '.tmp');
 
       LowDest := LowerCase(Trim(aDestFile));
       if ExtractFileExt(LowDest) = '.zip' then
@@ -482,15 +490,25 @@ begin
         ZipCount := 0;
         Zip := TZipper.Create;
         try
-          Zip.FileName := aDestFile;
+          Zip.FileName := aDestFile + '.tmp';
           AddDirectoryToZip(Zip, StagingDir, '', ZipCount);
           Zip.ZipAllFiles;
           aFilesCount := ZipCount;
         finally
           Zip.Free;
         end;
-        Result := FileExists(aDestFile);
-        if not Result then aErrMsg := 'ZIP archive was not created.';
+        if not FileExists(aDestFile + '.tmp') then
+        begin
+          aErrMsg := 'ZIP archive was not created.';
+          Exit;
+        end;
+        if FileExists(aDestFile) then DeleteFile(aDestFile);
+        Result := RenameFile(aDestFile + '.tmp', aDestFile);
+        if not Result then
+        begin
+          if FileExists(aDestFile + '.tmp') then DeleteFile(aDestFile + '.tmp');
+          aErrMsg := 'Failed to finalize ZIP archive.';
+        end;
       end
       else
       begin
@@ -500,14 +518,35 @@ begin
           aErrMsg := 'tar utility not found on system PATH.';
           Exit;
         end;
-        if RunTarCommand(TarBin, ['-czf', aDestFile, '-C', StagingDir, '.']) <> 0 then
+        if IsGnuTarBinary(TarBin) then
         begin
+          if RunTarCommand(TarBin, ['--force-local', '-czf', aDestFile + '.tmp', '-C', StagingDir, '.']) <> 0 then
+          begin
+            if FileExists(aDestFile + '.tmp') then DeleteFile(aDestFile + '.tmp');
+            aErrMsg := 'tar compression command failed.';
+            Exit;
+          end;
+        end
+        else if RunTarCommand(TarBin, ['-czf', aDestFile + '.tmp', '-C', StagingDir, '.']) <> 0 then
+        begin
+          if FileExists(aDestFile + '.tmp') then DeleteFile(aDestFile + '.tmp');
           aErrMsg := 'tar compression command failed.';
           Exit;
         end;
-        aFilesCount := AssetCount + 2;
-        Result := FileExists(aDestFile);
-        if not Result then aErrMsg := 'TAR.GZ archive was not created.';
+        if not FileExists(aDestFile + '.tmp') then
+        begin
+          aErrMsg := 'TAR.GZ archive was not created.';
+          Exit;
+        end;
+        if FileExists(aDestFile) then DeleteFile(aDestFile);
+        Result := RenameFile(aDestFile + '.tmp', aDestFile);
+        if Result then
+          aFilesCount := AssetCount + 2
+        else
+        begin
+          if FileExists(aDestFile + '.tmp') then DeleteFile(aDestFile + '.tmp');
+          aErrMsg := 'Failed to finalize TAR.GZ archive.';
+        end;
       end;
     except
       on E: Exception do
@@ -632,7 +671,16 @@ begin
           aErrMsg := 'tar utility not found to extract archive.';
           Exit;
         end;
-        if RunTarCaptureStdOut(TarBin, ['-tzf', aArchiveFile], ListOut) <> 0 then
+        // First inspect verbose listing (-tvzf) to block symlinks, hardlinks, devices, and FIFOs
+        if IsGnuTarBinary(TarBin) then
+        begin
+          if RunTarCaptureStdOut(TarBin, ['--force-local', '-tvzf', aArchiveFile], ListOut) <> 0 then
+          begin
+            aErrMsg := 'Archive is invalid or unreadable.';
+            Exit;
+          end;
+        end
+        else if RunTarCaptureStdOut(TarBin, ['-tvzf', aArchiveFile], ListOut) <> 0 then
         begin
           aErrMsg := 'Archive is invalid or unreadable.';
           Exit;
@@ -645,12 +693,46 @@ begin
           Exit;
         end;
         for I := 0 to LinesSL.Count - 1 do
+        begin
+          if Trim(LinesSL[I]) = '' then Continue;
+          if not (LinesSL[I][1] in ['-', 'd']) then
+          begin
+            aErrMsg := 'Unsafe entry type (symlink/device) detected inside TAR.GZ archive.';
+            Exit;
+          end;
+        end;
+
+        // Second inspect raw entry paths (-tzf) against Tar-Slip / absolute traversal
+        if IsGnuTarBinary(TarBin) then
+        begin
+          if RunTarCaptureStdOut(TarBin, ['--force-local', '-tzf', aArchiveFile], ListOut) <> 0 then
+          begin
+            aErrMsg := 'Archive is invalid or unreadable.';
+            Exit;
+          end;
+        end
+        else if RunTarCaptureStdOut(TarBin, ['-tzf', aArchiveFile], ListOut) <> 0 then
+        begin
+          aErrMsg := 'Archive is invalid or unreadable.';
+          Exit;
+        end;
+        LinesSL.Text := ListOut;
+        for I := 0 to LinesSL.Count - 1 do
           if (Trim(LinesSL[I]) <> '') and (not IsSafeArchiveEntryPath(LinesSL[I])) then
           begin
             aErrMsg := 'Unsafe path detected inside TAR.GZ archive.';
             Exit;
           end;
-        if RunTarCommand(TarBin, ['-xzf', aArchiveFile, '-C', StagingDir]) <> 0 then
+
+        if IsGnuTarBinary(TarBin) then
+        begin
+          if RunTarCommand(TarBin, ['--force-local', '--no-same-owner', '--no-same-permissions', '-xzf', aArchiveFile, '-C', StagingDir]) <> 0 then
+          begin
+            aErrMsg := 'Failed to extract TAR.GZ archive.';
+            Exit;
+          end;
+        end
+        else if RunTarCommand(TarBin, ['--no-same-owner', '--no-same-permissions', '-xzf', aArchiveFile, '-C', StagingDir]) <> 0 then
         begin
           aErrMsg := 'Failed to extract TAR.GZ archive.';
           Exit;

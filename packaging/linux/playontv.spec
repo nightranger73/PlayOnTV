@@ -1,19 +1,20 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.5.0}
+%{!?pkg_version: %define pkg_version 1.2.4}
 
 Name:           playontv
 Version:        %{pkg_version}
 Release:        1%{?dist}
 Summary:        10-foot TV launcher built in Lazarus/FPC (Qt6)
-License:        MIT
+License:        CC0-1.0
+URL:            https://github.com/nightranger73/PlayOnTV
 Source0:        playontv.tar.gz
 
 %if 0%{?suse_version}
-Requires:       libQt6Gui6, libX11-6
-Recommends:     curl, rsvg-convert, libcec-utils, libXtst6, xdotool, wtype
+Requires:       libQt6Pas.so.6()(64bit), libQt6Gui6, libX11-6
+Recommends:     curl, rsvg-convert, libcec-utils, libXtst6, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
 %else
 Requires:       qt6pas, qt6-qtbase-gui, libX11
-Recommends:     curl, librsvg2-tools, cec-utils, libXtst, xdotool, wtype
+Recommends:     curl, librsvg2-tools, cec-utils, libXtst, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
 %endif
 
 %description
@@ -29,7 +30,6 @@ mkdir -p %{buildroot}/usr/bin
 mkdir -p %{buildroot}/usr/share/playontv/assets
 mkdir -p %{buildroot}/usr/share/playontv/locales
 mkdir -p %{buildroot}/usr/share/applications
-mkdir -p %{buildroot}/etc/xdg/autostart
 mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
 mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
 
@@ -50,9 +50,6 @@ if [ -f README.md ]; then
   install -m 644 README.md %{buildroot}/usr/share/playontv/README.md
 fi
 install -m 644 packaging/linux/playontv.desktop %{buildroot}/usr/share/applications/playontv.desktop
-if [ -f packaging/linux/playontv-autostart.desktop ]; then
-  install -m 644 packaging/linux/playontv-autostart.desktop %{buildroot}/etc/xdg/autostart/playontv.desktop
-fi
 if [ -f packaging/linux/icon.png ]; then
   install -m 644 packaging/linux/icon.png %{buildroot}/usr/share/icons/hicolor/256x256/apps/playontv.png
 elif [ -f assets/app_icon.png ]; then
@@ -66,10 +63,10 @@ fi
 
 rm -f rpm_files.list
 echo "/usr/bin/playontv" >> rpm_files.list
-echo "/usr/share/playontv/*" >> rpm_files.list
+echo "/usr/share/playontv" >> rpm_files.list
 echo "/usr/share/applications/playontv.desktop" >> rpm_files.list
-if [ -f %{buildroot}/etc/xdg/autostart/playontv.desktop ]; then
-  echo "/etc/xdg/autostart/playontv.desktop" >> rpm_files.list
+if [ -f LICENSE.txt ]; then
+  echo "%license LICENSE.txt" >> rpm_files.list
 fi
 if [ -f %{buildroot}/usr/share/icons/hicolor/256x256/apps/playontv.png ]; then
   echo "/usr/share/icons/hicolor/256x256/apps/playontv.png" >> rpm_files.list

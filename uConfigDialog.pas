@@ -288,16 +288,27 @@ begin
 end;
 
 procedure TAppBrowser10FootForm.OnKeyDownBrowser(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  DelIdx: Integer;
 begin
   if (Key = VK_BACK) and (Length(FFilterText) > 0) then
   begin
-    Delete(FFilterText, Length(FFilterText), 1);
+    DelIdx := Length(FFilterText);
+    while (DelIdx > 1) and ((Ord(FFilterText[DelIdx]) and $C0) = $80) do
+      Dec(DelIdx);
+    Delete(FFilterText, DelIdx, Length(FFilterText) - DelIdx + 1);
     RebuildFilter;
     FPaintBox.Invalidate;
     Key := 0;
     Exit;
   end;
-  FInput.HandleFormKeyDown(Key, Shift);
+  case Key of
+    VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_ESCAPE,
+    VK_PRIOR, VK_NEXT, VK_TAB, VK_HOME, VK_END,
+    VK_F1, VK_F2, VK_F3, VK_F4, VK_F5, VK_F6, VK_F7, VK_F8, VK_F9,
+    VK_SELECT, VK_BROWSER_BACK:
+      FInput.HandleFormKeyDown(Key, Shift);
+  end;
 end;
 
 procedure TAppBrowser10FootForm.OnUTF8KeyBrowser(Sender: TObject; var UTF8Key: TUTF8Char);
@@ -330,6 +341,7 @@ var
   PageStart, I, Col, Row, ClickedPos: Integer;
   R: TRect;
 begin
+  if Button <> mbLeft then Exit;
   if (Y >= 72) and (Y <= 122) then
   begin
     if PtInRect(Rect(Width - 224, 72, Width - 36, 122), Point(X, Y)) then
@@ -965,6 +977,7 @@ var
   I, Col, Row, HitRow: Integer;
   R: TRect;
 begin
+  if Button <> mbLeft then Exit;
   if (Y >= 72) and (Y <= 120) then
   begin
     for I := 0 to 2 do

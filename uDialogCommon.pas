@@ -249,10 +249,13 @@ type
   private
     FRootHost: TForm;
     FChild: TForm;
+    FPrevBridge: TEmbeddedModalBridge;
     FPrevHostResize: TNotifyEvent;
     FChildKeyDown: TKeyEvent;
     FChildUtf8Key: TUTF8KeyPressEvent;
     FChildMouseWheel: TMouseWheelEvent;
+    FPrevChildOnShow: TNotifyEvent;
+    FOnShowFired: Boolean;
     FDockRight: Boolean;
     FInKeyDispatch: Boolean;
     FInUtf8Dispatch: Boolean;
@@ -268,13 +271,18 @@ type
       aDockRight: Boolean = False
     );
     procedure CenterChild;
+    procedure HandleAppKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HandleHostKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HandleChildKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure HandleHostUtf8Key(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure HandleChildUtf8Key(Sender: TObject; var UTF8Key: TUTF8Char);
     procedure HandleHostMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
     procedure HandleHostResize(Sender: TObject);
+    procedure HandleChildShow(Sender: TObject);
   end;
+
+var
+  GActiveEmbeddedBridge: TEmbeddedModalBridge = nil;
 
 constructor TEmbeddedModalBridge.Create(
   aRootHost, aChild: TForm;
@@ -288,6 +296,7 @@ begin
   inherited Create;
   FRootHost := aRootHost;
   FChild := aChild;
+  FPrevBridge := nil;
   FPrevHostResize := aPrevHostResize;
   FChildKeyDown := aChildKeyDown;
   FChildUtf8Key := aChildUtf8Key;
@@ -338,19 +347,44 @@ begin
   try
     if Assigned(FChildKeyDown) then
       FChildKeyDown(FChild, Key, Shift);
-    Key := 0;
+    if not Assigned(FChildUtf8Key) then
+      Key := 0;
   finally
     FInKeyDispatch := False;
   end;
 end;
 
+procedure TEmbeddedModalBridge.HandleAppKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
+var
+  SrcForm: TCustomForm;
+begin
+  if (GActiveEmbeddedBridge <> Self) or (Key = 0) then Exit;
+  if Sender is TControl then
+  begin
+    SrcForm := GetParentForm(TControl(Sender));
+    if (SrcForm <> nil) and (SrcForm <> FRootHost) and (SrcForm <> FChild) then
+      Exit;
+  end;
+  DispatchKeyDown(Key, Shift);
+end;
+
 procedure TEmbeddedModalBridge.HandleHostKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if GActiveEmbeddedBridge = Self then
+  begin
+    if not Assigned(FChildUtf8Key) then Key := 0;
+    Exit;
+  end;
   DispatchKeyDown(Key, Shift);
 end;
 
 procedure TEmbeddedModalBridge.HandleChildKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if GActiveEmbeddedBridge = Self then
+  begin
+    if not Assigned(FChildUtf8Key) then Key := 0;
+    Exit;
+  end;
   DispatchKeyDown(Key, Shift);
 end;
 
@@ -378,9 +412,14 @@ begin
 end;
 
 procedure TEmbeddedModalBridge.HandleHostMouseWheel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+var
+  LocalPos: TPoint;
 begin
   if Assigned(FChild) and Assigned(FChildMouseWheel) then
-    FChildMouseWheel(FChild, Shift, WheelDelta, MousePos, Handled);
+  begin
+    LocalPos := Point(MousePos.X - FChild.Left, MousePos.Y - FChild.Top);
+    FChildMouseWheel(FChild, Shift, WheelDelta, LocalPos, Handled);
+  end;
   Handled := True;
 end;
 
@@ -389,6 +428,14 @@ begin
   if Assigned(FPrevHostResize) then
     FPrevHostResize(Sender);
   CenterChild;
+end;
+
+procedure TEmbeddedModalBridge.HandleChildShow(Sender: TObject);
+begin
+  if FOnShowFired then Exit;
+  FOnShowFired := True;
+  if Assigned(FPrevChildOnShow) then
+    FPrevChildOnShow(Sender);
 end;
 
 // Renders 10-foot modal dialogs directly INSIDE PlayOnTV's main window (like the Power Menu),
@@ -400,7 +447,7 @@ var
   PrevHostKeyDown, PrevChildKeyDown: TKeyEvent;
   PrevHostUtf8Key, PrevChildUtf8Key: TUTF8KeyPressEvent;
   PrevHostMouseWheel: TMouseWheelEvent;
-  PrevHostResize: TNotifyEvent;
+  PrevHostResize, PrevChildOnShow: TNotifyEvent;
   PrevHostKeyPreview: Boolean;
   DisabledCtrls: array of TControl;
   I, DisCnt: Integer;
@@ -431,6 +478,7 @@ begin
     PrevHostResize := RootHost.OnResize;
     PrevChildKeyDown := aChild.OnKeyDown;
     PrevChildUtf8Key := aChild.OnUTF8KeyPress;
+    PrevChildOnShow := aChild.OnShow;
 
     // Disable background controls on RootHost (TPaintBox still paints the dimmed UI behind aChild)
     SetLength(DisabledCtrls, 0);
@@ -449,6 +497,9 @@ begin
     Bridge := TEmbeddedModalBridge.Create(
       RootHost, aChild, PrevHostResize, PrevChildKeyDown, PrevChildUtf8Key, aChild.OnMouseWheel, aDockRight
     );
+    Bridge.FPrevBridge := GActiveEmbeddedBridge;
+    GActiveEmbeddedBridge := Bridge;
+    Application.AddOnKeyDownBeforeHandler(@Bridge.HandleAppKeyDown, True);
     Inc(GEmbeddedModalDepth);
     try
       RootHost.KeyPreview := True;
@@ -464,16 +515,19 @@ begin
       aChild.BorderStyle := bsNone;
       aChild.Position := poDesigned;
       aChild.ModalResult := mrNone;
+      Bridge.FPrevChildOnShow := PrevChildOnShow;
+      Bridge.FOnShowFired := False;
       aChild.OnKeyDown := @Bridge.HandleChildKeyDown;
       aChild.OnUTF8KeyPress := @Bridge.HandleChildUtf8Key;
+      aChild.OnShow := @Bridge.HandleChildShow;
 
       aChild.Parent := RootHost;
       Bridge.CenterChild;
       aChild.Realign;
       aChild.Show;
       aChild.BringToFront;
-      if Assigned(aChild.OnShow) then
-        aChild.OnShow(aChild);
+      if (not Bridge.FOnShowFired) and Assigned(PrevChildOnShow) then
+        Bridge.HandleChildShow(aChild);
 
       // Repaint RootHost so the dimmed backdrop scrim appears immediately behind aChild
       RootHost.Invalidate;
@@ -492,10 +546,14 @@ begin
       end;
       Result := aChild.ModalResult;
     finally
+      Application.RemoveOnKeyDownBeforeHandler(@Bridge.HandleAppKeyDown);
+      if GActiveEmbeddedBridge = Bridge then
+        GActiveEmbeddedBridge := Bridge.FPrevBridge;
       if GEmbeddedModalDepth > 0 then
         Dec(GEmbeddedModalDepth);
       aChild.OnKeyDown := PrevChildKeyDown;
       aChild.OnUTF8KeyPress := PrevChildUtf8Key;
+      aChild.OnShow := PrevChildOnShow;
       aChild.Visible := False;
       aChild.Parent := nil;
 
@@ -778,6 +836,7 @@ end;
 procedure TMessage10FootForm.OnMouseMsg(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 begin
+  if Button <> mbLeft then Exit;
   if PtInRect(FBtnRects[0], Point(X, Y)) then
   begin
     if FIsConfirm then ModalResult := mrYes else ModalResult := mrOk;
@@ -1320,6 +1379,7 @@ var
   R, C, ColsInRow, KeyW, KeyH, StartX, StartY: Integer;
   KeyRect, OkR, SendEnterR, CancelR, MaskR, ShowKbR: TRect;
 begin
+  if Button <> mbLeft then Exit;
   if FPhysicalTypingMode then
   begin
     ShowKbR := Rect(28, 144, 210, 188);

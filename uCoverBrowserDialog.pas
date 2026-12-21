@@ -1049,6 +1049,7 @@ var
   I, Col, VisRow, Idx, CardX, CardY: Integer;
   R: TRect;
 begin
+  if Button <> mbLeft then Exit;
   if FIsDownloading then
   begin
     if PtInRect(Rect(Width - 446, Height - 68, Width - 266, Height - 18), Point(X, Y)) then

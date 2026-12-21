@@ -14,6 +14,9 @@ unit uQuickPanel;
 interface
 
 uses
+  {$IFDEF WINDOWS}
+  Windows, ActiveX,
+  {$ENDIF}
   Classes, SysUtils, Types, Math, Forms, Controls, Graphics, ExtCtrls, LCLType,
   uTypes, uI18n, uInputManager, uSystemPower, uUiAudio, uDialogCommon,
   uMainHelpers, uAudioControl;
@@ -40,6 +43,50 @@ const
   QP_VK_VOL_MUTE  = $AD;
   QP_VK_VOL_DOWN  = $AE;
   QP_VK_VOL_UP    = $AF;
+
+{$IFDEF WINDOWS}
+const
+  QP_CLSID_TaskbarList: TGUID = '{56FDF344-FD6D-11d0-958A-006097C9A090}';
+  QP_IID_ITaskbarList2: TGUID = '{602D4995-B13A-429b-A66E-1935E44F4317}';
+
+type
+  IQpTaskbarList = interface(IUnknown)
+    ['{56FDF342-FD6D-11d0-958A-006097C9A090}']
+    function HrInit: HResult; stdcall;
+    function AddTab(hwnd: HWND): HResult; stdcall;
+    function DeleteTab(hwnd: HWND): HResult; stdcall;
+    function ActivateTab(hwnd: HWND): HResult; stdcall;
+    function SetActiveAlt(hwnd: HWND): HResult; stdcall;
+  end;
+
+  IQpTaskbarList2 = interface(IQpTaskbarList)
+    ['{602D4995-B13A-429b-A66E-1935E44F4317}']
+    function MarkFullscreenWindow(hwnd: HWND; fFullscreen: BOOL): HResult; stdcall;
+  end;
+
+procedure SetWinTaskbarFullscreen(aHandle: HWND; aFullscreen: Boolean);
+var
+  TB2: IQpTaskbarList2;
+  HR: HResult;
+begin
+  if aHandle = 0 then Exit;
+  try
+    TB2 := nil;
+    HR := CoCreateInstance(QP_CLSID_TaskbarList, nil, CLSCTX_INPROC_SERVER, QP_IID_ITaskbarList2, TB2);
+    if HR = CO_E_NOTINITIALIZED then
+    begin
+      CoInitialize(nil);
+      HR := CoCreateInstance(QP_CLSID_TaskbarList, nil, CLSCTX_INPROC_SERVER, QP_IID_ITaskbarList2, TB2);
+    end;
+    if Succeeded(HR) and Assigned(TB2) then
+    begin
+      if Succeeded(TB2.HrInit) then
+        TB2.MarkFullscreenWindow(aHandle, BOOL(aFullscreen));
+    end;
+  except
+  end;
+end;
+{$ENDIF}
 
 type
   TQuickRowKind = (
@@ -127,6 +174,8 @@ type
     procedure OnMouseDownPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure OnMouseMovePanel(Sender: TObject; Shift: TShiftState; X, Y: Integer);
     procedure OnMouseUpPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+  protected
+    procedure CreateParams(var Params: TCreateParams); override;
   public
     constructor CreatePanel(
       AOwner: TComponent;
@@ -141,6 +190,15 @@ type
     destructor Destroy; override;
     property PanelResult: TQuickPanelResult read FPanelResult;
   end;
+
+procedure TQuickPanelForm.CreateParams(var Params: TCreateParams);
+begin
+  inherited CreateParams(Params);
+  {$IFDEF WINDOWS}
+  if FExternalMode then
+    Params.ExStyle := (Params.ExStyle or WS_EX_TOPMOST or WS_EX_TOOLWINDOW) and (not WS_EX_APPWINDOW);
+  {$ENDIF}
+end;
 
 function TQuickPanelForm.GetUiScale: Double;
 var
@@ -254,20 +312,7 @@ begin
     Mon := Screen.Monitors[0];
 
   if Assigned(Mon) then
-  begin
-    {$IFDEF WINDOWS}
-    // In external PWA mode on Windows, prefer WorkAreaRect so the bottom System Info
-    // footer and shortcut hint stay cleanly above the Windows taskbar when visible.
-    if FExternalMode and
-       ((Mon.WorkAreaRect.Right - Mon.WorkAreaRect.Left) >= 640) and
-       ((Mon.WorkAreaRect.Bottom - Mon.WorkAreaRect.Top) >= 360) then
-      MonRect := Mon.WorkAreaRect
-    else
-      MonRect := Mon.BoundsRect;
-    {$ELSE}
-    MonRect := Mon.BoundsRect;
-    {$ENDIF}
-  end
+    MonRect := Mon.BoundsRect
   else
     MonRect := Rect(0, 0, Screen.Width, Screen.Height);
 
@@ -333,7 +378,7 @@ begin
 
   FRefreshTimer := TTimer.Create(Self);
   FRefreshTimer.Enabled := False;
-  FRefreshTimer.Interval := 2000;
+  FRefreshTimer.Interval := 600;
   FRefreshTimer.OnTimer := @OnRefreshTick;
 
   FFocusAttempts := 0;
@@ -356,6 +401,10 @@ end;
 
 destructor TQuickPanelForm.Destroy;
 begin
+  {$IFDEF WINDOWS}
+  if FExternalMode and HandleAllocated then
+    SetWinTaskbarFullscreen(Handle, False);
+  {$ENDIF}
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
   if Assigned(FRefreshTimer) then FRefreshTimer.Enabled := False;
   if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
@@ -543,6 +592,10 @@ begin
   if FClosing then Exit;
   FClosing := True;
   FPanelResult := aRes;
+  {$IFDEF WINDOWS}
+  if FExternalMode and HandleAllocated then
+    SetWinTaskbarFullscreen(Handle, False);
+  {$ENDIF}
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
   if Assigned(FRefreshTimer) then FRefreshTimer.Enabled := False;
   if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
@@ -562,7 +615,17 @@ begin
     TargetW := FTargetBounds.Right - FTargetBounds.Left;
     TargetH := FTargetBounds.Bottom - FTargetBounds.Top;
     if (TargetW >= 280) and (TargetH >= 320) then
+    begin
       SetBounds(FTargetBounds.Left, FTargetBounds.Top, TargetW, TargetH);
+      {$IFDEF WINDOWS}
+      if HandleAllocated then
+      begin
+        SetWinTaskbarFullscreen(Handle, True);
+        SetWindowPos(Handle, HWND_TOPMOST, FTargetBounds.Left, FTargetBounds.Top, TargetW, TargetH,
+          SWP_FRAMECHANGED or SWP_SHOWWINDOW);
+      end;
+      {$ENDIF}
+    end;
   end;
 
   FSlideStartTick := GetTickCount64;
@@ -577,6 +640,10 @@ begin
       ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
     else
       ForceOverlayWindowToForeground(0, True, Caption);
+    {$IFDEF WINDOWS}
+    if HandleAllocated then
+      SetWinTaskbarFullscreen(Handle, True);
+    {$ENDIF}
     FFocusAttempts := 5;
     FFocusTimer.Enabled := True;
     if CanFocus then SetFocus;
@@ -611,6 +678,8 @@ end;
 procedure TQuickPanelForm.OnRefreshTick(Sender: TObject);
 begin
   if FClosing then Exit;
+  if Assigned(FRefreshTimer) and (FRefreshTimer.Interval < 2000) then
+    FRefreshTimer.Interval := 2000;
   RefreshAudioAndSystem(False);
   if (FStatusMsg <> '') and (GetTickCount64 >= FStatusExpireTick) then
     FStatusMsg := '';
@@ -634,9 +703,16 @@ begin
      ((Left <> FTargetBounds.Left) or (Top <> FTargetBounds.Top) or (Width <> TargetW) or (Height <> TargetH)) then
   begin
     SetBounds(FTargetBounds.Left, FTargetBounds.Top, TargetW, TargetH);
+    {$IFDEF WINDOWS}
+    if HandleAllocated then
+      SetWindowPos(Handle, HWND_TOPMOST, FTargetBounds.Left, FTargetBounds.Top, TargetW, TargetH,
+        SWP_FRAMECHANGED or SWP_SHOWWINDOW);
+    {$ENDIF}
     FPaintBox.Invalidate;
   end;
   {$IFDEF WINDOWS}
+  if HandleAllocated then
+    SetWinTaskbarFullscreen(Handle, True);
   HasFocus := HandleAllocated and IsWindowHandleForeground(PtrUInt(Handle));
   {$ELSE}
   HasFocus := Active;
@@ -653,6 +729,10 @@ begin
     ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
   else
     ForceOverlayWindowToForeground(0, True, Caption);
+  {$IFDEF WINDOWS}
+  if HandleAllocated then
+    SetWinTaskbarFullscreen(Handle, True);
+  {$ENDIF}
   if CanFocus then SetFocus;
 end;
 
@@ -757,7 +837,7 @@ var
   RowH, I, DevIdx, FillW, BadgeW, PillH, ColW, ClockX: Integer;
   R, TrackR, SysR: TRect;
   IsFoc, IsDef: Boolean;
-  Txt, SubTxt, TagTxt, NetTxt, CpuTxt, RamTxt, PadTxt, HintTxt: string;
+  Txt, SubTxt, TagTxt, NetTxt, CpuTxt, RamTxt, GpuTxt, PadTxt, VerTxt, HintTxt: string;
   TagCol, BgCol, BorderCol, TextCol: TColor;
   ContentStartY: Integer;
 begin
@@ -785,7 +865,7 @@ begin
   // Layout geometry (Header and Footer paint cleanly over scrolled rows)
   HeaderH := Sc(92);
   if FHasActiveApp then HeaderH := Sc(114);
-  FooterH := Sc(188);
+  FooterH := Sc(198);
   ViewTop := HeaderH + Sc(10);
   ViewBot := H - FooterH - Sc(8);
   FListViewportRect := Rect(Ox + PadX, ViewTop, Ox + W - PadX, ViewBot);
@@ -1193,7 +1273,7 @@ begin
   C.MoveTo(Ox + 2, H - FooterH);
   C.LineTo(W, H - FooterH);
 
-  SysR := Rect(Ox + PadX, H - FooterH + Sc(14), Ox + W - PadX, H - Sc(44));
+  SysR := Rect(Ox + PadX, H - FooterH + Sc(12), Ox + W - PadX, H - Sc(40));
   C.Brush.Style := bsSolid;
   C.Brush.Color := RGBToColor(22, 25, 34);
   C.Pen.Color := RGBToColor(44, 50, 64);
@@ -1204,6 +1284,11 @@ begin
   SetFontPx(C, 12, True);
   C.Font.Color := RGBToColor(148, 163, 184);
   C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(10), UpperCase(I18n.T('quickPanel.sectionSystem')));
+
+  SetFontPx(C, 12, False);
+  C.Font.Color := RGBToColor(113, 113, 122);
+  VerTxt := 'PlayOnTV v' + FSysInfo.AppVersion;
+  C.TextOut(SysR.Right - Sc(14) - C.TextWidth(VerTxt), SysR.Top + Sc(10), VerTxt);
 
   ColW := (SysR.Right - SysR.Left - Sc(28)) div 2;
 
@@ -1242,7 +1327,7 @@ begin
   end;
   C.TextOut(SysR.Left + Sc(14) + ColW + Sc(6), SysR.Top + Sc(36), TruncateText(C, PadTxt, ColW - Sc(6)));
 
-  // Row 2 Left: CPU + Temp
+  // Row 2 Left: CPU Load & Temp
   if FSysInfo.CpuLoadPercent >= 0 then
   begin
     CpuTxt := 'CPU ' + IntToStr(FSysInfo.CpuLoadPercent) + '%';
@@ -1254,7 +1339,9 @@ begin
   else
     CpuTxt := 'CPU —';
   SetFontPx(C, 14, False);
-  C.Font.Color := RGBToColor(203, 213, 225);
+  if FSysInfo.CpuTempC >= 90 then C.Font.Color := RGBToColor(248, 113, 113)
+  else if FSysInfo.CpuTempC >= 80 then C.Font.Color := RGBToColor(251, 191, 36)
+  else C.Font.Color := RGBToColor(203, 213, 225);
   C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(68), TruncateText(C, CpuTxt, ColW - Sc(4)));
 
   // Row 2 Right: RAM
@@ -1262,18 +1349,32 @@ begin
     RamTxt := Format('RAM %.1f / %.1f GB', [FSysInfo.MemoryUsedMB / 1024.0, FSysInfo.MemoryTotalMB / 1024.0])
   else
     RamTxt := 'RAM —';
+  C.Font.Color := RGBToColor(203, 213, 225);
   C.TextOut(SysR.Left + Sc(14) + ColW + Sc(6), SysR.Top + Sc(68), TruncateText(C, RamTxt, ColW - Sc(6)));
 
-  // Row 3: App Version
-  SetFontPx(C, 12, False);
-  C.Font.Color := RGBToColor(113, 113, 122);
-  C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(98), 'PlayOnTV v' + FSysInfo.AppVersion);
+  // Row 3: GPU Load & Temp (full width)
+  if FSysInfo.GpuLoadPercent >= 0 then
+  begin
+    GpuTxt := 'GPU ' + IntToStr(FSysInfo.GpuLoadPercent) + '%';
+    if FSysInfo.GpuTempC >= 0 then
+      GpuTxt := GpuTxt + ' · ' + IntToStr(FSysInfo.GpuTempC) + '°C';
+  end
+  else if FSysInfo.GpuTempC >= 0 then
+    GpuTxt := 'GPU ' + IntToStr(FSysInfo.GpuTempC) + '°C'
+  else
+    GpuTxt := 'GPU —';
+  SetFontPx(C, 14, False);
+  if FSysInfo.GpuTempC >= 90 then C.Font.Color := RGBToColor(248, 113, 113)
+  else if FSysInfo.GpuTempC >= 80 then C.Font.Color := RGBToColor(251, 191, 36)
+  else if (FSysInfo.GpuLoadPercent < 0) and (FSysInfo.GpuTempC < 0) then C.Font.Color := RGBToColor(148, 163, 184)
+  else C.Font.Color := RGBToColor(203, 213, 225);
+  C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(100), TruncateText(C, GpuTxt, SysR.Right - SysR.Left - Sc(28)));
 
   // Bottom shortcut hint
   SetFontPx(C, 12, False);
   C.Font.Color := RGBToColor(148, 163, 184);
   HintTxt := TruncateText(C, I18n.T('quickPanel.footerHint'), InnerW);
-  C.TextOut(Ox + PadX, H - Sc(30), HintTxt);
+  C.TextOut(Ox + PadX, H - Sc(28), HintTxt);
 end;
 
 procedure TQuickPanelForm.OnMouseDownPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
@@ -1290,6 +1391,9 @@ begin
     CloseWithResult(qprDismiss);
     Exit;
   end;
+
+  if not PtInRect(FListViewportRect, Point(X, Y)) then
+    Exit;
 
   if PtInRect(FVolMinusRect, Point(X, Y)) then
   begin

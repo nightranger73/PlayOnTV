@@ -1,11 +1,13 @@
 #ifndef AppVersion
-  #define AppVersion "1.2.0"
+  #define AppVersion "1.2.4"
 #endif
 
 [Setup]
+AppId={{7F4B9A2E-8C31-4E5D-9A14-3B2E6F8D1C90}
 AppName=PlayOnTV
 AppVersion={#AppVersion}
 AppPublisher=PlayOnTV
+AppPublisherURL=https://github.com/nightranger73/PlayOnTV
 DefaultDirName={autopf}\PlayOnTV
 DefaultGroupName=PlayOnTV
 OutputDir=..\..\out
@@ -13,7 +15,12 @@ OutputBaseFilename=PlayOnTV-Setup-{#AppVersion}-win64
 #if FileExists("staging\PlayOnTV.ico")
 SetupIconFile=staging\PlayOnTV.ico
 #endif
+#if FileExists("staging\LICENSE.txt")
+LicenseFile=staging\LICENSE.txt
+#endif
 UninstallDisplayIcon={app}\PlayOnTV.exe
+PrivilegesRequired=lowest
+PrivilegesRequiredOverridesAllowed=dialog
 Compression=lzma2
 SolidCompression=yes
 ArchitecturesAllowed=x64compatible
@@ -31,6 +38,12 @@ Name: "spanish"; MessagesFile: "compiler:Languages\Spanish.isl"
 Name: "portuguese"; MessagesFile: "compiler:Languages\Portuguese.isl"
 
 [CustomMessages]
+english.AdditionalOptions=Additional options:
+italian.AdditionalOptions=Opzioni aggiuntive:
+french.AdditionalOptions=Options supplémentaires :
+german.AdditionalOptions=Zusätzliche Optionen:
+spanish.AdditionalOptions=Opciones adicionales:
+portuguese.AdditionalOptions=Opções adicionais:
 english.AutoStartTask=Start PlayOnTV automatically when Windows starts
 italian.AutoStartTask=Avvia PlayOnTV automaticamente all'avvio di Windows
 french.AutoStartTask=Lancer PlayOnTV automatiquement au démarrage de Windows
@@ -40,7 +53,7 @@ portuguese.AutoStartTask=Iniciar o PlayOnTV automaticamente ao arrancar o Window
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
-Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:AdditionalIcons}"
+Name: "autostart"; Description: "{cm:AutoStartTask}"; GroupDescription: "{cm:AdditionalOptions}"; Flags: unchecked
 
 [Files]
 Source: "staging\PlayOnTV.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -48,10 +61,9 @@ Source: "staging\PlayOnTV.ico"; DestDir: "{app}"; Flags: ignoreversion skipifsou
 Source: "staging\assets\*"; DestDir: "{app}\assets"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "staging\locales\*"; DestDir: "{app}\locales"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 Source: "staging\launcher_config.json"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
-Source: "staging\launcher_config.json"; DestDir: "{userappdata}\PlayOnTV"; Flags: onlyifdoesntexist uninsneveruninstall skipifsourcedoesntexist
-Source: "staging\assets\*"; DestDir: "{userappdata}\PlayOnTV\assets"; Flags: onlyifdoesntexist recursesubdirs createallsubdirs uninsneveruninstall skipifsourcedoesntexist
 Source: "staging\GAMEPAD_MOUSE_CHEATSHEET.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "staging\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 
 [Registry]

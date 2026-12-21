@@ -24,9 +24,19 @@ uses
 type
   TPowerAction = (paCloseApp, paSleep, paReboot, paShutdown);
   TPtrUIntArray = array of PtrUInt;
+  TDisplayOutputInfo = record
+    Id: string;
+    LabelText: string;
+    IsInternal: Boolean;
+    IsConnected: Boolean;
+    IsPoweredOn: Boolean;
+  end;
+  TDisplayOutputArray = array of TDisplayOutputInfo;
 
 function AcquireSingleInstanceLock: Boolean;
 procedure ReleaseSingleInstanceLock;
+function EnumerateDisplayOutputs: TDisplayOutputArray;
+function IsDisplayOutputPoweredOn(const aOutputId: string; out aMatched: Boolean): Boolean;
 
 function NormalizePwaUrl(const RawUrl: string): string;
 function LaunchItemAndWaitGuard(
@@ -40,6 +50,9 @@ procedure TerminateExternalProcessTree(
 );
 
 function IsWaylandSession: Boolean;
+{$IFNDEF WINDOWS}
+function IsX11OurProcessForeground: Boolean;
+{$ENDIF}
 function IsExternalProcessAlive(Pid: Integer): Boolean;
 function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
@@ -560,51 +573,199 @@ begin
 end;
 {$ENDIF}
 
-function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
+{$IFNDEF WINDOWS}
+function RunHostCommandCapture(const aExe: string; const aParams: array of string; out aOut: string; aTimeoutMs: Integer = 2000): Boolean;
 var
-  ExeToken, ExeName, OutStr: string;
   Proc: TProcess;
-  SL: TStringList;
+  Buf: array[0..1023] of Char;
+  Avail: DWord;
+  BytesRead, K: Integer;
+  Chunk: string;
+  StartTick: QWord;
+begin
+  Result := False;
+  aOut := '';
+  if Trim(aExe) = '' then Exit;
+  Proc := TProcess.Create(nil);
+  try
+    try
+      Proc.Executable := aExe;
+      for K := 0 to High(aParams) do
+        Proc.Parameters.Add(aParams[K]);
+      SanitizeAppImageChildEnvironment(Proc);
+      Proc.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
+      Proc.Execute;
+      StartTick := GetTickCount64;
+      while Proc.Running do
+      begin
+        Avail := Proc.Output.NumBytesAvailable;
+        while Avail > 0 do
+        begin
+          if Avail > SizeOf(Buf) then Avail := SizeOf(Buf);
+          BytesRead := Proc.Output.Read(Buf[0], Avail);
+          if BytesRead <= 0 then Break;
+          SetString(Chunk, PChar(@Buf[0]), BytesRead);
+          if Length(aOut) < 262144 then
+            aOut := aOut + Chunk;
+          Avail := Proc.Output.NumBytesAvailable;
+        end;
+        if (aTimeoutMs > 0) and (GetTickCount64 - StartTick >= QWord(aTimeoutMs)) then
+        begin
+          try
+            Proc.Terminate(0);
+          except
+          end;
+          Exit(False);
+        end;
+        Sleep(10);
+      end;
+      // Drain remaining buffered stdout after exit
+      Avail := Proc.Output.NumBytesAvailable;
+      while Avail > 0 do
+      begin
+        if Avail > SizeOf(Buf) then Avail := SizeOf(Buf);
+        BytesRead := Proc.Output.Read(Buf[0], Avail);
+        if BytesRead <= 0 then Break;
+        SetString(Chunk, PChar(@Buf[0]), BytesRead);
+        if Length(aOut) < 262144 then
+          aOut := aOut + Chunk;
+        Avail := Proc.Output.NumBytesAvailable;
+      end;
+      Result := (Proc.ExitStatus = 0);
+    except
+      Result := False;
+    end;
+  finally
+    Proc.Free;
+  end;
+end;
+{$ENDIF}
+
+function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
+{$IFDEF WINDOWS}
+const
+  TH32CS_SNAPPROCESS = $00000002;
+var
+  ExeToken, ExeName, TargetLow, CurLow: string;
+  Snap: THandle;
+  PE: TWinProcessEntry32W;
 begin
   Result := False;
   ExeToken := SplitCmdLineTokens(RawCommandLine, nil);
   if ExeToken = '' then Exit;
   ExeName := ExtractFileName(ExeToken);
   if ExeName = '' then Exit;
+  if LowerCase(ExtractFileExt(ExeName)) = '' then
+    ExeName := ExeName + '.exe';
+  TargetLow := LowerCase(ExeName);
 
-  Proc := TProcess.Create(nil);
-  SL := TStringList.Create;
+  Snap := WinCreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+  if (Snap = 0) or (Snap = INVALID_HANDLE_VALUE) then Exit;
   try
-    try
-      {$IFDEF WINDOWS}
-      if LowerCase(ExtractFileExt(ExeName)) = '' then
-        ExeName := ExeName + '.exe';
-      Proc.Executable := 'tasklist';
-      Proc.Parameters.Add('/FI');
-      Proc.Parameters.Add('IMAGENAME eq ' + ExeName);
-      Proc.Parameters.Add('/NH');
-      Proc.Options := [poUsePipes, poWaitOnExit, poNoConsole];
-      Proc.Execute;
-      SL.LoadFromStream(Proc.Output);
-      OutStr := LowerCase(SL.Text);
-      Result := Pos(LowerCase(ExeName), OutStr) > 0;
-      {$ELSE}
-      Proc.Executable := 'pgrep';
-      Proc.Parameters.Add('-f');
-      Proc.Parameters.Add('-i');
-      Proc.Parameters.Add(ChangeFileExt(ExeName, ''));
-      Proc.Options := [poUsePipes, poWaitOnExit, poNoConsole];
-      Proc.Execute;
-      Result := (Proc.ExitStatus = 0);
-      {$ENDIF}
-    except
-      Result := False;
+    FillChar(PE, SizeOf(PE), 0);
+    PE.dwSize := SizeOf(PE);
+    if WinProcess32FirstW(Snap, PE) then
+    begin
+      repeat
+        CurLow := LowerCase(ExtractFileName(UTF8Encode(WideString(PWideChar(@PE.szExeFile[0])))));
+        if CurLow = TargetLow then
+        begin
+          Result := True;
+          Break;
+        end;
+      until not WinProcess32NextW(Snap, PE);
     end;
   finally
-    SL.Free;
-    Proc.Free;
+    CloseHandle(Snap);
   end;
 end;
+{$ELSE}
+var
+  ExeToken, ExeName, LowExe, TargetApp, OutStr, FlatpakExe, PgrepExe: string;
+  Tokens, LinesSL: TStringList;
+  I: Integer;
+  Proc: TProcess;
+begin
+  Result := False;
+  Tokens := TStringList.Create;
+  try
+    ExeToken := SplitCmdLineTokens(RawCommandLine, Tokens);
+    if ExeToken = '' then Exit;
+    ExeName := ExtractFileName(ExeToken);
+    if ExeName = '' then Exit;
+    LowExe := LowerCase(ExeName);
+
+    // Handle Flatpak launchers by querying active Flatpak app IDs
+    if LowExe = 'flatpak' then
+    begin
+      TargetApp := '';
+      for I := 1 to Tokens.Count - 1 do
+      begin
+        if LowerCase(Tokens[I]) = 'run' then Continue;
+        if (Tokens[I] <> '') and (Tokens[I][1] = '-') then Continue;
+        if Pos('.', Tokens[I]) > 0 then
+        begin
+          TargetApp := LowerCase(Trim(Tokens[I]));
+          Break;
+        end;
+      end;
+      if TargetApp <> '' then
+      begin
+        FlatpakExe := FindDefaultExecutablePath('flatpak');
+        if (FlatpakExe <> '') and RunHostCommandCapture(FlatpakExe, ['ps', '--columns=application'], OutStr, 1500) then
+        begin
+          LinesSL := TStringList.Create;
+          try
+            LinesSL.Text := OutStr;
+            for I := 0 to LinesSL.Count - 1 do
+              if LowerCase(Trim(LinesSL[I])) = TargetApp then
+                Exit(True);
+          finally
+            LinesSL.Free;
+          end;
+        end;
+      end;
+      Exit(False);
+    end;
+
+    // Handle Snap launchers (snap run <app>)
+    TargetApp := ChangeFileExt(ExeName, '');
+    if LowExe = 'snap' then
+    begin
+      for I := 1 to Tokens.Count - 1 do
+      begin
+        if LowerCase(Tokens[I]) = 'run' then Continue;
+        if (Tokens[I] <> '') and (Tokens[I][1] = '-') then Continue;
+        TargetApp := ExtractFileName(Tokens[I]);
+        Break;
+      end;
+    end;
+    if TargetApp = '' then Exit(False);
+
+    PgrepExe := FindDefaultExecutablePath('pgrep');
+    if PgrepExe = '' then PgrepExe := 'pgrep';
+    Proc := TProcess.Create(nil);
+    try
+      try
+        Proc.Executable := PgrepExe;
+        Proc.Parameters.Add('-x');
+        Proc.Parameters.Add('-i');
+        Proc.Parameters.Add(TargetApp);
+        SanitizeAppImageChildEnvironment(Proc);
+        Proc.Options := [poWaitOnExit, poNoConsole];
+        Proc.Execute;
+        Result := (Proc.ExitStatus = 0);
+      except
+        Result := False;
+      end;
+    finally
+      Proc.Free;
+    end;
+  finally
+    Tokens.Free;
+  end;
+end;
+{$ENDIF}
 
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
 begin
@@ -789,34 +950,37 @@ begin
   Dpy := GX11FocusOpenDisplay(nil);
   if Dpy = nil then Exit;
   try
-    Root := GX11FocusDefaultRootWindow(Dpy);
-    AtomActive := GX11FocusInternAtom(Dpy, '_NET_ACTIVE_WINDOW', 1);
-    AtomPid := GX11FocusInternAtom(Dpy, '_NET_WM_PID', 1);
-    if (Root = 0) or (AtomActive = 0) or (AtomPid = 0) then Exit;
+    try
+      Root := GX11FocusDefaultRootWindow(Dpy);
+      AtomActive := GX11FocusInternAtom(Dpy, '_NET_ACTIVE_WINDOW', 1);
+      AtomPid := GX11FocusInternAtom(Dpy, '_NET_WM_PID', 1);
+      if (Root = 0) or (AtomActive = 0) or (AtomPid = 0) then Exit;
 
-    PropData := nil;
-    ActualType := 0;
-    ActualFormat := 0;
-    NItems := 0;
-    BytesAfter := 0;
-    if GX11FocusGetWindowProperty(Dpy, Root, AtomActive, 0, 1, 0, 0,
-         ActualType, ActualFormat, NItems, BytesAfter, PropData) = 0 then
-    begin
-      try
-        if (PropData <> nil) and (NItems >= 1) and (ActualFormat = 32) then
-        begin
-          ActiveWin := PX11UInt(PropData)^;
-          if ActiveWin <> 0 then
-            Result := (X11ReadWindowPid(Dpy, ActiveWin, AtomPid) = PtrUInt(GetProcessID));
+      PropData := nil;
+      ActualType := 0;
+      ActualFormat := 0;
+      NItems := 0;
+      BytesAfter := 0;
+      if GX11FocusGetWindowProperty(Dpy, Root, AtomActive, 0, 1, 0, 0,
+           ActualType, ActualFormat, NItems, BytesAfter, PropData) = 0 then
+      begin
+        try
+          if (PropData <> nil) and (NItems >= 1) and (ActualFormat = 32) then
+          begin
+            ActiveWin := PX11UInt(PropData)^;
+            if ActiveWin <> 0 then
+              Result := (X11ReadWindowPid(Dpy, ActiveWin, AtomPid) = PtrUInt(GetProcessID));
+          end;
+        finally
+          if PropData <> nil then GX11FocusFree(PropData);
         end;
-      finally
-        if PropData <> nil then GX11FocusFree(PropData);
       end;
+    except
+      Result := False;
     end;
-  except
-    Result := False;
+  finally
+    GX11FocusCloseDisplay(Dpy);
   end;
-  GX11FocusCloseDisplay(Dpy);
 end;
 
 function ActivateX11OurProcessWindow: Boolean;
@@ -831,34 +995,37 @@ begin
   Dpy := GX11FocusOpenDisplay(nil);
   if Dpy = nil then Exit;
   try
-    Root := GX11FocusDefaultRootWindow(Dpy);
-    MyWin := X11FindOurProcessWindow(Dpy);
-    AtomActive := GX11FocusInternAtom(Dpy, '_NET_ACTIVE_WINDOW', 0);
-    if (Root <> 0) and (MyWin <> 0) and (AtomActive <> 0) then
-    begin
-      FillChar(Ev, SizeOf(Ev), 0);
-      Ev.EvType := X11_CLIENT_MESSAGE;
-      Ev.SendEvent := 1;
-      Ev.Display := Dpy;
-      Ev.Window := MyWin;
-      Ev.MessageType := AtomActive;
-      Ev.Format := 32;
-      // Source indication = 2 (pager/active request) so EWMH WMs honor activation during startup
-      Ev.DataL[0] := 2;
-      Ev.DataL[1] := 0;
-      Ev.DataL[2] := 0;
-      GX11FocusSendEvent(Dpy, Root, 0,
-        X11_SUBSTRUCTURE_REDIRECT_MASK or X11_SUBSTRUCTURE_NOTIFY_MASK, @Ev);
-      GX11FocusRaiseWindow(Dpy, MyWin);
-      if Assigned(GX11FocusSetInputFocus) then
-        GX11FocusSetInputFocus(Dpy, MyWin, X11_REVERT_TO_PARENT, 0);
-      GX11FocusFlush(Dpy);
-      Result := True;
+    try
+      Root := GX11FocusDefaultRootWindow(Dpy);
+      MyWin := X11FindOurProcessWindow(Dpy);
+      AtomActive := GX11FocusInternAtom(Dpy, '_NET_ACTIVE_WINDOW', 0);
+      if (Root <> 0) and (MyWin <> 0) and (AtomActive <> 0) then
+      begin
+        FillChar(Ev, SizeOf(Ev), 0);
+        Ev.EvType := X11_CLIENT_MESSAGE;
+        Ev.SendEvent := 1;
+        Ev.Display := Dpy;
+        Ev.Window := MyWin;
+        Ev.MessageType := AtomActive;
+        Ev.Format := 32;
+        // Source indication = 2 (pager/active request) so EWMH WMs honor activation during startup
+        Ev.DataL[0] := 2;
+        Ev.DataL[1] := 0;
+        Ev.DataL[2] := 0;
+        GX11FocusSendEvent(Dpy, Root, 0,
+          X11_SUBSTRUCTURE_REDIRECT_MASK or X11_SUBSTRUCTURE_NOTIFY_MASK, @Ev);
+        GX11FocusRaiseWindow(Dpy, MyWin);
+        if Assigned(GX11FocusSetInputFocus) then
+          GX11FocusSetInputFocus(Dpy, MyWin, X11_REVERT_TO_PARENT, 0);
+        GX11FocusFlush(Dpy);
+        Result := True;
+      end;
+    except
+      Result := False;
     end;
-  except
-    Result := False;
+  finally
+    GX11FocusCloseDisplay(Dpy);
   end;
-  GX11FocusCloseDisplay(Dpy);
 end;
 {$ENDIF}
 
@@ -953,13 +1120,13 @@ begin
   XdoExe := FindDefaultExecutablePath('xdotool');
   if XdoExe <> '' then
   begin
-    RunCommand(XdoExe, ['search', '--pid', PidStr, 'windowactivate'], OutStr, [poNoConsole]);
+    RunHostCommandCapture(XdoExe, ['search', '--pid', PidStr, 'windowactivate'], OutStr, 1500);
     Exit;
   end;
   WmctrlExe := FindDefaultExecutablePath('wmctrl');
   if WmctrlExe <> '' then
   begin
-    if RunCommand(WmctrlExe, ['-lp'], OutStr, [poNoConsole]) then
+    if RunHostCommandCapture(WmctrlExe, ['-lp'], OutStr, 1500) then
     begin
       SL := TStringList.Create;
       Tokens := TStringList.Create;
@@ -973,7 +1140,7 @@ begin
           WidHex := SplitCmdLineTokens(LineStr, Tokens);
           if (Tokens.Count >= 2) and (Tokens[1] = PidStr) and (WidHex <> '') then
           begin
-            RunCommand(WmctrlExe, ['-i', '-a', WidHex], OutStr, [poNoConsole]);
+            RunHostCommandCapture(WmctrlExe, ['-i', '-a', WidHex], OutStr, 1500);
             Break;
           end;
         end;
@@ -1098,17 +1265,17 @@ begin
     TargetWid := '';
     if Trim(aWindowTitle) <> '' then
     begin
-      if RunCommand(XdoExe, ['search', '--onlyvisible', '--name', Trim(aWindowTitle)], OutStr, [poNoConsole]) then
+      if RunHostCommandCapture(XdoExe, ['search', '--onlyvisible', '--name', Trim(aWindowTitle)], OutStr, 1500) then
         TargetWid := LastNonEmptyLine(OutStr);
     end;
     if TargetWid = '' then
     begin
-      if RunCommand(XdoExe, ['search', '--onlyvisible', '--pid', PidStr], OutStr, [poNoConsole]) then
+      if RunHostCommandCapture(XdoExe, ['search', '--onlyvisible', '--pid', PidStr], OutStr, 1500) then
         TargetWid := LastNonEmptyLine(OutStr);
     end;
     if TargetWid <> '' then
     begin
-      RunCommand(XdoExe, ['windowraise', TargetWid, 'windowactivate', TargetWid, 'windowfocus', TargetWid], OutStr, [poNoConsole]);
+      RunHostCommandCapture(XdoExe, ['windowraise', TargetWid, 'windowactivate', TargetWid, 'windowfocus', TargetWid], OutStr, 1500);
       Exit;
     end;
   end;
@@ -1116,7 +1283,7 @@ begin
   WmctrlExe := FindDefaultExecutablePath('wmctrl');
   if WmctrlExe <> '' then
   begin
-    if RunCommand(WmctrlExe, ['-lp'], OutStr, [poNoConsole]) then
+    if RunHostCommandCapture(WmctrlExe, ['-lp'], OutStr, 1500) then
     begin
       TargetWid := '';
       SL := TStringList.Create;
@@ -1141,7 +1308,7 @@ begin
         SL.Free;
       end;
       if TargetWid <> '' then
-        RunCommand(WmctrlExe, ['-i', '-a', TargetWid], OutStr, [poNoConsole]);
+        RunHostCommandCapture(WmctrlExe, ['-i', '-a', TargetWid], OutStr, 1500);
     end;
   end;
 end;
@@ -1847,6 +2014,7 @@ begin
               KillProc.Executable := 'flatpak';
               KillProc.Parameters.Add('kill');
               KillProc.Parameters.Add(FlatpakAppId);
+              SanitizeAppImageChildEnvironment(KillProc);
               KillProc.Options := [poWaitOnExit, poNoConsole];
               KillProc.Execute;
             except
@@ -1871,6 +2039,7 @@ begin
         KillProc.Parameters.Add('-TERM');
         KillProc.Parameters.Add('-P');
         KillProc.Parameters.Add(IntToStr(Proc.ProcessID));
+        SanitizeAppImageChildEnvironment(KillProc);
         KillProc.Options := [poWaitOnExit, poNoConsole];
         KillProc.Execute;
       except
@@ -1887,6 +2056,7 @@ begin
           KillProc.Executable := 'kill';
           KillProc.Parameters.Add('-9');
           KillProc.Parameters.Add(IntToStr(Proc.ProcessID));
+          SanitizeAppImageChildEnvironment(KillProc);
           KillProc.Options := [poWaitOnExit, poNoConsole];
           KillProc.Execute;
         except
@@ -2209,7 +2379,7 @@ begin
   XdoExe := FindDefaultExecutablePath('xdotool');
   if XdoExe <> '' then
   begin
-    if RunCommand(XdoExe, ['getactivewindow'], OutStr, [poNoConsole]) then
+    if RunHostCommandCapture(XdoExe, ['getactivewindow'], OutStr, 1500) then
       Result := Trim(OutStr);
   end;
 end;
@@ -2266,6 +2436,7 @@ begin
         Proc.Parameters.Add('windowactivate');
         Proc.Parameters.Add('--sync');
         Proc.Parameters.Add(WinRef);
+        SanitizeAppImageChildEnvironment(Proc);
         Proc.Options := [poWaitOnExit, poNoConsole];
         Proc.Execute;
       except
@@ -2343,6 +2514,7 @@ end;
         Proc.Executable := BinPath;
         for K := 0 to High(Args) do
           Proc.Parameters.Add(Args[K]);
+        SanitizeAppImageChildEnvironment(Proc);
         Proc.Options := [poWaitOnExit, poNoConsole];
         Proc.Execute;
         Result := Proc.ExitStatus = 0;
@@ -2700,6 +2872,391 @@ begin
 end;
 {$ENDIF}
 
+{$IFDEF WINDOWS}
+const
+  WIN_QDC_ALL_PATHS = 1;
+  WIN_DISPLAYCONFIG_PATH_ACTIVE = 1;
+  WIN_DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME = 2;
+  WIN_ERROR_INSUFFICIENT_BUFFER = 122;
+
+{$PUSH}
+{$PACKRECORDS C}
+type
+  TWinLuid = record
+    LowPart: DWORD;
+    HighPart: LongInt;
+  end;
+  TWinDisplayConfigRational = record
+    Numerator: DWORD;
+    Denominator: DWORD;
+  end;
+  TWinDisplayConfigPathSourceInfo = record
+    adapterId: TWinLuid;
+    id: DWORD;
+    modeInfoIdx: DWORD;
+    statusFlags: DWORD;
+  end;
+  TWinDisplayConfigPathTargetInfo = record
+    adapterId: TWinLuid;
+    id: DWORD;
+    modeInfoIdx: DWORD;
+    outputTechnology: DWORD;
+    rotation: DWORD;
+    scaling: DWORD;
+    refreshRate: TWinDisplayConfigRational;
+    scanLineOrdering: DWORD;
+    targetAvailable: BOOL;
+    statusFlags: DWORD;
+  end;
+  TWinDisplayConfigPathInfo = record
+    sourceInfo: TWinDisplayConfigPathSourceInfo;
+    targetInfo: TWinDisplayConfigPathTargetInfo;
+    flags: DWORD;
+  end;
+  TWinDisplayConfigModeInfo = record
+    infoType: DWORD;
+    id: DWORD;
+    adapterId: TWinLuid;
+    payload: array[0..47] of Byte;
+  end;
+  TWinDisplayConfigDeviceInfoHeader = record
+    infoType: DWORD;
+    size: DWORD;
+    adapterId: TWinLuid;
+    id: DWORD;
+  end;
+  TWinDisplayConfigTargetDeviceName = record
+    header: TWinDisplayConfigDeviceInfoHeader;
+    flags: DWORD;
+    outputTechnology: DWORD;
+    edidManufactureId: Word;
+    edidProductCodeId: Word;
+    connectorInstance: DWORD;
+    monitorFriendlyDeviceName: array[0..63] of WideChar;
+    monitorDevicePath: array[0..127] of WideChar;
+  end;
+{$POP}
+
+type
+  TGetDisplayConfigBufferSizesFn = function(flags: DWORD; var numPathArrayElements, numModeInfoArrayElements: DWORD): LongInt; stdcall;
+  TQueryDisplayConfigFn = function(flags: DWORD; var numPathArrayElements: DWORD; pathArray: Pointer; var numModeInfoArrayElements: DWORD; modeInfoArray: Pointer; currentTopologyId: Pointer): LongInt; stdcall;
+  TDisplayConfigGetDeviceInfoFn = function(requestPacket: Pointer): LongInt; stdcall;
+
+function WinOutputTechToTag(aTech: DWORD; out aIsInternal: Boolean): string;
+begin
+  aIsInternal := (aTech = $80000000) or (aTech = 6) or (aTech = 11) or (aTech = 13);
+  if aIsInternal then Exit('INTERNAL');
+  case aTech of
+    5:  Result := 'HDMI';
+    10: Result := 'DP';
+    4:  Result := 'DVI';
+    0:  Result := 'VGA';
+    15: Result := 'WIRELESS';
+    else Result := 'DISPLAY';
+  end;
+end;
+
+function EnumerateDisplayOutputs: TDisplayOutputArray;
+var
+  User32: THandle;
+  GetSizesFn: TGetDisplayConfigBufferSizesFn;
+  QueryFn: TQueryDisplayConfigFn;
+  GetInfoFn: TDisplayConfigGetDeviceInfoFn;
+  NumPaths, NumModes: DWORD;
+  Paths: array of TWinDisplayConfigPathInfo;
+  Modes: array of TWinDisplayConfigModeInfo;
+  Res: LongInt;
+  I, J, FoundIdx, Retry: Integer;
+  DevName: TWinDisplayConfigTargetDeviceName;
+  TechTag, Friendly, StableId, NiceLabel: string;
+  IsInt, IsAct, IsAvail: Boolean;
+  SeenAdapLow, SeenTargetId: array of DWORD;
+  SeenAdapHigh: array of LongInt;
+  SeenActive, SeenAvail: array of Boolean;
+  SeenTech: array of DWORD;
+  SeenCount: Integer;
+begin
+  SetLength(Result, 0);
+  User32 := GetModuleHandle('user32.dll');
+  if User32 = 0 then Exit;
+  Pointer(GetSizesFn) := GetProcAddress(User32, 'GetDisplayConfigBufferSizes');
+  Pointer(QueryFn) := GetProcAddress(User32, 'QueryDisplayConfig');
+  Pointer(GetInfoFn) := GetProcAddress(User32, 'DisplayConfigGetDeviceInfo');
+  if (not Assigned(GetSizesFn)) or (not Assigned(QueryFn)) or (not Assigned(GetInfoFn)) then Exit;
+
+  NumPaths := 0;
+  NumModes := 0;
+  Res := -1;
+  for Retry := 0 to 2 do
+  begin
+    if GetSizesFn(WIN_QDC_ALL_PATHS, NumPaths, NumModes) <> 0 then Exit;
+    if NumPaths = 0 then Exit;
+    SetLength(Paths, NumPaths);
+    if NumModes > 0 then SetLength(Modes, NumModes) else SetLength(Modes, 1);
+    Res := QueryFn(WIN_QDC_ALL_PATHS, NumPaths, @Paths[0], NumModes, @Modes[0], nil);
+    if Res = 0 then Break;
+    if Res <> WIN_ERROR_INSUFFICIENT_BUFFER then Exit;
+  end;
+  if Res <> 0 then Exit;
+
+  SeenCount := 0;
+  SetLength(SeenAdapLow, 0);
+  SetLength(SeenAdapHigh, 0);
+  SetLength(SeenTargetId, 0);
+  SetLength(SeenActive, 0);
+  SetLength(SeenAvail, 0);
+  SetLength(SeenTech, 0);
+
+  for I := 0 to Integer(NumPaths) - 1 do
+  begin
+    FoundIdx := -1;
+    for J := 0 to SeenCount - 1 do
+    begin
+      if (SeenAdapLow[J] = Paths[I].targetInfo.adapterId.LowPart) and
+         (SeenAdapHigh[J] = Paths[I].targetInfo.adapterId.HighPart) and
+         (SeenTargetId[J] = Paths[I].targetInfo.id) then
+      begin
+        FoundIdx := J;
+        Break;
+      end;
+    end;
+    IsAct := (Paths[I].flags and WIN_DISPLAYCONFIG_PATH_ACTIVE) <> 0;
+    IsAvail := Paths[I].targetInfo.targetAvailable;
+    if FoundIdx < 0 then
+    begin
+      FoundIdx := SeenCount;
+      Inc(SeenCount);
+      SetLength(SeenAdapLow, SeenCount);
+      SetLength(SeenAdapHigh, SeenCount);
+      SetLength(SeenTargetId, SeenCount);
+      SetLength(SeenActive, SeenCount);
+      SetLength(SeenAvail, SeenCount);
+      SetLength(SeenTech, SeenCount);
+      SeenAdapLow[FoundIdx] := Paths[I].targetInfo.adapterId.LowPart;
+      SeenAdapHigh[FoundIdx] := Paths[I].targetInfo.adapterId.HighPart;
+      SeenTargetId[FoundIdx] := Paths[I].targetInfo.id;
+      SeenActive[FoundIdx] := IsAct;
+      SeenAvail[FoundIdx] := IsAvail;
+      SeenTech[FoundIdx] := Paths[I].targetInfo.outputTechnology;
+    end
+    else
+    begin
+      if IsAct then SeenActive[FoundIdx] := True;
+      if IsAvail then SeenAvail[FoundIdx] := True;
+    end;
+  end;
+
+  for I := 0 to SeenCount - 1 do
+  begin
+    FillChar(DevName, SizeOf(DevName), 0);
+    DevName.header.infoType := WIN_DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+    DevName.header.size := SizeOf(DevName);
+    DevName.header.adapterId.LowPart := SeenAdapLow[I];
+    DevName.header.adapterId.HighPart := SeenAdapHigh[I];
+    DevName.header.id := SeenTargetId[I];
+    Friendly := '';
+    if GetInfoFn(@DevName) = 0 then
+    begin
+      Friendly := Trim(UTF8Encode(WideString(PWideChar(@DevName.monitorFriendlyDeviceName[0]))));
+      if DevName.outputTechnology <> 0 then
+        SeenTech[I] := DevName.outputTechnology;
+    end;
+    if (not SeenActive[I]) and (not SeenAvail[I]) and (Friendly = '') then Continue;
+
+    TechTag := WinOutputTechToTag(SeenTech[I], IsInt);
+    if Friendly <> '' then
+    begin
+      StableId := TechTag + ':' + Friendly;
+      NiceLabel := TechTag + ' - ' + Friendly;
+    end
+    else if IsInt then
+    begin
+      StableId := 'INTERNAL:Built-in';
+      NiceLabel := 'INTERNAL - Built-in Display';
+    end
+    else
+    begin
+      StableId := TechTag + '#' + IntToStr(DevName.connectorInstance);
+      NiceLabel := TechTag + ' #' + IntToStr(DevName.connectorInstance + 1);
+    end;
+
+    FoundIdx := -1;
+    for J := 0 to High(Result) do
+      if LowerCase(Result[J].Id) = LowerCase(StableId) then
+      begin
+        FoundIdx := J;
+        Break;
+      end;
+    if FoundIdx >= 0 then
+    begin
+      if SeenAvail[I] or SeenActive[I] then Result[FoundIdx].IsConnected := True;
+      if SeenActive[I] and SeenAvail[I] then Result[FoundIdx].IsPoweredOn := True;
+      Continue;
+    end;
+
+    J := Length(Result);
+    SetLength(Result, J + 1);
+    Result[J].Id := StableId;
+    Result[J].LabelText := NiceLabel;
+    Result[J].IsInternal := IsInt;
+    Result[J].IsConnected := SeenAvail[I] or SeenActive[I];
+    Result[J].IsPoweredOn := SeenActive[I] and SeenAvail[I];
+  end;
+end;
+{$ELSE}
+function ReadSysfsLineSmall(const aPath: string): string;
+var
+  SL: TStringList;
+begin
+  Result := '';
+  if not FileExists(aPath) then Exit;
+  SL := TStringList.Create;
+  try
+    try
+      SL.LoadFromFile(aPath);
+      if SL.Count > 0 then Result := Trim(SL[0]);
+    except
+      Result := '';
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+function ReadEdidMonitorName(const aEdidPath: string): string;
+var
+  FS: TFileStream;
+  Buf: array[0..127] of Byte;
+  N, Off, K: Integer;
+  NameStr: string;
+  B: Byte;
+begin
+  Result := '';
+  if not FileExists(aEdidPath) then Exit;
+  try
+    FS := TFileStream.Create(aEdidPath, fmOpenRead or fmShareDenyNone);
+    try
+      FillChar(Buf, SizeOf(Buf), 0);
+      N := FS.Read(Buf[0], 128);
+      if N < 128 then Exit;
+      // Validate standard 8-byte EDID header: 00 FF FF FF FF FF FF 00
+      if (Buf[0] <> $00) or (Buf[1] <> $FF) or (Buf[2] <> $FF) or (Buf[3] <> $FF) or
+         (Buf[4] <> $FF) or (Buf[5] <> $FF) or (Buf[6] <> $FF) or (Buf[7] <> $00) then Exit;
+      for K := 0 to 3 do
+      begin
+        Off := 54 + K * 18;
+        if (Buf[Off] = 0) and (Buf[Off + 1] = 0) and (Buf[Off + 2] = 0) and (Buf[Off + 3] = $FC) then
+        begin
+          NameStr := '';
+          for N := 5 to 17 do
+          begin
+            B := Buf[Off + N];
+            if (B = $0A) or (B = 0) then Break;
+            if (B >= 32) and (B <= 126) then
+              NameStr := NameStr + Chr(B);
+          end;
+          Result := Trim(NameStr);
+          if Result <> '' then Exit;
+        end;
+      end;
+    finally
+      FS.Free;
+    end;
+  except
+    Result := '';
+  end;
+end;
+
+function EnumerateDisplayOutputs: TDisplayOutputArray;
+var
+  SR: TSearchRec;
+  DirPath, EntryName, ConnId, LowConn, StatusStr, DpmsStr, EnStr, MonName: string;
+  DashPos, J: Integer;
+  IsInt, IsConn, IsOn: Boolean;
+begin
+  SetLength(Result, 0);
+  if FindFirst('/sys/class/drm/card*-*', faAnyFile, SR) = 0 then
+  try
+    repeat
+      EntryName := SR.Name;
+      if (EntryName = '.') or (EntryName = '..') then Continue;
+      DashPos := Pos('-', EntryName);
+      if DashPos <= 0 then Continue;
+      ConnId := Copy(EntryName, DashPos + 1, Length(EntryName));
+      LowConn := LowerCase(ConnId);
+      if (ConnId = '') or (Pos('writeback', LowConn) = 1) then Continue;
+
+      DirPath := '/sys/class/drm/' + EntryName;
+      StatusStr := LowerCase(ReadSysfsLineSmall(DirPath + '/status'));
+      DpmsStr := LowerCase(ReadSysfsLineSmall(DirPath + '/dpms'));
+      EnStr := LowerCase(ReadSysfsLineSmall(DirPath + '/enabled'));
+
+      IsInt := (Pos('edp', LowConn) = 1) or (Pos('lvds', LowConn) = 1) or (Pos('dsi', LowConn) = 1);
+      IsConn := (StatusStr = 'connected');
+      IsOn := IsConn and
+              ((DpmsStr = '') or (DpmsStr = 'on')) and
+              ((EnStr = '') or (EnStr = 'enabled'));
+
+      MonName := '';
+      if IsConn then
+        MonName := ReadEdidMonitorName(DirPath + '/edid');
+
+      J := Length(Result);
+      SetLength(Result, J + 1);
+      Result[J].Id := ConnId;
+      if MonName <> '' then
+        Result[J].LabelText := ConnId + ' (' + MonName + ')'
+      else
+        Result[J].LabelText := ConnId;
+      Result[J].IsInternal := IsInt;
+      Result[J].IsConnected := IsConn;
+      Result[J].IsPoweredOn := IsOn;
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+end;
+{$ENDIF}
+
+function IsDisplayOutputPoweredOn(const aOutputId: string; out aMatched: Boolean): Boolean;
+var
+  Outputs: TDisplayOutputArray;
+  TargetLow: string;
+  I: Integer;
+begin
+  Result := False;
+  aMatched := False;
+  Outputs := EnumerateDisplayOutputs;
+  if Length(Outputs) = 0 then Exit;
+
+  TargetLow := LowerCase(Trim(aOutputId));
+  if TargetLow = '' then
+  begin
+    // Auto mode: true while ANY detected display is powered on
+    aMatched := True;
+    for I := 0 to High(Outputs) do
+      if Outputs[I].IsPoweredOn then Exit(True);
+    Exit(False);
+  end;
+
+  if TargetLow = 'cec' then
+  begin
+    // HDMI-CEC only mode: OS display polling does not trigger suspend
+    aMatched := False;
+    Exit(True);
+  end;
+
+  // Specific output requested (e.g. HDMI-A-1, eDP-1, HDMI:LG TV):
+  // OS probing works (Length(Outputs) > 0), so if the target vanished (HPD dropped) it is OFF.
+  aMatched := True;
+  for I := 0 to High(Outputs) do
+  begin
+    if LowerCase(Trim(Outputs[I].Id)) = TargetLow then
+      Exit(Outputs[I].IsPoweredOn);
+  end;
+  Result := False;
+end;
+
 function ExecuteSystemPower(aAction: TPowerAction): Boolean;
 {$IFDEF WINDOWS}
 type
@@ -2758,7 +3315,39 @@ end;
 {$ELSE}
 var
   Proc: TProcess;
-  PowerBin, Verb: string;
+  PowerBin, FallbackBin, Verb: string;
+  WaitMs: Integer;
+
+  function TryRunPowerVerb(const aBin, aVerb: string): Boolean;
+  begin
+    Result := False;
+    if aBin = '' then Exit;
+    Proc := TProcess.Create(nil);
+    try
+      try
+        Proc.Executable := aBin;
+        Proc.Parameters.Add(aVerb);
+        SanitizeAppImageChildEnvironment(Proc);
+        Proc.Options := [poNoConsole];
+        Proc.Execute;
+        WaitMs := 0;
+        while Proc.Running and (WaitMs < 4000) do
+        begin
+          Sleep(25);
+          Inc(WaitMs, 25);
+        end;
+        if not Proc.Running then
+          Result := (Proc.ExitStatus = 0)
+        else
+          Result := True;
+      except
+        Result := False;
+      end;
+    finally
+      Proc.Free;
+    end;
+  end;
+
 begin
   Result := False;
   if aAction = paCloseApp then Exit(True);
@@ -2776,21 +3365,12 @@ begin
   if PowerBin = '' then
     PowerBin := 'systemctl';
 
-  Proc := TProcess.Create(nil);
-  try
-    try
-      Proc.Executable := PowerBin;
-      Proc.Parameters.Add(Verb);
-      SanitizeAppImageChildEnvironment(Proc);
-      Proc.Options := [poNoConsole];
-      Proc.Execute;
-      Result := True;
-    except
-      // Fail gracefully on non-systemd distributions or restricted environments
-      Result := False;
-    end;
-  finally
-    Proc.Free;
+  Result := TryRunPowerVerb(PowerBin, Verb);
+  if (not Result) and (Pos('loginctl', LowerCase(PowerBin)) = 0) then
+  begin
+    FallbackBin := FindDefaultExecutablePath('loginctl');
+    if FallbackBin <> '' then
+      Result := TryRunPowerVerb(FallbackBin, Verb);
   end;
 end;
 {$ENDIF}

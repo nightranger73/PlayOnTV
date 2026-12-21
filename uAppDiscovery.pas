@@ -441,6 +441,14 @@ end;
     end;
   end;
 
+  function ReadDesktopBool(Ini: TIniFile; const Key: string): Boolean;
+  var
+    V: string;
+  begin
+    V := LowerCase(Trim(Ini.ReadString('Desktop Entry', Key, '')));
+    Result := (V = 'true') or (V = '1');
+  end;
+
   procedure ScanLinuxBrowsersDir(const DirPath, DefDesktop: string);
   var
     SR: TSearchRec;
@@ -451,23 +459,27 @@ end;
     if FindFirst(IncludeTrailingPathDelimiter(DirPath) + '*.desktop', faAnyFile, SR) = 0 then
     try
       repeat
+        if (SR.Attr and faDirectory) <> 0 then Continue;
         FullPath := IncludeTrailingPathDelimiter(DirPath) + SR.Name;
-        Ini := TIniFile.Create(FullPath);
         try
-          if Ini.ReadBool('Desktop Entry', 'NoDisplay', False) then Continue;
-          if Ini.ReadBool('Desktop Entry', 'Hidden', False) then Continue;
-          if Ini.ReadString('Desktop Entry', 'Type', '') <> 'Application' then Continue;
-          CatVal := LowerCase(Ini.ReadString('Desktop Entry', 'Categories', ''));
-          if Pos('webbrowser', CatVal) = 0 then Continue;
+          Ini := TIniFile.Create(FullPath);
+          try
+            if ReadDesktopBool(Ini, 'NoDisplay') or ReadDesktopBool(Ini, 'Hidden') then Continue;
+            if Ini.ReadString('Desktop Entry', 'Type', '') <> 'Application' then Continue;
+            CatVal := LowerCase(Ini.ReadString('Desktop Entry', 'Categories', ''));
+            if Pos('webbrowser', CatVal) = 0 then Continue;
 
-          BName := Trim(Ini.ReadString('Desktop Entry', 'Name', ''));
-          RawExec := Trim(Ini.ReadString('Desktop Entry', 'Exec', ''));
-          if BName = '' then BName := ChangeFileExt(SR.Name, '');
-          CleanCmd := CleanDesktopExecForBrowser(RawExec);
-          if CleanCmd <> '' then
-            AddBrowser(BName, CleanCmd, (DefDesktop <> '') and (LowerCase(SR.Name) = DefDesktop));
-        finally
-          Ini.Free;
+            BName := Trim(Ini.ReadString('Desktop Entry', 'Name', ''));
+            RawExec := Trim(Ini.ReadString('Desktop Entry', 'Exec', ''));
+            if BName = '' then BName := ChangeFileExt(SR.Name, '');
+            CleanCmd := CleanDesktopExecForBrowser(RawExec);
+            if CleanCmd <> '' then
+              AddBrowser(BName, CleanCmd, (DefDesktop <> '') and (LowerCase(SR.Name) = DefDesktop));
+          finally
+            Ini.Free;
+          end;
+        except
+          // Ignore malformed or unreadable .desktop files
         end;
       until FindNext(SR) <> 0;
     finally
@@ -715,6 +727,7 @@ begin
         Proc.Options := [poNoConsole]
       else
         Proc.Options := [poWaitOnExit, poNoConsole];
+      SanitizeAppImageChildEnvironment(Proc);
       Proc.ShowWindow := swoHIDE;
       Proc.Execute;
 
@@ -790,25 +803,72 @@ begin
     SysUtils.DeleteFile(TmpFile);
 end;
 
+function DetectImageExtFromMagicBytes(const FilePath: string): string;
+var
+  FS: TFileStream;
+  Hdr: array[0..15] of Byte;
+  N: Integer;
+  HeadStr: string;
+begin
+  Result := '';
+  if not FileExists(FilePath) then Exit;
+  FillChar(Hdr, SizeOf(Hdr), 0);
+  try
+    FS := TFileStream.Create(FilePath, fmOpenRead or fmShareDenyNone);
+    try
+      N := FS.Read(Hdr[0], SizeOf(Hdr));
+    finally
+      FS.Free;
+    end;
+  except
+    Exit;
+  end;
+  if N < 4 then Exit;
+  if (N >= 8) and (Hdr[0] = $89) and (Hdr[1] = $50) and (Hdr[2] = $4E) and (Hdr[3] = $47) and
+     (Hdr[4] = $0D) and (Hdr[5] = $0A) and (Hdr[6] = $1A) and (Hdr[7] = $0A) then
+    Exit('.png');
+  if (Hdr[0] = $FF) and (Hdr[1] = $D8) and (Hdr[2] = $FF) then
+    Exit('.jpg');
+  if (Hdr[0] = $47) and (Hdr[1] = $49) and (Hdr[2] = $46) and (Hdr[3] = $38) then
+    Exit('.gif');
+  if (Hdr[0] = $42) and (Hdr[1] = $4D) then
+    Exit('.bmp');
+  if (Hdr[0] = $00) and (Hdr[1] = $00) and (Hdr[2] = $01) and (Hdr[3] = $00) then
+    Exit('.ico');
+  if (N >= 12) and (Hdr[0] = $52) and (Hdr[1] = $49) and (Hdr[2] = $46) and (Hdr[3] = $46) and
+     (Hdr[8] = $57) and (Hdr[9] = $45) and (Hdr[10] = $42) and (Hdr[11] = $50) then
+    Exit('.webp');
+  SetString(HeadStr, PAnsiChar(@Hdr[0]), N);
+  HeadStr := LowerCase(Trim(HeadStr));
+  if (Pos('<svg', HeadStr) > 0) or (Pos('<?xml', HeadStr) = 1) then
+    Exit('.svg');
+end;
+
 function FetchPWAIconForUrl(const SiteURL, CacheDir: string): string;
 var
   CleanURL, HTML, LowerHTML, Tag, RelVal, HrefVal, CandidateIcon, FallbackIcon, DomainPart: string;
   P1, P2, SearchPos, PHost: Integer;
-  Ext, OutFile: string;
+  Ext, TmpFile, OutFile: string;
 
   function TrySaveIconUrl(const IconURL: string): string;
   begin
     Result := '';
     if Trim(IconURL) = '' then Exit;
-    Ext := LowerCase(ExtractFileExt(IconURL));
-    if Pos('?', Ext) > 0 then Ext := Copy(Ext, 1, Pos('?', Ext) - 1);
-    if (Ext <> '.png') and (Ext <> '.ico') and (Ext <> '.svg') and (Ext <> '.jpg') and (Ext <> '.jpeg') then
-      Ext := '.png';
-    OutFile := IncludeTrailingPathDelimiter(CacheDir) + 'pwa_' + SimplePathHash(CleanURL) + Ext;
-    if DownloadUrlToFile(IconURL, OutFile, 8) and (FileUtil.FileSize(OutFile) > 64) then
-      Result := OutFile
-    else if FileExists(OutFile) then
-      SysUtils.DeleteFile(OutFile);
+    TmpFile := IncludeTrailingPathDelimiter(CacheDir) + 'pwa_' + SimplePathHash(CleanURL) + '.dl';
+    if DownloadUrlToFile(IconURL, TmpFile, 8) and (FileUtil.FileSize(TmpFile) > 64) then
+    begin
+      Ext := DetectImageExtFromMagicBytes(TmpFile);
+      if (Ext = '.png') or (Ext = '.ico') or (Ext = '.svg') or
+         (Ext = '.jpg') or (Ext = '.gif') or (Ext = '.bmp') then
+      begin
+        OutFile := IncludeTrailingPathDelimiter(CacheDir) + 'pwa_' + SimplePathHash(CleanURL) + Ext;
+        if FileExists(OutFile) then SysUtils.DeleteFile(OutFile);
+        if RenameFile(TmpFile, OutFile) then
+          Result := OutFile;
+      end;
+    end;
+    if FileExists(TmpFile) then
+      SysUtils.DeleteFile(TmpFile);
   end;
 
 begin
@@ -869,7 +929,7 @@ function StripDesktopExecPlaceholders(const RawExec: string; out Cmd, Args: stri
 var
   Parts: TStringList;
   I: Integer;
-  Tok: string;
+  Tok, LowTok, OutTok: string;
 begin
   Cmd := '';
   Args := '';
@@ -881,10 +941,20 @@ begin
     for I := 0 to Parts.Count - 1 do
     begin
       Tok := Parts[I];
+      LowTok := LowerCase(Tok);
       if (Length(Tok) = 2) and (Tok[1] = '%') then Continue;
-      if Cmd = '' then Cmd := Tok
-      else if Args = '' then Args := Tok
-      else Args := Args + ' ' + Tok;
+      if (LowTok = '@@') or (LowTok = '@@u') or (LowTok = '--file-forwarding') then Continue;
+      if Cmd = '' then
+        Cmd := Tok
+      else
+      begin
+        if (Pos(' ', Tok) > 0) and (Pos('"', Tok) = 0) then
+          OutTok := '"' + Tok + '"'
+        else
+          OutTok := Tok;
+        if Args = '' then Args := OutTok
+        else Args := Args + ' ' + OutTok;
+      end;
     end;
     Result := Cmd <> '';
   finally
@@ -1140,6 +1210,7 @@ begin
               Proc.Parameters.Add('-h'); Proc.Parameters.Add(IntToStr(TargetSize));
               Proc.Parameters.Add('-o'); Proc.Parameters.Add(TempPng);
               Proc.Parameters.Add(CleanPath);
+              SanitizeAppImageChildEnvironment(Proc);
               Proc.Options := [poWaitOnExit, poNoConsole];
               Proc.Execute;
             finally
@@ -1216,6 +1287,7 @@ begin
               Proc.Parameters.Add('-h'); Proc.Parameters.Add(IntToStr(TargetH));
               Proc.Parameters.Add('-o'); Proc.Parameters.Add(TempPng);
               Proc.Parameters.Add(CleanPath);
+              SanitizeAppImageChildEnvironment(Proc);
               Proc.Options := [poWaitOnExit, poNoConsole];
               Proc.Execute;
             finally
@@ -1626,8 +1698,11 @@ end;
 
 function DownloadCoverPreviewToTemp(const ImageUrl: string;
   ACancelFlag: PBoolean = nil): string;
+const
+  CACHE_EXTS: array[0..3] of string = ('.png', '.jpg', '.gif', '.bmp');
 var
-  CleanUrl, LowUrl, Ext, CacheDir, OutFile: string;
+  CleanUrl, LowUrl, BaseName, DetExt, CacheDir, TmpFile, OutFile: string;
+  K: Integer;
 begin
   Result := '';
   if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
@@ -1635,30 +1710,37 @@ begin
   LowUrl := LowerCase(CleanUrl);
   if (Pos('http://', LowUrl) <> 1) and (Pos('https://', LowUrl) <> 1) then Exit;
 
-  Ext := LowerCase(ExtractFileExt(CleanUrl));
-  if Pos('?', Ext) > 0 then Ext := Copy(Ext, 1, Pos('?', Ext) - 1);
-  if (Ext <> '.png') and (Ext <> '.jpg') and (Ext <> '.jpeg') then
-    Ext := '.jpg';
-
   CacheDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_cover_previews';
   ForceDirectories(CacheDir);
-  OutFile := IncludeTrailingPathDelimiter(CacheDir) + 'prev_' + SimplePathHash(CleanUrl) + Ext;
+  BaseName := IncludeTrailingPathDelimiter(CacheDir) + 'prev_' + SimplePathHash(CleanUrl);
 
-  if FileExists(OutFile) and (FileUtil.FileSize(OutFile) > 256) then
-    Exit(OutFile);
+  for K := 0 to High(CACHE_EXTS) do
+  begin
+    OutFile := BaseName + CACHE_EXTS[K];
+    if FileExists(OutFile) and (FileUtil.FileSize(OutFile) > 256) then
+      Exit(OutFile);
+  end;
 
-  if DownloadUrlToFile(CleanUrl, OutFile, 8, ACancelFlag) and
-     (FileUtil.FileSize(OutFile) > 256) and
-     VerifyPictureMagicBytes(OutFile, Ext) then
-    Result := OutFile
-  else if FileExists(OutFile) then
-    SysUtils.DeleteFile(OutFile);
+  TmpFile := BaseName + '.dl';
+  if DownloadUrlToFile(CleanUrl, TmpFile, 8, ACancelFlag) and (FileUtil.FileSize(TmpFile) > 256) then
+  begin
+    DetExt := DetectImageExtFromMagicBytes(TmpFile);
+    if (DetExt = '.png') or (DetExt = '.jpg') or (DetExt = '.gif') or (DetExt = '.bmp') then
+    begin
+      OutFile := BaseName + DetExt;
+      if FileExists(OutFile) then SysUtils.DeleteFile(OutFile);
+      if RenameFile(TmpFile, OutFile) then
+        Result := OutFile;
+    end;
+  end;
+  if FileExists(TmpFile) then
+    SysUtils.DeleteFile(TmpFile);
 end;
 
 function DownloadCoverImageToAssets(const ImageUrl, ItemHint: string;
   ACancelFlag: PBoolean = nil): string;
 var
-  CleanUrl, LowUrl, SafeHint, Ext, CoversDir, OutFile: string;
+  CleanUrl, LowUrl, SafeHint, DetExt, CoversDir, BaseName, TmpFile, OutFile: string;
   I: Integer;
 begin
   Result := '';
@@ -1676,24 +1758,24 @@ begin
   if Length(SafeHint) > 28 then SafeHint := Copy(SafeHint, 1, 28);
   if SafeHint = '' then SafeHint := 'cover';
 
-  Ext := LowerCase(ExtractFileExt(CleanUrl));
-  if Pos('?', Ext) > 0 then Ext := Copy(Ext, 1, Pos('?', Ext) - 1);
-  if (Ext <> '.png') and (Ext <> '.jpg') and (Ext <> '.jpeg') then
-    Ext := '.jpg';
-
   CoversDir := GetUserDataDir + 'assets' + PathDelim + 'covers';
   ForceDirectories(CoversDir);
-  OutFile := IncludeTrailingPathDelimiter(CoversDir) +
-    SafeHint + '_' + SimplePathHash(CleanUrl) + Ext;
+  BaseName := IncludeTrailingPathDelimiter(CoversDir) + SafeHint + '_' + SimplePathHash(CleanUrl);
+  TmpFile := BaseName + '.dl';
 
-  if DownloadUrlToFile(CleanUrl, OutFile, 12, ACancelFlag) and
-     (FileUtil.FileSize(OutFile) > 256) and
-     VerifyPictureMagicBytes(OutFile, Ext) then
+  if DownloadUrlToFile(CleanUrl, TmpFile, 12, ACancelFlag) and (FileUtil.FileSize(TmpFile) > 256) then
   begin
-    Result := 'assets/covers/' + ExtractFileName(OutFile);
-  end
-  else if FileExists(OutFile) then
-    SysUtils.DeleteFile(OutFile);
+    DetExt := DetectImageExtFromMagicBytes(TmpFile);
+    if (DetExt = '.png') or (DetExt = '.jpg') or (DetExt = '.gif') or (DetExt = '.bmp') then
+    begin
+      OutFile := BaseName + DetExt;
+      if FileExists(OutFile) then SysUtils.DeleteFile(OutFile);
+      if RenameFile(TmpFile, OutFile) then
+        Result := 'assets/covers/' + ExtractFileName(OutFile);
+    end;
+  end;
+  if FileExists(TmpFile) then
+    SysUtils.DeleteFile(TmpFile);
 end;
 
 procedure SortDiscoveredAppsAZ(var Apps: TDiscoveredAppArray);
@@ -1993,6 +2075,14 @@ var
     end;
   end;
 {$ELSE}
+  function ReadDesktopBool(Ini: TIniFile; const Key: string): Boolean;
+  var
+    V: string;
+  begin
+    V := LowerCase(Trim(Ini.ReadString('Desktop Entry', Key, '')));
+    Result := (V = 'true') or (V = '1');
+  end;
+
   procedure ScanLinuxDesktopDir(const DirPath: string);
   var
     SR: TSearchRec;
@@ -2003,19 +2093,24 @@ var
     if FindFirst(IncludeTrailingPathDelimiter(DirPath) + '*.desktop', faAnyFile, SR) = 0 then
     try
       repeat
+        if (SR.Attr and faDirectory) <> 0 then Continue;
         FullPath := IncludeTrailingPathDelimiter(DirPath) + SR.Name;
-        Ini := TIniFile.Create(FullPath);
         try
-          if Ini.ReadBool('Desktop Entry', 'NoDisplay', False) then Continue;
-          if Ini.ReadString('Desktop Entry', 'Type', '') <> 'Application' then Continue;
-          AppName := Ini.ReadString('Desktop Entry', 'Name', '');
-          RawExec := Ini.ReadString('Desktop Entry', 'Exec', '');
-          IconVal := Ini.ReadString('Desktop Entry', 'Icon', '');
-          CatVal := Ini.ReadString('Desktop Entry', 'Categories', 'App');
-          if (AppName <> '') and StripDesktopExecPlaceholders(RawExec, Cmd, Args) then
-            AddApp(AppName, Cmd, Args, ResolveLinuxIconPath(IconVal), FullPath, CatVal);
-        finally
-          Ini.Free;
+          Ini := TIniFile.Create(FullPath);
+          try
+            if ReadDesktopBool(Ini, 'NoDisplay') or ReadDesktopBool(Ini, 'Hidden') then Continue;
+            if Ini.ReadString('Desktop Entry', 'Type', '') <> 'Application' then Continue;
+            AppName := Ini.ReadString('Desktop Entry', 'Name', '');
+            RawExec := Ini.ReadString('Desktop Entry', 'Exec', '');
+            IconVal := Ini.ReadString('Desktop Entry', 'Icon', '');
+            CatVal := Ini.ReadString('Desktop Entry', 'Categories', 'App');
+            if (AppName <> '') and StripDesktopExecPlaceholders(RawExec, Cmd, Args) then
+              AddApp(AppName, Cmd, Args, ResolveLinuxIconPath(IconVal), FullPath, CatVal);
+          finally
+            Ini.Free;
+          end;
+        except
+          // Ignore malformed or unreadable .desktop files
         end;
       until FindNext(SR) <> 0;
     finally

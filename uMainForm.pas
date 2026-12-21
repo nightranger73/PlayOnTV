@@ -50,6 +50,9 @@ type
     FConfigFile: string;
     FInputMgr: TInputManager;
     FWallpaper: TPicture;
+    FCachedWallpaperBmp: TBitmap;
+    FCachedWpW: Integer;
+    FCachedWpH: Integer;
     FTileGlass1x1: TBitmap;
     FTileGlass2x1: TBitmap;
     FTileGlass1x2: TBitmap;
@@ -134,6 +137,13 @@ type
     FUpdateCheckThread: TUpdateCheckThread;
     FUpdateInfo: TUpdateCheckInfo;
     FHasUpdateNotice: Boolean;
+    FDispWatchArmed: Boolean;
+    FDispWatchOffSinceTick: QWord;
+    FDispWatchLastCheckTick: QWord;
+    FDispWatchCooldownUntilTick: QWord;
+    FLastClockTick: QWord;
+    FDispWatchTriggeredByCec: Boolean;
+    FDispWatchLastToastSec: Integer;
     function GetUiScale: Double;
     function Sc(aPx: Integer): Integer;
     function ScF(aFontPt: Integer): Integer;
@@ -191,6 +201,8 @@ type
     function FormatSleepTimerValue: string;
     procedure CycleSleepTimerPreset(Delta: Integer);
     procedure CancelSleepTimer;
+    procedure ResetDisplayOffWatcher(ACooldownMs: QWord);
+    procedure PollDisplayOffSuspend(NowTick: QWord);
     procedure ExecutePowerChoice(aIdx: Integer);
     procedure OpenTileContextMenu;
     procedure ExecuteContextChoice(aIdx: Integer);
@@ -271,9 +283,9 @@ var
   Dt, ScrollAlpha, ZoomAlpha, TargetZoom: Double;
   IsMoving, NeedRepaint: Boolean;
 begin
-  if (not Visible) or (WindowState = wsMinimized) or
+  if (not Visible) or (WindowState = wsMinimized) or (not Application.Active) or
      FPendingMinimize or IsEmbeddedModalActive or (Screen.ActiveForm <> Self) or
-     (Assigned(FInputMgr) and FInputMgr.ExternalAppRunning) then
+     (Assigned(FInputMgr) and (FInputMgr.ExternalAppRunning or FInputMgr.InputsSuspended)) then
   begin
     FLastAnimTick := GetTickCount64;
     Exit;
@@ -323,8 +335,9 @@ begin
   else
     FFocusZoom := TargetZoom;
 
-  // 3. Gentle breathing accent glow on the focused tile (throttled ~22fps when idle to keep CPU low)
-  if (not FFocusOnTabs) and (not FShowPowerOverlay) then
+  // 3. Gentle breathing accent glow on the focused tile (skip when context menu open or Android TV idle)
+  if (not FFocusOnTabs) and (not FShowPowerOverlay) and (not FShowContextMenu) and
+     (ActiveLayoutMode <> 'android-tv') then
   begin
     FGlowPhase := FGlowPhase + Dt * 2.4;
     if FGlowPhase > 2.0 * Pi then
@@ -587,6 +600,9 @@ begin
   end;
 
   FWallpaper := TPicture.Create;
+  FCachedWallpaperBmp := nil;
+  FCachedWpW := 0;
+  FCachedWpH := 0;
   ReloadWallpaper;
 
   // 62% opacity bitmaps for scalable Bento tiles (1x1, 2x1, 1x2, 2x2), header buttons, and overlays
@@ -703,6 +719,8 @@ begin
 
   // Prevent OS screensaver and display sleep while PlayOnTV is running (when enabled)
   SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+  FLastClockTick := GetTickCount64;
+  ResetDisplayOffWatcher(15000);
 
   Color := $120F0F;
   OnShow := @FormShow;
@@ -872,6 +890,7 @@ begin
   FreeAndNil(FUpdateCheckThread);
   FreeAndNil(FRunningProcess);
   FreeAndNil(FInputMgr);
+  FreeAndNil(FCachedWallpaperBmp);
   FreeAndNil(FWallpaper);
   FreeAndNil(FTileGlass1x1);
   FreeAndNil(FTileGlass2x1);
@@ -941,6 +960,9 @@ procedure TMainForm.ReloadWallpaper;
 var
   RelPath, Resolved: string;
 begin
+  FreeAndNil(FCachedWallpaperBmp);
+  FCachedWpW := 0;
+  FCachedWpH := 0;
   FWallpaper.Clear;
   RelPath := Trim(FConfig.Settings.WallpaperPath);
   if RelPath = '' then Exit;
@@ -951,6 +973,126 @@ begin
     FWallpaper.LoadFromFile(Resolved);
   except
     FWallpaper.Clear;
+  end;
+end;
+
+procedure TMainForm.ResetDisplayOffWatcher(ACooldownMs: QWord);
+begin
+  FDispWatchArmed := False;
+  FDispWatchOffSinceTick := 0;
+  FDispWatchLastCheckTick := 0;
+  FDispWatchTriggeredByCec := False;
+  FDispWatchLastToastSec := -1;
+  if ACooldownMs > 0 then
+    FDispWatchCooldownUntilTick := GetTickCount64 + ACooldownMs
+  else
+    FDispWatchCooldownUntilTick := 0;
+end;
+
+procedure TMainForm.PollDisplayOffSuspend(NowTick: QWord);
+var
+  OutId: string;
+  DelaySec, RemSec: Integer;
+  DelayMs, ElapsedMs: QWord;
+  IsOn, Matched: Boolean;
+begin
+  if (not Assigned(FConfig)) or (not FConfig.Settings.SuspendOnDisplayOff) then
+  begin
+    if FDispWatchArmed or (FDispWatchOffSinceTick > 0) or FDispWatchTriggeredByCec then
+      ResetDisplayOffWatcher(0);
+    Exit;
+  end;
+
+  if (FDispWatchCooldownUntilTick > 0) and (NowTick < FDispWatchCooldownUntilTick) then
+    Exit;
+
+  DelaySec := FConfig.Settings.SuspendDisplayDelaySec;
+  if DelaySec < 5 then DelaySec := 5;
+  DelayMs := QWord(DelaySec) * 1000;
+
+  // If HDMI-CEC TV standby triggered the countdown, do not let OS HPD state cancel it
+  // (many Smart TVs keep HDMI HPD active in Quick Start standby); only CEC power-on or user input cancels.
+  if FDispWatchTriggeredByCec and (FDispWatchOffSinceTick > 0) then
+  begin
+    ElapsedMs := NowTick - FDispWatchOffSinceTick;
+    if ElapsedMs >= DelayMs then
+    begin
+      LogDiag('INFO', 'Auto-suspending PC after HDMI-CEC TV standby');
+      FToastMsg := '';
+      ResetDisplayOffWatcher(25000);
+      PaintBoxUI.Invalidate;
+      ExecuteSystemPower(paSleep);
+      SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+      FLastClockTick := GetTickCount64;
+      ResetDisplayOffWatcher(25000);
+      Exit;
+    end;
+    RemSec := Integer((DelayMs - ElapsedMs + 999) div 1000);
+    if RemSec < 1 then RemSec := 1;
+    if RemSec <> FDispWatchLastToastSec then
+    begin
+      FDispWatchLastToastSec := RemSec;
+      ShowToast(I18n.Fmt('main.displaySuspendToast', ['sec', IntToStr(RemSec)]), False, 1800);
+      PaintBoxUI.Invalidate;
+    end;
+    Exit;
+  end;
+
+  OutId := Trim(FConfig.Settings.SuspendDisplayOutput);
+  if LowerCase(OutId) = 'cec' then Exit;
+
+  // Poll OS display power state every 2s when idle, every 1s during active countdown
+  if (FDispWatchOffSinceTick = 0) and (FDispWatchLastCheckTick > 0) and (NowTick - FDispWatchLastCheckTick < 2000) then
+    Exit;
+  FDispWatchLastCheckTick := NowTick;
+
+  IsOn := IsDisplayOutputPoweredOn(OutId, Matched);
+  if IsOn then
+  begin
+    FDispWatchArmed := True;
+    if FDispWatchOffSinceTick > 0 then
+    begin
+      FDispWatchOffSinceTick := 0;
+      FDispWatchLastToastSec := -1;
+      FToastMsg := '';
+      PaintBoxUI.Invalidate;
+    end;
+    Exit;
+  end;
+
+  // Only suspend after observing an ON -> OFF transition so booting with a disconnected display never loops
+  if not FDispWatchArmed then
+    Exit;
+
+  if FDispWatchOffSinceTick = 0 then
+  begin
+    FDispWatchOffSinceTick := NowTick;
+    FDispWatchTriggeredByCec := False;
+    FDispWatchLastToastSec := -1;
+    LogDiag('INFO', 'Watched display turned off (' + OutId + ', matched=' + BoolToStr(Matched, True) + '): starting auto-suspend countdown');
+  end;
+
+  ElapsedMs := NowTick - FDispWatchOffSinceTick;
+  if ElapsedMs >= DelayMs then
+  begin
+    LogDiag('INFO', 'Auto-suspending PC: watched display off (' + OutId + ')');
+    FToastMsg := '';
+    ResetDisplayOffWatcher(25000);
+    PaintBoxUI.Invalidate;
+    ExecuteSystemPower(paSleep);
+    SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+    FLastClockTick := GetTickCount64;
+    ResetDisplayOffWatcher(25000);
+    Exit;
+  end;
+
+  RemSec := Integer((DelayMs - ElapsedMs + 999) div 1000);
+  if RemSec < 1 then RemSec := 1;
+  if RemSec <> FDispWatchLastToastSec then
+  begin
+    FDispWatchLastToastSec := RemSec;
+    ShowToast(I18n.Fmt('main.displaySuspendToast', ['sec', IntToStr(RemSec)]), False, 1800);
+    PaintBoxUI.Invalidate;
   end;
 end;
 
@@ -966,6 +1108,14 @@ begin
   HandleActivateSignalIfPresent;
   NeedPaint := False;
   NowTick := GetTickCount64;
+
+  // Detect OS resume from standby (tick jump > 15s on 1s timer) to disarm display-off watcher and re-inhibit sleep
+  if (FLastClockTick > 0) and (NowTick > FLastClockTick) and (NowTick - FLastClockTick > 15000) then
+  begin
+    ResetDisplayOffWatcher(25000);
+    SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+  end;
+  FLastClockTick := NowTick;
 
   // Non-blocking startup GitHub Releases check (delayed 3s so launch stays instant)
   if (not FUpdateCheckStarted) and FConfig.Settings.AutoCheckUpdates and
@@ -1032,6 +1182,8 @@ begin
       NeedPaint := True;
     FLastTimerDispSec := RemSec;
   end;
+
+  PollDisplayOffSuspend(NowTick);
 
   if FConfig.Settings.ClockFormat24h then
     NowStr := FormatDateTime('hh:nn', Now)
@@ -1465,6 +1617,7 @@ begin
       ResetScrollAndFocusAnim(True);
       FConfig.SaveToFile(FConfigFile);
       SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+      ResetDisplayOffWatcher(5000);
       if FHasUpdateNotice and
          (NormalizeVersionStr(FConfig.Settings.SkippedUpdateVersion) = FUpdateInfo.LatestVersion) then
         FHasUpdateNotice := False;
@@ -1584,7 +1737,48 @@ var
   MovedItem: TLauncherItem;
   Placements: TBentoPlacementArray;
   LayoutModeStr: string;
+  NowTick: QWord;
 begin
+  if aAction = naCecTvStandby then
+  begin
+    if Assigned(FConfig) and FConfig.Settings.SuspendOnDisplayOff then
+    begin
+      NowTick := GetTickCount64;
+      if ((FDispWatchCooldownUntilTick = 0) or (NowTick >= FDispWatchCooldownUntilTick)) and (FDispWatchOffSinceTick = 0) then
+      begin
+        FDispWatchArmed := True;
+        FDispWatchOffSinceTick := NowTick;
+        FDispWatchTriggeredByCec := True;
+        FDispWatchLastToastSec := -1;
+        LogDiag('INFO', 'HDMI-CEC TV standby detected: starting auto-suspend countdown');
+        PollDisplayOffSuspend(NowTick);
+      end;
+    end;
+    Exit;
+  end;
+
+  if aAction = naCecTvPowerOn then
+  begin
+    if FDispWatchOffSinceTick > 0 then
+    begin
+      ResetDisplayOffWatcher(15000);
+      ShowToast(I18n.T('main.displaySuspendCancelled'), False, 3000);
+      PaintBoxUI.Invalidate;
+    end
+    else
+      FDispWatchArmed := True;
+    Exit;
+  end;
+
+  if FDispWatchOffSinceTick > 0 then
+  begin
+    ResetDisplayOffWatcher(30000);
+    PlaySfx(uskBack);
+    ShowToast(I18n.T('main.displaySuspendCancelled'), False, 3000);
+    PaintBoxUI.Invalidate;
+    if aAction = naBack then Exit;
+  end;
+
   if aAction = naKillExternalApp then
   begin
     KillRunningExternalApp;
@@ -1594,6 +1788,13 @@ begin
   if aAction = naReturnToLauncher then
   begin
     FinishExternalAppSession(True);
+    Exit;
+  end;
+
+  if FPendingMinimize then
+  begin
+    if (aAction = naBack) and (GetTickCount64 - FLaunchTick >= 1500) then
+      KillRunningExternalApp;
     Exit;
   end;
 
@@ -2122,6 +2323,7 @@ var
   Item: TLauncherItem;
   SigFile, VkSigFile: string;
 begin
+  if FPendingMinimize then Exit;
   if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= GetCurrentItemsCount) then Exit;
   Item := GetCurrentItem(FSelectedTileIndex);
 
@@ -2528,10 +2730,12 @@ begin
     else
       RestoreExternalForegroundWindow(PrevWinRef);
 
+    FVirtualKeyboardOpen := False;
     FInputMgr.PausePolling(False);
     if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
-      ProcessMonitorTimer.Enabled := True;
-    FVirtualKeyboardOpen := False;
+      ProcessMonitorTimer.Enabled := True
+    else
+      FinishExternalAppSession(True);
   end;
 end;
 
@@ -2576,6 +2780,7 @@ begin
       if IsWaylandSession then SendToBack;
       {$ENDIF}
       FQuickPanelOpen := False;
+      FInputMgr.PausePolling(False);
     end;
 
     if PanelRes = qprCloseActiveApp then
@@ -2584,13 +2789,15 @@ begin
       Exit;
     end;
 
-    RestoreExternalForegroundWindow(PrevWinRef);
-    FInputMgr.PausePolling(False);
     if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
+    begin
+      RestoreExternalForegroundWindow(PrevWinRef);
       ProcessMonitorTimer.Enabled := True;
-
-    if PanelRes = qprOpenVirtualKeyboard then
-      OpenExternalVirtualKeyboard;
+      if PanelRes = qprOpenVirtualKeyboard then
+        OpenExternalVirtualKeyboard;
+    end
+    else
+      FinishExternalAppSession(True);
   end
   else
   begin
@@ -2956,25 +3163,27 @@ end;
 procedure TMainForm.PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
-  W, H, I, Cols, TotalRows, StartX, StartY, TileSz, TileGp, TileW, TileH, ScrollPx, TileTop: Integer;
+  W, H, I, Cols, TotalRows, StartX, StartY, TileSz, TileGp, TileW, TileH, ScrollPx, TileTop, RailHitRight: Integer;
   OvlHalfW, OvlHalfH, OvlPad, OvlTopOff, OvlRowStep, OvlRowH: Integer;
   R, BoxR: TRect;
   Placements: TBentoPlacementArray;
   P: TBentoPlacement;
   LayoutModeStr: string;
 begin
+  if (Button <> mbLeft) and (Button <> mbRight) then Exit;
   W := PaintBoxUI.Width;
   H := PaintBoxUI.Height;
 
   if FPendingMinimize then
   begin
-    if GetTickCount64 - FLaunchTick >= 1500 then
+    if (Button = mbLeft) and (GetTickCount64 - FLaunchTick >= 1500) then
       KillRunningExternalApp;
     Exit;
   end;
 
   if FShowPowerOverlay then
   begin
+    if Button <> mbLeft then Exit;
     OvlHalfW := Sc(280);
     OvlHalfH := Sc(250);
     OvlPad := Sc(32);
@@ -2999,6 +3208,7 @@ begin
 
   if FShowContextMenu then
   begin
+    if Button <> mbLeft then Exit;
     if FContextHasTile then TotalRows := 6 else TotalRows := 3;
     OvlHalfW := Sc(260);
     OvlPad := Sc(28);
@@ -3030,6 +3240,7 @@ begin
 
   if FReorderMode then
   begin
+    if Button <> mbLeft then Exit;
     FReorderMode := False;
     PlaySfx(uskBack);
     PaintBoxUI.Invalidate;
@@ -3041,6 +3252,7 @@ begin
   // Header Row 1 hit-testing (badges, 3-mode layout switcher pill, Settings, Exit)
   if Y <= Sc(82) then
   begin
+    if Button <> mbLeft then Exit;
     if FHasUpdateNotice and PtInRect(FUpdateBadgeRect, Point(X, Y)) then
     begin
       PlaySfx(uskSelect);
@@ -3078,25 +3290,34 @@ begin
   // Side Rail mode: left icon rail (auto-expands with labels when focused)
   if LayoutModeStr = 'side-rail' then
   begin
-    for I := 0 to High(FTabRects) do
+    if FFocusOnTabs then
+      RailHitRight := Sc(18) + Sc(252)
+    else
+      RailHitRight := GetSideRailWidth;
+    if X <= RailHitRight then
     begin
-      if (FTabRects[I].Right > FTabRects[I].Left) and PtInRect(FTabRects[I], Point(X, Y)) then
+      if Button <> mbLeft then Exit;
+      for I := 0 to High(FTabRects) do
       begin
-        FActiveTabIndex := I;
-        SetLength(FSubmenuStack, 0);
-        FFocusOnTabs := False;
-        FSelectedTileIndex := 0;
-        FScrollRow := 0;
-        ResetScrollAndFocusAnim(True);
-        PlaySfx(uskTab);
-        PaintBoxUI.Invalidate;
+        if (FTabRects[I].Right > FTabRects[I].Left) and PtInRect(FTabRects[I], Point(X, Y)) then
+        begin
+          FActiveTabIndex := I;
+          SetLength(FSubmenuStack, 0);
+          FFocusOnTabs := False;
+          FSelectedTileIndex := 0;
+          FScrollRow := 0;
+          ResetScrollAndFocusAnim(True);
+          PlaySfx(uskTab);
+          PaintBoxUI.Invalidate;
+          Exit;
+        end;
+      end;
+      if FDesignMode and (FAddCatRect.Right > FAddCatRect.Left) and PtInRect(FAddCatRect, Point(X, Y)) then
+      begin
+        PlaySfx(uskSelect);
+        CreateNewCategoryPrompt;
         Exit;
       end;
-    end;
-    if FDesignMode and (FAddCatRect.Right > FAddCatRect.Left) and PtInRect(FAddCatRect, Point(X, Y)) then
-    begin
-      PlaySfx(uskSelect);
-      CreateNewCategoryPrompt;
       Exit;
     end;
   end
@@ -3161,6 +3382,7 @@ begin
   end
   else if Y <= Sc(144) then
   begin
+    if Button <> mbLeft then Exit;
     for I := 0 to High(FTabRects) do
     begin
       if (FTabRects[I].Right > FTabRects[I].Left) and PtInRect(FTabRects[I], Point(X, Y)) then
@@ -4150,7 +4372,19 @@ begin
   C.Brush.Color := $120F0F;
   C.FillRect(0, 0, W, H);
   if (FWallpaper.Width > 0) and (FWallpaper.Height > 0) then
-    C.StretchDraw(Rect(0, 0, W, H), FWallpaper.Graphic);
+  begin
+    if (FCachedWallpaperBmp = nil) or (FCachedWpW <> W) or (FCachedWpH <> H) then
+    begin
+      if FCachedWallpaperBmp = nil then
+        FCachedWallpaperBmp := TBitmap.Create;
+      FCachedWallpaperBmp.PixelFormat := pf32bit;
+      FCachedWallpaperBmp.SetSize(W, H);
+      FCachedWallpaperBmp.Canvas.StretchDraw(Rect(0, 0, W, H), FWallpaper.Graphic);
+      FCachedWpW := W;
+      FCachedWpH := H;
+    end;
+    C.Draw(0, 0, FCachedWallpaperBmp);
+  end;
 
   // 2. Top Header Row 1: App Title (+ Design / Update badges) on left, Status / Settings / Exit / Clock on right
   C.Font.Name := 'Outfit';
@@ -4513,7 +4747,6 @@ begin
     // 4. Resizable 10-foot Bento tile grid (used by both Bento and Side Rail modes)
     Cols := GetGridCols;
     VisRows := GetGridVisibleRows;
-    EnsureSelectedRowVisible;
     StartX := GetGridLeftX;
     StartY := GetGridStartY;
     ScrollPx := Round(FScrollOffsetY);

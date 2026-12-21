@@ -407,6 +407,7 @@ procedure TUpdate10FootForm.OnMouseUpdate(Sender: TObject; Button: TMouseButton;
 var
   I: Integer;
 begin
+  if Button <> mbLeft then Exit;
   for I := 0 to FBtnCount - 1 do
   begin
     if PtInRect(FBtnRects[I], Point(X, Y)) then

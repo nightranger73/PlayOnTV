@@ -31,7 +31,8 @@ type
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naToggleDesignMode, naContextMenu, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
-    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel
+    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel,
+    naCecTvStandby, naCecTvPowerOn
   );
 
   TOnNavActionEvent = procedure(Sender: TObject; aAction: TNavAction) of object;
@@ -80,13 +81,22 @@ type
     {$IFDEF WINDOWS}
     FLastWinMMScanTick: QWord;
     FActiveWinMMJoyId: Integer;
+    FWinMMHasCaps: Boolean;
+    FWinMMCapsFlags: DWORD;
+    FWinMMXMin, FWinMMXMax: DWORD;
+    FWinMMYMin, FWinMMYMax: DWORD;
+    FWinMMZMin, FWinMMZMax: DWORD;
+    FWinMMRMin, FWinMMRMax: DWORD;
+    FWinMMUMin, FWinMMUMax: DWORD;
     FWinHookSwallowedVK: array[0..255] of Boolean;
     {$ENDIF}
     FCECExe: string;
     FCECProc: TProcess;
     FCECBuffer: string;
+    FCECTried: Boolean;
     FLastCECTick: QWord;
     FLastCECKey: string;
+    FLastCecStandbyTick: QWord;
     FOnNavAction: TOnNavActionEvent;
     FOnDeviceChanged: TOnDeviceChangedEvent;
     FOnFocusGuardChanged: TOnFocusGuardEvent;
@@ -110,6 +120,7 @@ type
     FXGrabbedKinds: array[0..31] of Byte;
     FIrEvFDs: array[0..3] of cint;
     FIrEvCount: Integer;
+    FIrEvGrabbed: Boolean;
     {$ENDIF}
     {$IFDEF WINDOWS}
     procedure StartWinRemoteHook;
@@ -129,6 +140,7 @@ type
     procedure PollLinuxRemoteEvents;
     procedure OpenLinuxIRDevices;
     procedure CloseLinuxIRDevices;
+    procedure UpdateLinuxIRGrabState(aWantGrab: Boolean);
     procedure PollLinuxIRDevices;
     {$ENDIF}
     procedure InjectMouseMove(DX, DY: LongInt);
@@ -175,6 +187,9 @@ type
 
 implementation
 
+uses
+  uSystemPower;
+
 {$IFDEF WINDOWS}
 {$PUSH}
 {$PACKRECORDS C}
@@ -210,6 +225,18 @@ type
     dwReserved2: DWORD;
   end;
 
+  TWinJoyCapsA = record
+    wMid: Word;
+    wPid: Word;
+    szPname: array[0..31] of AnsiChar;
+    wXmin, wXmax, wYmin, wYmax, wZmin, wZmax: UINT;
+    wNumButtons, wPeriodMin, wPeriodMax: UINT;
+    wRmin, wRmax, wUmin, wUmax, wVmin, wVmax: UINT;
+    wCaps, wMaxAxes, wNumAxes, wMaxButtons: UINT;
+    szRegKey: array[0..31] of AnsiChar;
+    szOEMVxD: array[0..259] of AnsiChar;
+  end;
+
   TWinEmuMouseInput = record
     dx, dy: LongInt;
     mouseData, dwFlags, time: DWORD;
@@ -242,11 +269,15 @@ type
   TXInputGetStateFunc = function(dwUserIndex: DWORD; pState: Pointer): DWORD; stdcall;
   TWinJoyGetNumDevsFunc = function: UINT; stdcall;
   TWinJoyGetPosExFunc = function(uJoyID: UINT; pji: Pointer): DWORD; stdcall;
+  TWinJoyGetDevCapsAFunc = function(uJoyID: UINT; pjc: Pointer; cbjc: UINT): DWORD; stdcall;
   TWinHookProc = function(nCode: LongInt; wParam: WPARAM; lParam: LPARAM): LRESULT; stdcall;
 
 const
   WIN_JOY_RETURNALL = $000000FF;
   WIN_JOYERR_NOERROR = 0;
+  WIN_JOYCAPS_HASZ = $0001;
+  WIN_JOYCAPS_HASR = $0002;
+  WIN_JOYCAPS_HASU = $0004;
   WIN_GA_ROOT = 2;
   WIN_INPUT_MOUSE = 0;
   WIN_INPUT_KEYBOARD = 1;
@@ -282,6 +313,7 @@ var
   GWinMMLib: Windows.HMODULE = 0;
   GWinJoyGetNumDevs: TWinJoyGetNumDevsFunc = nil;
   GWinJoyGetPosEx: TWinJoyGetPosExFunc = nil;
+  GWinJoyGetDevCapsA: TWinJoyGetDevCapsAFunc = nil;
   GWinMMDisabled: Boolean = False;
   GWinRemoteHook: Windows.HHOOK = 0;
   GWinRemoteInputMgr: TInputManager = nil;
@@ -335,7 +367,25 @@ begin
   begin
     Pointer(GWinJoyGetNumDevs) := GetProcAddress(GWinMMLib, 'joyGetNumDevs');
     Pointer(GWinJoyGetPosEx) := GetProcAddress(GWinMMLib, 'joyGetPosEx');
+    Pointer(GWinJoyGetDevCapsA) := GetProcAddress(GWinMMLib, 'joyGetDevCapsA');
   end;
+end;
+
+function NormalizeWinMMAxis(Val, MinV, MaxV: DWORD): SmallInt;
+var
+  Span, Scaled: Int64;
+begin
+  if MaxV <= MinV then
+  begin
+    MinV := 0;
+    MaxV := 65535;
+  end;
+  Span := Int64(MaxV) - Int64(MinV);
+  if Span <= 0 then Exit(0);
+  Scaled := ((Int64(Val) - Int64(MinV)) * 65535) div Span - 32768;
+  if Scaled > 32767 then Scaled := 32767
+  else if Scaled < -32768 then Scaled := -32768;
+  Result := SmallInt(Scaled);
 end;
 
 function ClampNegSmallInt(V: SmallInt): SmallInt;
@@ -867,13 +917,30 @@ begin
 
     if IsRemoteDev then
     begin
-      FpIOCtl(FD, TIOCtlRequest(EVIOCGRAB), Pointer(PtrUInt(1)));
       FIrEvFDs[FIrEvCount] := FD;
       Inc(FIrEvCount);
     end
     else
       FpClose(FD);
   end;
+  FIrEvGrabbed := False;
+  UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused));
+end;
+
+procedure TInputManager.UpdateLinuxIRGrabState(aWantGrab: Boolean);
+var
+  I: Integer;
+begin
+  if FIrEvCount = 0 then
+  begin
+    FIrEvGrabbed := False;
+    Exit;
+  end;
+  if FIrEvGrabbed = aWantGrab then Exit;
+  for I := 0 to FIrEvCount - 1 do
+    if FIrEvFDs[I] >= 0 then
+      FpIOCtl(FIrEvFDs[I], TIOCtlRequest(EVIOCGRAB), Pointer(PtrUInt(Ord(aWantGrab))));
+  FIrEvGrabbed := aWantGrab;
 end;
 
 procedure TInputManager.CloseLinuxIRDevices;
@@ -884,12 +951,14 @@ begin
   begin
     if FIrEvFDs[I] >= 0 then
     begin
-      FpIOCtl(FIrEvFDs[I], TIOCtlRequest(EVIOCGRAB), nil);
+      if FIrEvGrabbed then
+        FpIOCtl(FIrEvFDs[I], TIOCtlRequest(EVIOCGRAB), nil);
       FpClose(FIrEvFDs[I]);
       FIrEvFDs[I] := -1;
     end;
   end;
   FIrEvCount := 0;
+  FIrEvGrabbed := False;
 end;
 
 procedure TInputManager.StartLinuxRemoteGrab;
@@ -963,9 +1032,8 @@ begin
   end
   else
   begin
-    // Wayland (or non-X11 Linux): grab detected IR / TV Remote evdev devices directly
-    if FRemoteMouseEnabled then
-      OpenLinuxIRDevices;
+    // Wayland (or non-X11 Linux): open detected IR / TV Remote evdev devices (grab synced dynamically)
+    OpenLinuxIRDevices;
   end;
 end;
 
@@ -994,15 +1062,19 @@ procedure TInputManager.PollLinuxIRDevices;
 var
   I: Integer;
   Ev: TLinuxInputEvent;
+  BytesRead: ssize_t;
+  Err: cint;
   NowTick: QWord;
 begin
   if FIrEvCount = 0 then Exit;
+  UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused));
   NowTick := GetTickCount64;
   Ev := Default(TLinuxInputEvent);
   for I := 0 to FIrEvCount - 1 do
   begin
     if FIrEvFDs[I] < 0 then Continue;
-    while FpRead(FIrEvFDs[I], Ev, SizeOf(Ev)) = SizeOf(Ev) do
+    BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
+    while BytesRead = SizeOf(Ev) do
     begin
       if (Ev.evtype = EV_KEY) and ((Ev.value = 1) or (Ev.value = 2)) then
       begin
@@ -1012,7 +1084,9 @@ begin
           begin
             FRemoteMouseEnabled := not FRemoteMouseEnabled;
             ResetRemoteMouseState;
+            UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused));
           end;
+          BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
           Continue;
         end;
         if (Ev.code = KEY_F9) or (Ev.code = KEY_OPTION) or (Ev.code = KEY_AUDIO) then
@@ -1020,12 +1094,17 @@ begin
           if Ev.value = 1 then FPendingRemoteAction := naQuickPanel;
           Continue;
         end;
-        if not FRemoteMouseEnabled then Continue;
+        if not FRemoteMouseEnabled then
+        begin
+          BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
+          Continue;
+        end;
 
         if FIsLauncherFocused then
         begin
           if (Ev.value = 1) and ((Ev.code = KEY_EXIT) or (Ev.code = KEY_STOP) or (Ev.code = KEY_HOMEPAGE) or (Ev.code = KEY_BLUE) or (Ev.code = KEY_F1)) then
             FPendingRemoteAction := naKillExternalApp;
+          BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
           Continue;
         end;
 
@@ -1049,6 +1128,18 @@ begin
           KEY_EXIT, KEY_STOP, KEY_HOMEPAGE, KEY_BLUE, KEY_F1:
             if Ev.value = 1 then FPendingRemoteAction := naKillExternalApp;
         end;
+      end;
+      BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
+    end;
+    if BytesRead < 0 then
+    begin
+      Err := fpgeterrno;
+      if (Err <> ESysEAGAIN) and (Err <> 11) then
+      begin
+        if FIrEvGrabbed then
+          FpIOCtl(FIrEvFDs[I], TIOCtlRequest(EVIOCGRAB), nil);
+        FpClose(FIrEvFDs[I]);
+        FIrEvFDs[I] := -1;
       end;
     end;
   end;
@@ -1283,6 +1374,7 @@ var
   KC: Byte;
   UCode: cuint16;
   WasGrabbed: Boolean;
+  PrevErrHandler: TXErrorHandlerProc;
 begin
   EnsureLinuxVirtualInput;
   if FXTestReady then
@@ -1305,15 +1397,24 @@ begin
     if KC <> 0 then
     begin
       WasGrabbed := IsX11KeycodeGrabbed(KC);
-      if WasGrabbed then
-        UngrabX11Keycode(KC);
-      GXTestFakeKey(FXDisplay, cuint(KC), Ord(IsDown), 0);
-      if WasGrabbed and Assigned(GXSync) then
-      begin
-        GXSync(FXDisplay, 0);
-        GrabX11Keycode(KC);
+      PrevErrHandler := nil;
+      if WasGrabbed and Assigned(GXSetErrorHandler) then
+        PrevErrHandler := GXSetErrorHandler(@PlayOnTVX11IgnoreError);
+      try
+        if WasGrabbed then
+          UngrabX11Keycode(KC);
+        GXTestFakeKey(FXDisplay, cuint(KC), Ord(IsDown), 0);
+        if WasGrabbed and Assigned(GXSync) then
+        begin
+          GXSync(FXDisplay, 0);
+          GrabX11Keycode(KC);
+          GXSync(FXDisplay, 0);
+        end;
+        GXFlush(FXDisplay);
+      finally
+        if WasGrabbed and Assigned(GXSetErrorHandler) then
+          GXSetErrorHandler(PrevErrHandler);
       end;
-      GXFlush(FXDisplay);
     end;
   end
   else if FUInputFD >= 0 then
@@ -1596,13 +1697,22 @@ begin
   {$IFDEF WINDOWS}
   FLastWinMMScanTick := 0;
   FActiveWinMMJoyId := -1;
+  FWinMMHasCaps := False;
+  FWinMMCapsFlags := 0;
+  FWinMMXMin := 0; FWinMMXMax := 65535;
+  FWinMMYMin := 0; FWinMMYMax := 65535;
+  FWinMMZMin := 0; FWinMMZMax := 65535;
+  FWinMMRMin := 0; FWinMMRMax := 65535;
+  FWinMMUMin := 0; FWinMMUMax := 65535;
   FillChar(FWinHookSwallowedVK, SizeOf(FWinHookSwallowedVK), 0);
   EnsureWinGamepadAPIs;
   {$ENDIF}
   FCECProc := nil;
   FCECBuffer := '';
+  FCECTried := False;
   FLastCECTick := 0;
   FLastCECKey := '';
+  FLastCecStandbyTick := 0;
 
   ExeDir := ExtractFilePath(ParamStr(0));
   {$IFDEF WINDOWS}
@@ -1632,12 +1742,11 @@ begin
   FillChar(FXGrabbedCodes, SizeOf(FXGrabbedCodes), 0);
   FillChar(FXGrabbedKinds, SizeOf(FXGrabbedKinds), 0);
   FIrEvCount := 0;
+  FIrEvGrabbed := False;
   FIrEvFDs[0] := -1; FIrEvFDs[1] := -1; FIrEvFDs[2] := -1; FIrEvFDs[3] := -1;
   FJoyFD := OpenFirstLinuxJoystick;
   FGamepadConnected := (FJoyFD >= 0);
   {$ENDIF}
-
-  StartCECIfAvailable;
 
   FPollTimer := TTimer.Create(nil);
   FPollTimer.Interval := 16;
@@ -1671,14 +1780,16 @@ procedure TInputManager.StartCECIfAvailable;
 begin
   if (FCECExe = '') or Assigned(FCECProc) or FModalPaused then Exit;
   if FInputsSuspended and (not (FExternalAppRunning and FExternalAppIsPWA)) then Exit;
+  FCECTried := True;
   FCECProc := TProcess.Create(nil);
   try
     FCECProc.Executable := FCECExe;
     FCECProc.Parameters.Add('-t');
     FCECProc.Parameters.Add('p');
     FCECProc.Parameters.Add('-d');
-    FCECProc.Parameters.Add('1');
-    FCECProc.Options := [poUsePipes, poNoConsole];
+    FCECProc.Parameters.Add('31');
+    SanitizeAppImageChildEnvironment(FCECProc);
+    FCECProc.Options := [poUsePipes, poStderrToOutPut, poNoConsole];
     FCECProc.Execute;
   except
     FreeAndNil(FCECProc);
@@ -1686,17 +1797,28 @@ begin
 end;
 
 procedure TInputManager.StopCEC;
+var
+  WaitCnt: Integer;
 begin
   if Assigned(FCECProc) then
   begin
     try
       if FCECProc.Running then
+      begin
         FCECProc.Terminate(0);
+        WaitCnt := 0;
+        while FCECProc.Running and (WaitCnt < 25) do
+        begin
+          Sleep(10);
+          Inc(WaitCnt);
+        end;
+      end;
     except
     end;
     FreeAndNil(FCECProc);
   end;
   FCECBuffer := '';
+  FCECTried := False;
 end;
 
 function TInputManager.GetHasCECRemote: Boolean;
@@ -1708,8 +1830,8 @@ procedure TInputManager.PollCECLines;
 var
   Avail: DWord;
   Buf: array[0..511] of Char;
-  BytesRead, P: Integer;
-  Line, LowLine: string;
+  BytesRead, P, PKey, PParen: Integer;
+  Line, LowLine, KeyName: string;
   NowTick: QWord;
   lAction: TNavAction;
 begin
@@ -1745,20 +1867,29 @@ begin
     Line := Trim(Copy(FCECBuffer, 1, P - 1));
     Delete(FCECBuffer, 1, P);
     LowLine := LowerCase(Line);
-    if Pos('key pressed:', LowLine) > 0 then
+    PKey := Pos('key pressed:', LowLine);
+    if PKey > 0 then
     begin
+      KeyName := Trim(Copy(LowLine, PKey + Length('key pressed:'), Length(LowLine)));
+      PParen := Pos('(', KeyName);
+      if PParen > 0 then
+        KeyName := Trim(Copy(KeyName, 1, PParen - 1));
+      PParen := Pos(',', KeyName);
+      if PParen > 0 then
+        KeyName := Trim(Copy(KeyName, 1, PParen - 1));
+
       NowTick := GetTickCount64;
       if FExternalAppRunning and FExternalAppIsPWA then
       begin
         // Do not inject synthetic mouse/click events onto PlayOnTV while the launch overlay is still foreground
         if FIsLauncherFocused then
         begin
-          if ((LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 160)) and
-             ((Pos('exit', LowLine) > 0) or (Pos('stop', LowLine) > 0) or
-              (Pos('home', LowLine) > 0) or (Pos('root menu', LowLine) > 0) or
-              (Pos('blue', LowLine) > 0) or (Pos('f1', LowLine) > 0)) then
+          if ((KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160)) and
+             ((KeyName = 'exit') or (KeyName = 'stop') or (KeyName = 'home') or
+              (KeyName = 'root menu') or (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
+              (KeyName = 'blue')) then
           begin
-            FLastCECKey := LowLine;
+            FLastCECKey := KeyName;
             FLastCECTick := NowTick;
             SetActiveMode(idmRemote);
             ReleaseAllEmulatedInputs;
@@ -1769,89 +1900,91 @@ begin
         else
         // In PWA / Built-in Mouse mode, allow responsive 60ms repeats for arrows & CH+/CH- scroll,
         // while keeping 160ms debounce on clicks, Virtual Keyboard, and Close buttons.
-        if (Pos('channel up', LowLine) > 0) or (Pos('page up', LowLine) > 0) then
+        if (KeyName = 'channel up') or (KeyName = 'page up') then
         begin
-          if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 75) then
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 75) then
           begin
-            FLastCECKey := LowLine;
+            FLastCECKey := KeyName;
             FLastCECTick := NowTick;
             SetActiveMode(idmRemote);
             HandleRemoteScroll(3);
           end;
         end
-        else if (Pos('channel down', LowLine) > 0) or (Pos('page down', LowLine) > 0) then
+        else if (KeyName = 'channel down') or (KeyName = 'page down') then
         begin
-          if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 75) then
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 75) then
           begin
-            FLastCECKey := LowLine;
+            FLastCECKey := KeyName;
             FLastCECTick := NowTick;
             SetActiveMode(idmRemote);
             HandleRemoteScroll(-3);
           end;
         end
-        else if Pos('volume up', LowLine) > 0 then
+        else if KeyName = 'volume up' then
         begin
-          if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
           begin
-            FLastCECKey := LowLine;
+            FLastCECKey := KeyName;
             FLastCECTick := NowTick;
             HandleRemoteVolume(True);
           end;
         end
-        else if Pos('volume down', LowLine) > 0 then
+        else if KeyName = 'volume down' then
         begin
-          if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
           begin
-            FLastCECKey := LowLine;
+            FLastCECKey := KeyName;
             FLastCECTick := NowTick;
             HandleRemoteVolume(False);
           end;
         end
-        else if (Pos('up', LowLine) > 0) or (Pos('down', LowLine) > 0) or
-                (Pos('left', LowLine) > 0) or (Pos('right', LowLine) > 0) then
+        else if (KeyName = 'up') or (KeyName = 'down') or
+                (KeyName = 'left') or (KeyName = 'right') then
         begin
-          if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 55) then
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 55) then
           begin
-            FLastCECKey := LowLine;
+            FLastCECKey := KeyName;
             FLastCECTick := NowTick;
             SetActiveMode(idmRemote);
-            if Pos('up', LowLine) > 0 then HandleRemoteMouseStep(0, -1, True, NowTick)
-            else if Pos('down', LowLine) > 0 then HandleRemoteMouseStep(0, 1, True, NowTick)
-            else if Pos('left', LowLine) > 0 then HandleRemoteMouseStep(-1, 0, True, NowTick)
-            else if Pos('right', LowLine) > 0 then HandleRemoteMouseStep(1, 0, True, NowTick);
+            if KeyName = 'up' then HandleRemoteMouseStep(0, -1, True, NowTick)
+            else if KeyName = 'down' then HandleRemoteMouseStep(0, 1, True, NowTick)
+            else if KeyName = 'left' then HandleRemoteMouseStep(-1, 0, True, NowTick)
+            else if KeyName = 'right' then HandleRemoteMouseStep(1, 0, True, NowTick);
           end;
         end
-        else if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 160) then
+        else if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160) then
         begin
-          FLastCECKey := LowLine;
+          FLastCECKey := KeyName;
           FLastCECTick := NowTick;
           lAction := naNone;
-          if (Pos('select', LowLine) > 0) or (Pos('enter', LowLine) > 0) then
+          if (KeyName = 'select') or (KeyName = 'enter') then
           begin
             SetActiveMode(idmRemote);
             HandleRemoteClick(False);
           end
-          else if (Pos('red', LowLine) > 0) or (Pos('f2', LowLine) > 0) then
+          else if (KeyName = 'f2 (red)') or (KeyName = 'f2') or (KeyName = 'red') then
           begin
             SetActiveMode(idmRemote);
             HandleRemoteClick(True);
           end
-          else if (Pos('return', LowLine) > 0) or (Pos('clear', LowLine) > 0) or (Pos('back', LowLine) > 0) then
+          else if (KeyName = 'return') or (KeyName = 'clear') or (KeyName = 'back') or
+                  (KeyName = 'backward') then
           begin
             SetActiveMode(idmRemote);
             HandleRemoteEscape;
           end
-          else if (Pos('exit', LowLine) > 0) or (Pos('stop', LowLine) > 0) or
-                  (Pos('home', LowLine) > 0) or (Pos('root menu', LowLine) > 0) or
-                  (Pos('blue', LowLine) > 0) or (Pos('f1', LowLine) > 0) then
+          else if (KeyName = 'exit') or (KeyName = 'stop') or (KeyName = 'home') or
+                  (KeyName = 'root menu') or (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
+                  (KeyName = 'blue') then
             lAction := naKillExternalApp
-          else if (Pos('sound select', LowLine) > 0) or (Pos('top menu', LowLine) > 0) or
-                  (Pos('contents menu', LowLine) > 0) or (Pos('f9', LowLine) > 0) then
+          else if (KeyName = 'sound select') or (KeyName = 'top menu') or
+                  (KeyName = 'contents menu') or (KeyName = 'f9') then
             lAction := naQuickPanel
-          else if (Pos('yellow', LowLine) > 0) or (Pos('green', LowLine) > 0) or
-                  (Pos('info', LowLine) > 0) or (Pos('setup', LowLine) > 0) or
-                  (Pos('text', LowLine) > 0) or (Pos('subtitle', LowLine) > 0) or
-                  (Pos('f3', LowLine) > 0) or (Pos('f4', LowLine) > 0) then
+          else if (KeyName = 'f3 (green)') or (KeyName = 'f3') or (KeyName = 'green') or
+                  (KeyName = 'f4 (yellow)') or (KeyName = 'f4') or (KeyName = 'yellow') or
+                  (KeyName = 'display information') or (KeyName = 'info') or
+                  (KeyName = 'setup menu') or (KeyName = 'setup') or
+                  (KeyName = 'text') or (KeyName = 'subtitle') then
             lAction := naVirtualKeyboard;
 
           if lAction <> naNone then
@@ -1863,26 +1996,25 @@ begin
           end;
         end;
       end
-      else if (LowLine <> FLastCECKey) or (NowTick - FLastCECTick > 160) then
+      else if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160) then
       begin
-        FLastCECKey := LowLine;
+        FLastCECKey := KeyName;
         FLastCECTick := NowTick;
         lAction := naNone;
-        // Check compound names (channel up/down) before plain up/down!
-        if (Pos('channel up', LowLine) > 0) or (Pos('page up', LowLine) > 0) then lAction := naNextTab
-        else if (Pos('channel down', LowLine) > 0) or (Pos('page down', LowLine) > 0) then lAction := naPrevTab
-        else if Pos('up', LowLine) > 0 then lAction := naUp
-        else if Pos('down', LowLine) > 0 then lAction := naDown
-        else if Pos('left', LowLine) > 0 then lAction := naLeft
-        else if Pos('right', LowLine) > 0 then lAction := naRight
-        else if (Pos('select', LowLine) > 0) or (Pos('enter', LowLine) > 0) then lAction := naConfirm
-        else if (Pos('exit', LowLine) > 0) or (Pos('return', LowLine) > 0) or (Pos('clear', LowLine) > 0) then lAction := naBack
-        else if (Pos('f2', LowLine) > 0) or (Pos('red', LowLine) > 0) then lAction := naOptions
-        else if (Pos('f3', LowLine) > 0) or (Pos('green', LowLine) > 0) then lAction := naNewCategory
-        else if (Pos('f4', LowLine) > 0) or (Pos('yellow', LowLine) > 0) then lAction := naSettings
-        else if (Pos('info', LowLine) > 0) or (Pos('display', LowLine) > 0) or (Pos('contents menu', LowLine) > 0) then lAction := naContextMenu
-        else if (Pos('sound select', LowLine) > 0) or (Pos('top menu', LowLine) > 0) or (Pos('setup', LowLine) > 0) or (Pos('f9', LowLine) > 0) then lAction := naQuickPanel
-        else if (Pos('f1', LowLine) > 0) or (Pos('blue', LowLine) > 0) or (Pos('standby', LowLine) > 0) or (Pos('power', LowLine) > 0) then lAction := naPowerMenu;
+        if (KeyName = 'channel up') or (KeyName = 'page up') then lAction := naNextTab
+        else if (KeyName = 'channel down') or (KeyName = 'page down') then lAction := naPrevTab
+        else if KeyName = 'up' then lAction := naUp
+        else if KeyName = 'down' then lAction := naDown
+        else if KeyName = 'left' then lAction := naLeft
+        else if KeyName = 'right' then lAction := naRight
+        else if (KeyName = 'select') or (KeyName = 'enter') then lAction := naConfirm
+        else if (KeyName = 'exit') or (KeyName = 'return') or (KeyName = 'clear') or (KeyName = 'back') then lAction := naBack
+        else if (KeyName = 'f2 (red)') or (KeyName = 'f2') or (KeyName = 'red') then lAction := naOptions
+        else if (KeyName = 'f3 (green)') or (KeyName = 'f3') or (KeyName = 'green') then lAction := naNewCategory
+        else if (KeyName = 'f4 (yellow)') or (KeyName = 'f4') or (KeyName = 'yellow') then lAction := naSettings
+        else if (KeyName = 'display information') or (KeyName = 'info') or (KeyName = 'contents menu') then lAction := naContextMenu
+        else if (KeyName = 'sound select') or (KeyName = 'top menu') or (KeyName = 'setup menu') or (KeyName = 'setup') or (KeyName = 'f9') then lAction := naQuickPanel
+        else if (KeyName = 'f1 (blue)') or (KeyName = 'f1') or (KeyName = 'blue') or (KeyName = 'standby') or (KeyName = 'power') then lAction := naPowerMenu;
 
         if lAction <> naNone then
         begin
@@ -1892,6 +2024,27 @@ begin
           if FModalPaused then Break;
         end;
       end;
+    end
+    else if (Pos('>> 0f:36', LowLine) > 0) or (Pos('>> 04:36', LowLine) > 0) or
+            (Pos('>> 08:36', LowLine) > 0) or (Pos('>> 0b:36', LowLine) > 0) or
+            (Pos('>> 01:36', LowLine) > 0) or
+            ((Pos('power status changed', LowLine) > 0) and (Pos('to ''standby''', LowLine) > 0)) then
+    begin
+      NowTick := GetTickCount64;
+      if (FLastCecStandbyTick = 0) or (NowTick - FLastCecStandbyTick >= 2000) then
+      begin
+        FLastCecStandbyTick := NowTick;
+        if Assigned(FOnNavAction) then
+          FOnNavAction(Self, naCecTvStandby);
+        if FModalPaused then Break;
+      end;
+    end
+    else if ((Pos('power status changed', LowLine) > 0) and (Pos('to ''on''', LowLine) > 0)) or
+            (Pos('>> 0f:82', LowLine) > 0) or (Pos('>> 04:04', LowLine) > 0) then
+    begin
+      if Assigned(FOnNavAction) then
+        FOnNavAction(Self, naCecTvPowerOn);
+      if FModalPaused then Break;
     end;
     P := Pos(#10, FCECBuffer);
   end;
@@ -2025,10 +2178,12 @@ begin
      (GetWindowThreadProcessId(FgWnd, nil) = GetCurrentThreadId) then
     Exit(True);
 {$ELSE}
-  Result := FOwnerForm.Active or RootForm.Active or
-    (Screen.ActiveForm = FOwnerForm) or (Screen.ActiveForm = RootForm) or
-    (fsModal in FOwnerForm.FormState) or
-    (IsEmbeddedModal and Application.Active);
+  if RootForm.WindowState = wsMinimized then Exit(False);
+  if (not IsWaylandSession) and (Trim(SysUtils.GetEnvironmentVariable('DISPLAY')) <> '') then
+    Exit(IsX11OurProcessForeground);
+  Result := Application.Active and
+    (FOwnerForm.Active or RootForm.Active or
+     (fsModal in FOwnerForm.FormState) or IsEmbeddedModal);
 {$ENDIF}
 end;
 
@@ -2084,7 +2239,11 @@ begin
       if FModalPaused then Exit;
 
       if (not FInputsSuspended) or (FExternalAppRunning and FExternalAppIsPWA) then
+      begin
+        if not FCECTried then
+          StartCECIfAvailable;
         PollCECLines;
+      end;
       if FModalPaused then Exit;
 
       {$IFDEF UNIX}
@@ -2106,6 +2265,7 @@ var
 {$IFDEF WINDOWS}
   XState: TXInputState;
   JoyInfo: TWinJoyInfoEx;
+  JoyCaps: TWinJoyCapsA;
   UIdx, MaxDevs: UINT;
   GotJoy, KillComboHeld: Boolean;
   NormButtons, EmuBtns: DWord;
@@ -2216,6 +2376,7 @@ begin
           else
           begin
             FActiveWinMMJoyId := -1;
+            FWinMMHasCaps := False;
             FLastWinMMScanTick := NowTick;
           end;
         end
@@ -2230,15 +2391,32 @@ begin
             if GWinJoyGetPosEx(UINT(JId), @JoyInfo) = WIN_JOYERR_NOERROR then
             begin
               FActiveWinMMJoyId := JId;
+              FWinMMHasCaps := False;
               GotJoy := True;
               Break;
             end;
+          end;
+        end;
+
+        if GotJoy and (not FWinMMHasCaps) and (FActiveWinMMJoyId >= 0) and Assigned(GWinJoyGetDevCapsA) then
+        begin
+          FillChar(JoyCaps, SizeOf(JoyCaps), 0);
+          if GWinJoyGetDevCapsA(UINT(FActiveWinMMJoyId), @JoyCaps, SizeOf(JoyCaps)) = WIN_JOYERR_NOERROR then
+          begin
+            FWinMMHasCaps := True;
+            FWinMMCapsFlags := JoyCaps.wCaps;
+            FWinMMXMin := JoyCaps.wXmin; FWinMMXMax := JoyCaps.wXmax;
+            FWinMMYMin := JoyCaps.wYmin; FWinMMYMax := JoyCaps.wYmax;
+            FWinMMZMin := JoyCaps.wZmin; FWinMMZMax := JoyCaps.wZmax;
+            FWinMMRMin := JoyCaps.wRmin; FWinMMRMax := JoyCaps.wRmax;
+            FWinMMUMin := JoyCaps.wUmin; FWinMMUMax := JoyCaps.wUmax;
           end;
         end;
       except
         // Disable WinMM polling if a third-party HID driver faults inside winmm.dll
         GWinMMDisabled := True;
         FActiveWinMMJoyId := -1;
+        FWinMMHasCaps := False;
         GotJoy := False;
       end;
 
@@ -2250,20 +2428,33 @@ begin
         DPadDown := (JoyInfo.dwPOV = 18000) or (JoyInfo.dwPOV = 13500) or (JoyInfo.dwPOV = 22500);
         DPadLeft := (JoyInfo.dwPOV = 27000) or (JoyInfo.dwPOV = 22500) or (JoyInfo.dwPOV = 31500);
 
-        EmuLX := SmallInt(Int64(JoyInfo.dwXpos) - 32768);
-        EmuLY := SmallInt(Int64(JoyInfo.dwYpos) - 32768);
-        EmuRX := SmallInt(Int64(JoyInfo.dwUpos) - 32768);
-        EmuRY := SmallInt(Int64(JoyInfo.dwRpos) - 32768);
-        EmuLT := JoyInfo.dwZpos > 48000;
-        EmuRT := JoyInfo.dwZpos < 17000;
+        EmuLX := NormalizeWinMMAxis(JoyInfo.dwXpos, FWinMMXMin, FWinMMXMax);
+        EmuLY := NormalizeWinMMAxis(JoyInfo.dwYpos, FWinMMYMin, FWinMMYMax);
+        if FWinMMHasCaps and ((FWinMMCapsFlags and WIN_JOYCAPS_HASU) <> 0) then
+          EmuRX := NormalizeWinMMAxis(JoyInfo.dwUpos, FWinMMUMin, FWinMMUMax)
+        else
+          EmuRX := 0;
+        if FWinMMHasCaps and ((FWinMMCapsFlags and WIN_JOYCAPS_HASR) <> 0) then
+          EmuRY := NormalizeWinMMAxis(JoyInfo.dwRpos, FWinMMRMin, FWinMMRMax)
+        else
+          EmuRY := 0;
+        if FWinMMHasCaps and ((FWinMMCapsFlags and WIN_JOYCAPS_HASZ) <> 0) then
+        begin
+          EmuLT := NormalizeWinMMAxis(JoyInfo.dwZpos, FWinMMZMin, FWinMMZMax) > 15000;
+          EmuRT := NormalizeWinMMAxis(JoyInfo.dwZpos, FWinMMZMin, FWinMMZMax) < -15000;
+        end
+        else
+        begin
+          EmuLT := False;
+          EmuRT := False;
+        end;
 
-        DirUp := (JoyInfo.dwYpos < 18000) or DPadUp;
-        DirDown := (JoyInfo.dwYpos > 47000) or DPadDown;
-        DirLeft := (JoyInfo.dwXpos < 18000) or DPadLeft;
-        DirRight := (JoyInfo.dwXpos > 47000) or DPadRight;
+        DirUp := (EmuLY < -14000) or DPadUp;
+        DirDown := (EmuLY > 14000) or DPadDown;
+        DirLeft := (EmuLX < -14000) or DPadLeft;
+        DirRight := (EmuLX > 14000) or DPadRight;
         HasActivity := (JoyInfo.dwButtons <> 0) or (JoyInfo.dwPOV <> 65535) or
-          (Abs(Int64(JoyInfo.dwXpos) - 32767) > 14000) or
-          (Abs(Int64(JoyInfo.dwYpos) - 32767) > 14000);
+          (Abs(LongInt(EmuLX)) > 14000) or (Abs(LongInt(EmuLY)) > 14000);
       end;
     end;
   end;
@@ -2490,6 +2681,16 @@ begin
       if Assigned(FOnNavAction) then FOnNavAction(Self, naQuickPanel);
 
     FLastGamepadButtons := NormButtons;
+  end
+  else
+  begin
+    ReleaseAllEmulatedInputs;
+    FLastGamepadButtons := 0;
+    FKillComboTick := 0;
+    FStartTapArmed := False;
+    FBackTapArmed := False;
+    FXHoldStartTick := 0;
+    FXHoldFired := False;
   end;
   {$ENDIF}
 
@@ -2626,6 +2827,14 @@ begin
         FGamepadConnected := False;
         FLinuxJoyBtns := 0;
         FPrevLinuxJoyBtns := 0;
+        FillChar(FLinuxAxes, SizeOf(FLinuxAxes), 0);
+        FillChar(FLinuxAxisSeen, SizeOf(FLinuxAxisSeen), 0);
+        FKillComboTick := 0;
+        FStartTapArmed := False;
+        FBackTapArmed := False;
+        FXHoldStartTick := 0;
+        FXHoldFired := False;
+        Exit;
       end;
     end;
 

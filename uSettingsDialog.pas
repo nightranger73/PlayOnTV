@@ -44,6 +44,7 @@ type
     FBackupSelIdx: Integer; // 0..High(FBackups): saved archive, Length(FBackups): Browse archive...
     FUpdateInfo: TUpdateCheckInfo;
     FExitAppRequested: Boolean;
+    FDisplayOutputs: TDisplayOutputArray;
     function GetTabRowCount(ATab: Integer): Integer;
     function GetRowIdForSlot(ATab, ASlot: Integer): Integer;
     function GetApplyFocusIdx: Integer;
@@ -60,6 +61,9 @@ type
     procedure ToggleHeaderStatus;
     procedure ToggleAutostart;
     procedure TogglePreventScreenSleep;
+    procedure ToggleSuspendOnDisplayOff;
+    procedure CycleSuspendDisplayOutput(Delta: Integer);
+    procedure CycleSuspendDisplayDelay(Delta: Integer);
     procedure ToggleUiSounds;
     procedure ToggleAutoCheckUpdates;
     procedure RunCheckUpdates;
@@ -114,11 +118,14 @@ const
     6,  // Header Status Indicators
     1   // Interface Language
   );
-  SETTINGS_TAB1_COUNT = 8;
+  SETTINGS_TAB1_COUNT = 11;
   SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
     4,  // Default PWA Browser
     7,  // Start at System Boot
     8,  // Prevent Screen Sleep
+    15, // Suspend PC on Display Off
+    16, // Watched Display Output
+    17, // Display-Off Suspend Delay
     9,  // UI Navigation Sounds
     10, // Full Backup
     11, // Quick Restore
@@ -146,6 +153,7 @@ begin
   FBrowsers := DiscoverInstalledBrowsers;
   SyncBrowserIndex;
   RefreshBackupsList;
+  FDisplayOutputs := EnumerateDisplayOutputs;
 
   ConfigureModalOverlayForm(Self, AOwner);
   Caption := I18n.T('settings.title');
@@ -394,6 +402,96 @@ end;
 procedure TSettings10FootForm.TogglePreventScreenSleep;
 begin
   FConfig.Settings.PreventScreenSleep := not FConfig.Settings.PreventScreenSleep;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleSuspendOnDisplayOff;
+begin
+  FConfig.Settings.SuspendOnDisplayOff := not FConfig.Settings.SuspendOnDisplayOff;
+  if FConfig.Settings.SuspendOnDisplayOff then
+    FDisplayOutputs := EnumerateDisplayOutputs;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleSuspendDisplayOutput(Delta: Integer);
+var
+  Choices: array of string;
+  CurId, CandId: string;
+  I, J, N, CurIdx: Integer;
+  Exists: Boolean;
+begin
+  FDisplayOutputs := EnumerateDisplayOutputs;
+  SetLength(Choices, 1);
+  Choices[0] := ''; // Auto (Primary / Active Display)
+
+  for I := 0 to High(FDisplayOutputs) do
+  begin
+    CandId := Trim(FDisplayOutputs[I].Id);
+    if CandId = '' then Continue;
+    Exists := False;
+    for J := 0 to High(Choices) do
+      if SameText(Choices[J], CandId) then
+      begin
+        Exists := True;
+        Break;
+      end;
+    if not Exists then
+    begin
+      N := Length(Choices);
+      SetLength(Choices, N + 1);
+      Choices[N] := CandId;
+    end;
+  end;
+
+  // Always offer HDMI-CEC-only trigger option (useful for Smart TVs with Quick Start)
+  N := Length(Choices);
+  SetLength(Choices, N + 1);
+  Choices[N] := 'cec';
+
+  // Preserve a previously saved output ID even if currently disconnected
+  CurId := Trim(FConfig.Settings.SuspendDisplayOutput);
+  CurIdx := 0;
+  Exists := False;
+  for I := 0 to High(Choices) do
+    if SameText(Choices[I], CurId) then
+    begin
+      CurIdx := I;
+      Exists := True;
+      Break;
+    end;
+  if (CurId <> '') and (not Exists) then
+  begin
+    N := Length(Choices);
+    SetLength(Choices, N + 1);
+    Choices[N] := CurId;
+    CurIdx := N;
+  end;
+
+  N := Length(Choices);
+  if N <= 0 then Exit;
+  CurIdx := (CurIdx + Delta + N) mod N;
+  FConfig.Settings.SuspendDisplayOutput := Choices[CurIdx];
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleSuspendDisplayDelay(Delta: Integer);
+const
+  Delays: array[0..3] of Integer = (5, 10, 15, 30);
+var
+  CurIdx, I: Integer;
+begin
+  CurIdx := 1;
+  for I := 0 to 3 do
+    if FConfig.Settings.SuspendDisplayDelaySec = Delays[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + 4) mod 4;
+  FConfig.Settings.SuspendDisplayDelaySec := Delays[CurIdx];
   FChanged := True;
   FPaintBox.Invalidate;
 end;
@@ -675,6 +773,9 @@ begin
     6: ToggleHeaderStatus;
     7: ToggleAutostart;
     8: TogglePreventScreenSleep;
+    15: ToggleSuspendOnDisplayOff;
+    16: CycleSuspendDisplayOutput(1);
+    17: CycleSuspendDisplayDelay(1);
     9: ToggleUiSounds;
     10: RunFullBackup;
     11: RunQuickRestore;
@@ -754,6 +855,9 @@ begin
             6: ToggleHeaderStatus;
             7: ToggleAutostart;
             8: TogglePreventScreenSleep;
+            15: ToggleSuspendOnDisplayOff;
+            16: CycleSuspendDisplayOutput(-1);
+            17: CycleSuspendDisplayDelay(-1);
             9: ToggleUiSounds;
             11: CycleRestoreChoice(-1);
             12: ToggleAutoCheckUpdates;
@@ -787,6 +891,9 @@ begin
             6: ToggleHeaderStatus;
             7: ToggleAutostart;
             8: TogglePreventScreenSleep;
+            15: ToggleSuspendOnDisplayOff;
+            16: CycleSuspendDisplayOutput(1);
+            17: CycleSuspendDisplayDelay(1);
             9: ToggleUiSounds;
             11: CycleRestoreChoice(1);
             12: ToggleAutoCheckUpdates;
@@ -802,6 +909,28 @@ end;
 
 procedure TSettings10FootForm.OnKeyDownSettings(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if Key = VK_SPACE then
+  begin
+    Key := 0;
+    HandleNav(Self, naConfirm);
+    Exit;
+  end;
+  if Key = VK_HOME then
+  begin
+    Key := 0;
+    FFocusIdx := SETTINGS_IDX_TABS;
+    EnsureSettingsRowVisible;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
+  if Key = VK_END then
+  begin
+    Key := 0;
+    FFocusIdx := GetApplyFocusIdx;
+    EnsureSettingsRowVisible;
+    FPaintBox.Invalidate;
+    Exit;
+  end;
   FInput.HandleFormKeyDown(Key, Shift);
 end;
 
@@ -849,6 +978,7 @@ procedure TSettings10FootForm.OnMouseSettings(Sender: TObject; Button: TMouseBut
 var
   I, StartIdx, SlotIdx, BtnW, BtnIdx, TabW, TabIdx, RowCnt: Integer;
 begin
+  if Button <> mbLeft then Exit;
   // Top navigable section tab bar (Y = 60..104, 3 tabs)
   if (Y >= 60) and (Y <= 104) and (X >= 36) and (X <= Width - 36) then
   begin
@@ -934,6 +1064,8 @@ var
   TabLabels: array[0..SETTINGS_TAB_COUNT - 1] of string;
   CatBtnLabels: array[0..4] of string;
   AccentNameIdx: Integer;
+  OutIdStr: string;
+  FoundOut: Boolean;
 begin
   C := FPaintBox.Canvas;
   FocusCol := HexToColorDef(FConfig.Settings.AccentColorHex, RGBToColor(56, 189, 248));
@@ -1262,6 +1394,59 @@ begin
               ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
               StateCol := $D4D4D8;
             end;
+          end;
+        15:
+          begin
+            LabelTxt := I18n.T('settings.suspendDisplayOffLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.SuspendOnDisplayOff then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        16:
+          begin
+            LabelTxt := I18n.T('settings.suspendDisplayOutputLabel');
+            OutIdStr := Trim(FConfig.Settings.SuspendDisplayOutput);
+            if OutIdStr = '' then
+              ValTxt := I18n.T('settings.suspendDisplayAuto')
+            else if SameText(OutIdStr, 'cec') then
+              ValTxt := I18n.T('settings.suspendDisplayCecOnly')
+            else
+            begin
+              FoundOut := False;
+              for I := 0 to High(FDisplayOutputs) do
+                if SameText(FDisplayOutputs[I].Id, OutIdStr) then
+                begin
+                  if FDisplayOutputs[I].IsPoweredOn then
+                    ValTxt := FDisplayOutputs[I].LabelText + '  [ON]'
+                  else
+                    ValTxt := FDisplayOutputs[I].LabelText + '  [OFF]';
+                  FoundOut := True;
+                  Break;
+                end;
+              if not FoundOut then
+                ValTxt := OutIdStr + '  [OFF]';
+            end;
+            if not FConfig.Settings.SuspendOnDisplayOff then
+              StateCol := $71717A
+            else
+              StateCol := clWhite;
+          end;
+        17:
+          begin
+            LabelTxt := I18n.T('settings.suspendDisplayDelayLabel');
+            ValTxt := I18n.Fmt('settings.suspendDisplayDelayVal', ['sec', IntToStr(FConfig.Settings.SuspendDisplayDelaySec)]);
+            if not FConfig.Settings.SuspendOnDisplayOff then
+              StateCol := $71717A
+            else
+              StateCol := clWhite;
           end;
         9:
           begin
