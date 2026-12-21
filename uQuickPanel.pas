@@ -1,0 +1,1382 @@
+{ ============================================================================
+  uQuickPanel.pas
+  Collapsible right-side 10-foot Quick Menu drawer for PlayOnTV.
+  - Opens embedded inside PlayOnTV (docked flush right) when in the launcher.
+  - Opens as a topmost right-edge overlay over active PWAs (never over native
+    games) so users can switch audio outputs, adjust volume/mute, inspect
+    system telemetry, open the Virtual Keyboard, or close the PWA cleanly.
+  - Fully navigable via Gamepad, TV Remote (CEC/IR), Keyboard, and Mouse.
+  ============================================================================ }
+unit uQuickPanel;
+
+{$mode objfpc}{$H+}
+
+interface
+
+uses
+  Classes, SysUtils, Types, Math, Forms, Controls, Graphics, ExtCtrls, LCLType,
+  uTypes, uI18n, uInputManager, uSystemPower, uUiAudio, uDialogCommon,
+  uMainHelpers, uAudioControl;
+
+type
+  TQuickPanelResult = (qprDismiss, qprCloseActiveApp, qprOpenVirtualKeyboard);
+
+function ShowQuickPanel(
+  AOwner: TComponent;
+  AExternalMode: Boolean;
+  const AActiveAppTitle: string;
+  AClockFormat24h: Boolean;
+  const AAccentColorHex: string;
+  AGamepadConnected: Boolean;
+  ATargetMonitorIndex: Integer = -1;
+  AUiSoundsEnabled: Boolean = True
+): TQuickPanelResult;
+
+implementation
+
+const
+  QP_VK_OEM_PLUS  = $BB;
+  QP_VK_OEM_MINUS = $BD;
+  QP_VK_VOL_MUTE  = $AD;
+  QP_VK_VOL_DOWN  = $AE;
+  QP_VK_VOL_UP    = $AF;
+
+type
+  TQuickRowKind = (
+    qrkCloseApp,
+    qrkVirtualKeyboard,
+    qrkVolume,
+    qrkMute,
+    qrkAudioDevice,
+    qrkRefreshAudio
+  );
+
+  TQuickRow = record
+    Kind: TQuickRowKind;
+    DeviceIndex: Integer;
+    Rect: TRect;
+  end;
+
+  TQuickPanelForm = class(TForm)
+  private
+    FPaintBox: TPaintBox;
+    FInput: TInputManager;
+    FAnimTimer: TTimer;
+    FRefreshTimer: TTimer;
+    FFocusTimer: TTimer;
+    FFocusAttempts: Integer;
+
+    FExternalMode: Boolean;
+    FActiveAppTitle: string;
+    FHasActiveApp: Boolean;
+    FClockFormat24h: Boolean;
+    FAccentColor: TColor;
+    FGamepadConnected: Boolean;
+    FTargetMonitorIndex: Integer;
+    FUiSoundsEnabled: Boolean;
+    FTargetBounds: TRect;
+
+    FAudioStatus: TAudioStatus;
+    FAudioDevices: TAudioOutputArray;
+    FSysInfo: TQuickSystemInfo;
+
+    FRows: array of TQuickRow;
+    FFocusIdx: Integer;
+    FScrollOffsetY: Integer;
+    FMaxScrollY: Integer;
+    FListViewportRect: TRect;
+    FCloseBtnRect: TRect;
+    FVolTrackRect: TRect;
+    FVolMinusRect: TRect;
+    FVolPlusRect: TRect;
+    FDraggingVolume: Boolean;
+
+    FSlideStartTick: QWord;
+    FSlideOffsetPx: Integer;
+    FStatusMsg: string;
+    FStatusExpireTick: QWord;
+    FPanelResult: TQuickPanelResult;
+    FClosing: Boolean;
+
+    function GetUiScale: Double;
+    function Sc(aVal: Integer): Integer;
+    procedure SetFontPx(aCanvas: TCanvas; aPx1080: Integer; aBold: Boolean = False);
+    function TruncateText(aCanvas: TCanvas; const aText: string; aMaxW: Integer): string;
+    function GetDeviceTypeTag(const aDevType: string): string;
+    function GetDeviceTypeColor(const aDevType: string): TColor;
+
+    procedure ShowStatusBanner(const aMsg: string; aDurationMs: Integer = 2400);
+    procedure RefreshAudioAndSystem(aRefreshAudio: Boolean);
+    procedure RebuildRows;
+    procedure EnsureFocusedRowVisible;
+    procedure AdjustVolumeBy(aDelta: Integer);
+    procedure SetVolumeDirect(aPct: Integer);
+    procedure ToggleMuteAction;
+    procedure SelectAudioDevice(aDevIdx: Integer);
+    procedure ActivateFocusedRow;
+    procedure CloseWithResult(aRes: TQuickPanelResult);
+
+    procedure OnShowPanel(Sender: TObject);
+    procedure OnAnimTick(Sender: TObject);
+    procedure OnRefreshTick(Sender: TObject);
+    procedure OnFocusTick(Sender: TObject);
+    procedure OnNavAction(Sender: TObject; aAction: TNavAction);
+    procedure OnKeyDownPanel(Sender: TObject; var Key: Word; Shift: TShiftState);
+    procedure OnMouseWheelPanel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+    procedure OnPaintPanel(Sender: TObject);
+    procedure OnMouseDownPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseMovePanel(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+    procedure OnMouseUpPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+  public
+    constructor CreatePanel(
+      AOwner: TComponent;
+      AExternalMode: Boolean;
+      const AActiveAppTitle: string;
+      AClockFormat24h: Boolean;
+      const AAccentColorHex: string;
+      AGamepadConnected: Boolean;
+      ATargetMonitorIndex: Integer;
+      AUiSoundsEnabled: Boolean = True
+    );
+    destructor Destroy; override;
+    property PanelResult: TQuickPanelResult read FPanelResult;
+  end;
+
+function TQuickPanelForm.GetUiScale: Double;
+var
+  RefH: Integer;
+begin
+  RefH := 0;
+  if Assigned(FPaintBox) then RefH := FPaintBox.Height;
+  if RefH <= 0 then RefH := ClientHeight;
+  if RefH <= 0 then RefH := FTargetBounds.Bottom - FTargetBounds.Top;
+  if RefH < 360 then RefH := 1080;
+  Result := RefH / 1080.0;
+  if Result < 0.65 then Result := 0.65
+  else if Result > 2.50 then Result := 2.50;
+end;
+
+function TQuickPanelForm.Sc(aVal: Integer): Integer;
+begin
+  Result := Round(aVal * GetUiScale);
+end;
+
+procedure TQuickPanelForm.SetFontPx(aCanvas: TCanvas; aPx1080: Integer; aBold: Boolean = False);
+begin
+  aCanvas.Font.Name := 'Outfit';
+  // Negative Font.Height sets exact device-pixel glyph height, immune to Windows
+  // 125%/150%/200%/300% DPI double-scaling when Application.Scaled is active.
+  aCanvas.Font.Height := -Max(10, Sc(aPx1080));
+  if aBold then
+    aCanvas.Font.Style := [fsBold]
+  else
+    aCanvas.Font.Style := [];
+end;
+
+function TQuickPanelForm.TruncateText(aCanvas: TCanvas; const aText: string; aMaxW: Integer): string;
+var
+  S: string;
+begin
+  S := aText;
+  if (aMaxW <= 20) or (aCanvas.TextWidth(S) <= aMaxW) then Exit(S);
+  while (Length(S) > 3) and (aCanvas.TextWidth(S + '...') > aMaxW) do
+    Delete(S, Length(S), 1);
+  Result := S + '...';
+end;
+
+function TQuickPanelForm.GetDeviceTypeTag(const aDevType: string): string;
+begin
+  if aDevType = 'hdmi' then Result := 'HDMI'
+  else if aDevType = 'bluetooth' then Result := 'BT'
+  else if aDevType = 'headphones' then Result := 'HP'
+  else if aDevType = 'usb' then Result := 'USB'
+  else Result := 'SPK';
+end;
+
+function TQuickPanelForm.GetDeviceTypeColor(const aDevType: string): TColor;
+begin
+  if aDevType = 'hdmi' then Result := RGBToColor(56, 189, 248)
+  else if aDevType = 'bluetooth' then Result := RGBToColor(96, 165, 250)
+  else if aDevType = 'headphones' then Result := RGBToColor(192, 132, 252)
+  else if aDevType = 'usb' then Result := RGBToColor(251, 191, 36)
+  else Result := RGBToColor(52, 211, 153);
+end;
+
+constructor TQuickPanelForm.CreatePanel(
+  AOwner: TComponent;
+  AExternalMode: Boolean;
+  const AActiveAppTitle: string;
+  AClockFormat24h: Boolean;
+  const AAccentColorHex: string;
+  AGamepadConnected: Boolean;
+  ATargetMonitorIndex: Integer;
+  AUiSoundsEnabled: Boolean = True
+);
+var
+  Mon: TMonitor;
+  MonRect: TRect;
+  MonW, MonH, DrawerW: Integer;
+  ScaleEst: Double;
+begin
+  inherited CreateNew(AOwner);
+  // Disable LCL HiDPI form auto-rescaling: this custom-painted drawer computes
+  // exact physical monitor geometry and pixel-height typography directly so
+  // Windows 150%/200%/300% TV scaling never blows the panel off-screen.
+  Scaled := False;
+  AutoSize := False;
+
+  FExternalMode := AExternalMode;
+  FActiveAppTitle := Trim(AActiveAppTitle);
+  FHasActiveApp := FExternalMode and (FActiveAppTitle <> '');
+  FClockFormat24h := AClockFormat24h;
+  FAccentColor := HexToColorDef(AAccentColorHex, RGBToColor(56, 189, 248));
+  FGamepadConnected := AGamepadConnected;
+  FTargetMonitorIndex := ATargetMonitorIndex;
+  FUiSoundsEnabled := AUiSoundsEnabled;
+  FPanelResult := qprDismiss;
+  FClosing := False;
+  FFocusIdx := 0;
+  FScrollOffsetY := 0;
+  FMaxScrollY := 0;
+  FDraggingVolume := False;
+  FStatusMsg := '';
+  FStatusExpireTick := 0;
+
+  // Determine target monitor geometry
+  Mon := nil;
+  if (FTargetMonitorIndex >= 0) and (FTargetMonitorIndex < Screen.MonitorCount) then
+    Mon := Screen.Monitors[FTargetMonitorIndex]
+  else if (AOwner is TCustomForm) and Assigned(TCustomForm(AOwner).Monitor) then
+    Mon := TCustomForm(AOwner).Monitor
+  else if Assigned(Screen.PrimaryMonitor) then
+    Mon := Screen.PrimaryMonitor
+  else if Screen.MonitorCount > 0 then
+    Mon := Screen.Monitors[0];
+
+  if Assigned(Mon) then
+  begin
+    {$IFDEF WINDOWS}
+    // In external PWA mode on Windows, prefer WorkAreaRect so the bottom System Info
+    // footer and shortcut hint stay cleanly above the Windows taskbar when visible.
+    if FExternalMode and
+       ((Mon.WorkAreaRect.Right - Mon.WorkAreaRect.Left) >= 640) and
+       ((Mon.WorkAreaRect.Bottom - Mon.WorkAreaRect.Top) >= 360) then
+      MonRect := Mon.WorkAreaRect
+    else
+      MonRect := Mon.BoundsRect;
+    {$ELSE}
+    MonRect := Mon.BoundsRect;
+    {$ENDIF}
+  end
+  else
+    MonRect := Rect(0, 0, Screen.Width, Screen.Height);
+
+  if (not FExternalMode) and (AOwner is TForm) and
+     (TForm(AOwner).ClientWidth >= 640) and (TForm(AOwner).ClientHeight >= 360) then
+  begin
+    MonW := TForm(AOwner).ClientWidth;
+    MonH := TForm(AOwner).ClientHeight;
+  end
+  else
+  begin
+    MonW := MonRect.Right - MonRect.Left;
+    MonH := MonRect.Bottom - MonRect.Top;
+  end;
+
+  ScaleEst := MonH / 1080.0;
+  if ScaleEst < 0.65 then ScaleEst := 0.65
+  else if ScaleEst > 2.50 then ScaleEst := 2.50;
+
+  DrawerW := Round(460 * ScaleEst);
+  if DrawerW > Round(MonW * 0.42) then DrawerW := Round(MonW * 0.42);
+  if DrawerW < 340 then DrawerW := Min(340, Max(280, MonW - 24));
+
+  FTargetBounds := Rect(MonRect.Right - DrawerW, MonRect.Top, MonRect.Right, MonRect.Bottom);
+
+  BorderStyle := bsNone;
+  Color := RGBToColor(16, 18, 24);
+  KeyPreview := True;
+  DoubleBuffered := True;
+
+  if FExternalMode then
+  begin
+    if not Application.Icon.Empty then Icon.Assign(Application.Icon);
+    Caption := 'PlayOnTV-QuickPanel';
+    FormStyle := fsStayOnTop;
+    PopupMode := pmExplicit;
+    PopupParent := nil;
+    Position := poDesigned;
+    SetBounds(FTargetBounds.Left, FTargetBounds.Top, DrawerW, MonH);
+  end
+  else
+  begin
+    ConfigureModalOverlayForm(Self, AOwner);
+    Caption := I18n.T('quickPanel.title');
+    Width := DrawerW;
+    Height := MonH;
+  end;
+
+  FSlideOffsetPx := DrawerW;
+
+  FPaintBox := TPaintBox.Create(Self);
+  FPaintBox.Parent := Self;
+  FPaintBox.Align := alClient;
+  FPaintBox.OnPaint := @OnPaintPanel;
+  FPaintBox.OnMouseDown := @OnMouseDownPanel;
+  FPaintBox.OnMouseMove := @OnMouseMovePanel;
+  FPaintBox.OnMouseUp := @OnMouseUpPanel;
+
+  FAnimTimer := TTimer.Create(Self);
+  FAnimTimer.Enabled := False;
+  FAnimTimer.Interval := 16;
+  FAnimTimer.OnTimer := @OnAnimTick;
+
+  FRefreshTimer := TTimer.Create(Self);
+  FRefreshTimer.Enabled := False;
+  FRefreshTimer.Interval := 2000;
+  FRefreshTimer.OnTimer := @OnRefreshTick;
+
+  FFocusAttempts := 0;
+  FFocusTimer := TTimer.Create(Self);
+  FFocusTimer.Enabled := False;
+  FFocusTimer.Interval := 120;
+  FFocusTimer.OnTimer := @OnFocusTick;
+
+  OnShow := @OnShowPanel;
+  OnKeyDown := @OnKeyDownPanel;
+  OnMouseWheel := @OnMouseWheelPanel;
+
+  FInput := TInputManager.Create(Self);
+  FInput.OnNavAction := @OnNavAction;
+  FInput.PausePolling(True);
+
+  RefreshAudioAndSystem(True);
+  RebuildRows;
+end;
+
+destructor TQuickPanelForm.Destroy;
+begin
+  if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
+  if Assigned(FRefreshTimer) then FRefreshTimer.Enabled := False;
+  if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
+  FreeAndNil(FInput);
+  inherited Destroy;
+end;
+
+procedure TQuickPanelForm.ShowStatusBanner(const aMsg: string; aDurationMs: Integer = 2400);
+begin
+  FStatusMsg := aMsg;
+  FStatusExpireTick := GetTickCount64 + QWord(aDurationMs);
+  if Assigned(FPaintBox) then FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.RefreshAudioAndSystem(aRefreshAudio: Boolean);
+var
+  PadConn: Boolean;
+begin
+  if aRefreshAudio then
+    QueryAudioState(FAudioStatus, FAudioDevices);
+  PadConn := FGamepadConnected;
+  if Assigned(FInput) and FInput.GamepadConnected then
+    PadConn := True;
+  FSysInfo := QueryQuickSystemInfo(FClockFormat24h, PadConn, FActiveAppTitle);
+end;
+
+procedure TQuickPanelForm.RebuildRows;
+var
+  I, Cnt: Integer;
+
+  procedure AddRow(aKind: TQuickRowKind; aDevIdx: Integer = -1);
+  begin
+    SetLength(FRows, Cnt + 1);
+    FRows[Cnt].Kind := aKind;
+    FRows[Cnt].DeviceIndex := aDevIdx;
+    FRows[Cnt].Rect := Rect(0, 0, 0, 0);
+    Inc(Cnt);
+  end;
+
+begin
+  Cnt := 0;
+  SetLength(FRows, 0);
+
+  if FHasActiveApp then
+  begin
+    AddRow(qrkCloseApp);
+    AddRow(qrkVirtualKeyboard);
+  end;
+
+  AddRow(qrkVolume);
+  AddRow(qrkMute);
+
+  for I := 0 to High(FAudioDevices) do
+    AddRow(qrkAudioDevice, I);
+
+  AddRow(qrkRefreshAudio);
+
+  if FFocusIdx < 0 then FFocusIdx := 0;
+  if (Cnt > 0) and (FFocusIdx >= Cnt) then FFocusIdx := Cnt - 1;
+end;
+
+procedure TQuickPanelForm.EnsureFocusedRowVisible;
+var
+  RowR: TRect;
+  ViewH: Integer;
+begin
+  if (FFocusIdx < 0) or (FFocusIdx > High(FRows)) then Exit;
+  RowR := FRows[FFocusIdx].Rect;
+  if RowR.Bottom <= RowR.Top then Exit;
+  ViewH := FListViewportRect.Bottom - FListViewportRect.Top;
+  if ViewH <= 40 then Exit;
+
+  if RowR.Top < FListViewportRect.Top + Sc(8) then
+    FScrollOffsetY := Max(0, FScrollOffsetY - ((FListViewportRect.Top + Sc(8)) - RowR.Top))
+  else if RowR.Bottom > FListViewportRect.Bottom - Sc(8) then
+    FScrollOffsetY := Min(FMaxScrollY, FScrollOffsetY + (RowR.Bottom - (FListViewportRect.Bottom - Sc(8))));
+end;
+
+procedure TQuickPanelForm.AdjustVolumeBy(aDelta: Integer);
+var
+  NewVol: Integer;
+begin
+  NewVol := FAudioStatus.VolumePercent + aDelta;
+  if NewVol < 0 then NewVol := 0
+  else if NewVol > 100 then NewVol := 100;
+  SetVolumeDirect(NewVol);
+end;
+
+procedure TQuickPanelForm.SetVolumeDirect(aPct: Integer);
+begin
+  if aPct < 0 then aPct := 0
+  else if aPct > 100 then aPct := 100;
+  if SetMasterVolumePercent(aPct, FAudioStatus.Backend) then
+  begin
+    FAudioStatus.VolumePercent := aPct;
+    if (aPct > 0) and FAudioStatus.Muted then
+    begin
+      if ToggleMasterMute(FAudioStatus.Backend) then
+        FAudioStatus.Muted := False;
+    end;
+    if not FAudioStatus.Muted then
+      PlayUiSound(uskNav, FUiSoundsEnabled);
+  end
+  else
+    ShowStatusBanner(I18n.T('quickPanel.audioUnavailable'));
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.ToggleMuteAction;
+begin
+  if ToggleMasterMute(FAudioStatus.Backend) then
+  begin
+    FAudioStatus.Muted := not FAudioStatus.Muted;
+    if not FAudioStatus.Muted then
+      PlayUiSound(uskSelect, FUiSoundsEnabled);
+    if FAudioStatus.Muted then
+      ShowStatusBanner(I18n.T('quickPanel.mutedStatus'))
+    else
+      ShowStatusBanner(I18n.T('quickPanel.unmutedStatus'));
+  end
+  else
+    ShowStatusBanner(I18n.T('quickPanel.audioUnavailable'));
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.SelectAudioDevice(aDevIdx: Integer);
+var
+  TargetDev: TAudioOutputDevice;
+  I: Integer;
+begin
+  if (aDevIdx < 0) or (aDevIdx > High(FAudioDevices)) then Exit;
+  TargetDev := FAudioDevices[aDevIdx];
+  if SetDefaultAudioOutput(TargetDev.Id, TargetDev.Backend) then
+  begin
+    for I := 0 to High(FAudioDevices) do
+      FAudioDevices[I].IsDefault := (I = aDevIdx);
+    FAudioStatus.DefaultDeviceId := TargetDev.Id;
+    FAudioStatus.DefaultDeviceName := TargetDev.Name;
+    // Re-read volume & mute of the newly active sink
+    QueryAudioState(FAudioStatus, FAudioDevices);
+    RebuildRows;
+    if not FAudioStatus.Muted then
+      PlayUiSound(uskSelect, FUiSoundsEnabled);
+    ShowStatusBanner(I18n.Fmt('quickPanel.outputSwitched', ['name', TargetDev.Name]));
+  end
+  else
+    ShowStatusBanner(I18n.T('quickPanel.outputSwitchFailed'));
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.ActivateFocusedRow;
+var
+  Row: TQuickRow;
+begin
+  if (FFocusIdx < 0) or (FFocusIdx > High(FRows)) then Exit;
+  Row := FRows[FFocusIdx];
+  case Row.Kind of
+    qrkCloseApp:
+      begin
+        PlayUiSound(uskBack, FUiSoundsEnabled);
+        CloseWithResult(qprCloseActiveApp);
+      end;
+    qrkVirtualKeyboard:
+      begin
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        CloseWithResult(qprOpenVirtualKeyboard);
+      end;
+    qrkVolume, qrkMute:
+      ToggleMuteAction;
+    qrkAudioDevice:
+      SelectAudioDevice(Row.DeviceIndex);
+    qrkRefreshAudio:
+      begin
+        RefreshAudioAndSystem(True);
+        RebuildRows;
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        ShowStatusBanner(I18n.T('quickPanel.audioRefreshed'));
+        FPaintBox.Invalidate;
+      end;
+  end;
+end;
+
+procedure TQuickPanelForm.CloseWithResult(aRes: TQuickPanelResult);
+begin
+  if FClosing then Exit;
+  FClosing := True;
+  FPanelResult := aRes;
+  if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
+  if Assigned(FRefreshTimer) then FRefreshTimer.Enabled := False;
+  if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
+  if Assigned(FInput) then FInput.PausePolling(True);
+  if aRes = qprDismiss then
+    ModalResult := mrCancel
+  else
+    ModalResult := mrOk;
+end;
+
+procedure TQuickPanelForm.OnShowPanel(Sender: TObject);
+var
+  TargetW, TargetH: Integer;
+begin
+  if FExternalMode then
+  begin
+    TargetW := FTargetBounds.Right - FTargetBounds.Left;
+    TargetH := FTargetBounds.Bottom - FTargetBounds.Top;
+    if (TargetW >= 280) and (TargetH >= 320) then
+      SetBounds(FTargetBounds.Left, FTargetBounds.Top, TargetW, TargetH);
+  end;
+
+  FSlideStartTick := GetTickCount64;
+  FSlideOffsetPx := ClientWidth;
+  FAnimTimer.Enabled := True;
+  FRefreshTimer.Enabled := True;
+
+  if FExternalMode then
+  begin
+    BringToFront;
+    if HandleAllocated then
+      ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
+    else
+      ForceOverlayWindowToForeground(0, True, Caption);
+    FFocusAttempts := 5;
+    FFocusTimer.Enabled := True;
+    if CanFocus then SetFocus;
+  end
+  else
+    ActivateModalOverlayForm(Self);
+
+  FInput.PausePolling(False);
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.OnAnimTick(Sender: TObject);
+var
+  Elapsed: QWord;
+  T, Ease: Double;
+begin
+  Elapsed := GetTickCount64 - FSlideStartTick;
+  if Elapsed >= 150 then
+  begin
+    FSlideOffsetPx := 0;
+    FAnimTimer.Enabled := False;
+  end
+  else
+  begin
+    T := Elapsed / 150.0;
+    Ease := 1.0 - Power(1.0 - T, 3);
+    FSlideOffsetPx := Round(ClientWidth * (1.0 - Ease));
+  end;
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.OnRefreshTick(Sender: TObject);
+begin
+  if FClosing then Exit;
+  RefreshAudioAndSystem(False);
+  if (FStatusMsg <> '') and (GetTickCount64 >= FStatusExpireTick) then
+    FStatusMsg := '';
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.OnFocusTick(Sender: TObject);
+var
+  HasFocus: Boolean;
+  TargetW, TargetH: Integer;
+begin
+  if (not FExternalMode) or (not Visible) or (FFocusAttempts <= 0) then
+  begin
+    FFocusTimer.Enabled := False;
+    FFocusAttempts := 0;
+    Exit;
+  end;
+  TargetW := FTargetBounds.Right - FTargetBounds.Left;
+  TargetH := FTargetBounds.Bottom - FTargetBounds.Top;
+  if (TargetW >= 280) and (TargetH >= 320) and
+     ((Left <> FTargetBounds.Left) or (Top <> FTargetBounds.Top) or (Width <> TargetW) or (Height <> TargetH)) then
+  begin
+    SetBounds(FTargetBounds.Left, FTargetBounds.Top, TargetW, TargetH);
+    FPaintBox.Invalidate;
+  end;
+  {$IFDEF WINDOWS}
+  HasFocus := HandleAllocated and IsWindowHandleForeground(PtrUInt(Handle));
+  {$ELSE}
+  HasFocus := Active;
+  {$ENDIF}
+  if HasFocus then
+  begin
+    FFocusTimer.Enabled := False;
+    FFocusAttempts := 0;
+    Exit;
+  end;
+  Dec(FFocusAttempts);
+  BringToFront;
+  if HandleAllocated then
+    ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
+  else
+    ForceOverlayWindowToForeground(0, True, Caption);
+  if CanFocus then SetFocus;
+end;
+
+procedure TQuickPanelForm.OnNavAction(Sender: TObject; aAction: TNavAction);
+begin
+  if FClosing then Exit;
+  case aAction of
+    naUp:
+      if Length(FRows) > 0 then
+      begin
+        FFocusIdx := (FFocusIdx + Length(FRows) - 1) mod Length(FRows);
+        PlayUiSound(uskNav, FUiSoundsEnabled);
+        FPaintBox.Invalidate;
+        EnsureFocusedRowVisible;
+        FPaintBox.Invalidate;
+      end;
+    naDown:
+      if Length(FRows) > 0 then
+      begin
+        FFocusIdx := (FFocusIdx + 1) mod Length(FRows);
+        PlayUiSound(uskNav, FUiSoundsEnabled);
+        FPaintBox.Invalidate;
+        EnsureFocusedRowVisible;
+        FPaintBox.Invalidate;
+      end;
+    naLeft:
+      if (FFocusIdx >= 0) and (FFocusIdx <= High(FRows)) and (FRows[FFocusIdx].Kind = qrkVolume) then
+        AdjustVolumeBy(-5);
+    naRight:
+      if (FFocusIdx >= 0) and (FFocusIdx <= High(FRows)) and (FRows[FFocusIdx].Kind = qrkVolume) then
+        AdjustVolumeBy(5);
+    naPrevTab:
+      AdjustVolumeBy(-5);
+    naNextTab:
+      AdjustVolumeBy(5);
+    naConfirm:
+      ActivateFocusedRow;
+    naBack, naQuickPanel:
+      begin
+        PlayUiSound(uskBack, FUiSoundsEnabled);
+        CloseWithResult(qprDismiss);
+      end;
+    naOptions:
+      begin
+        RefreshAudioAndSystem(True);
+        RebuildRows;
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        ShowStatusBanner(I18n.T('quickPanel.audioRefreshed'));
+        FPaintBox.Invalidate;
+      end;
+  end;
+end;
+
+procedure TQuickPanelForm.OnKeyDownPanel(Sender: TObject; var Key: Word; Shift: TShiftState);
+begin
+  if FClosing then Exit;
+  if Shift = [] then ;
+  case Key of
+    VK_UP:    begin OnNavAction(Self, naUp); Key := 0; end;
+    VK_DOWN:  begin OnNavAction(Self, naDown); Key := 0; end;
+    VK_LEFT:  begin OnNavAction(Self, naLeft); Key := 0; end;
+    VK_RIGHT: begin OnNavAction(Self, naRight); Key := 0; end;
+    VK_RETURN, VK_SELECT, VK_MEDIA_PLAY_PAUSE:
+      begin OnNavAction(Self, naConfirm); Key := 0; end;
+    VK_ESCAPE, VK_BACK, VK_BROWSER_BACK, VK_F9, Ord('O'):
+      begin OnNavAction(Self, naBack); Key := 0; end;
+    Ord('M'), QP_VK_VOL_MUTE:
+      begin ToggleMuteAction; Key := 0; end;
+    VK_ADD, QP_VK_OEM_PLUS, QP_VK_VOL_UP:
+      begin AdjustVolumeBy(5); Key := 0; end;
+    VK_SUBTRACT, QP_VK_OEM_MINUS, QP_VK_VOL_DOWN:
+      begin AdjustVolumeBy(-5); Key := 0; end;
+    Ord('R'), VK_F5:
+      begin OnNavAction(Self, naOptions); Key := 0; end;
+  end;
+end;
+
+procedure TQuickPanelForm.OnMouseWheelPanel(Sender: TObject; Shift: TShiftState; WheelDelta: Integer; MousePos: TPoint; var Handled: Boolean);
+begin
+  if Shift = [] then ;
+  if PtInRect(FVolTrackRect, MousePos) then
+  begin
+    if WheelDelta > 0 then AdjustVolumeBy(5) else AdjustVolumeBy(-5);
+    Handled := True;
+    Exit;
+  end;
+  if FMaxScrollY > 0 then
+  begin
+    if WheelDelta > 0 then
+      FScrollOffsetY := Max(0, FScrollOffsetY - Sc(48))
+    else
+      FScrollOffsetY := Min(FMaxScrollY, FScrollOffsetY + Sc(48));
+    FPaintBox.Invalidate;
+  end;
+  Handled := True;
+end;
+
+procedure TQuickPanelForm.OnPaintPanel(Sender: TObject);
+var
+  C: TCanvas;
+  W, H, Ox, PadX, InnerW, CurY, FooterH, HeaderH, ViewTop, ViewBot: Integer;
+  RowH, I, DevIdx, FillW, BadgeW, PillH, ColW, ClockX: Integer;
+  R, TrackR, SysR: TRect;
+  IsFoc, IsDef: Boolean;
+  Txt, SubTxt, TagTxt, NetTxt, CpuTxt, RamTxt, PadTxt, HintTxt: string;
+  TagCol, BgCol, BorderCol, TextCol: TColor;
+  ContentStartY: Integer;
+begin
+  C := FPaintBox.Canvas;
+  W := FPaintBox.Width;
+  H := FPaintBox.Height;
+  if (W <= 20) or (H <= 40) then Exit;
+
+  Ox := FSlideOffsetPx;
+  PadX := Sc(22);
+  InnerW := W - PadX * 2;
+
+  // Base dark glass drawer backdrop
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := RGBToColor(15, 17, 23);
+  C.FillRect(0, 0, W, H);
+
+  // Subtle left accent hairline separating drawer from main content / PWA
+  C.Pen.Style := psSolid;
+  C.Pen.Width := 2;
+  C.Pen.Color := BlendRgbColor(FAccentColor, RGBToColor(38, 42, 54), 0.35);
+  C.MoveTo(Ox, 0);
+  C.LineTo(Ox, H);
+
+  // Layout geometry (Header and Footer paint cleanly over scrolled rows)
+  HeaderH := Sc(92);
+  if FHasActiveApp then HeaderH := Sc(114);
+  FooterH := Sc(188);
+  ViewTop := HeaderH + Sc(10);
+  ViewBot := H - FooterH - Sc(8);
+  FListViewportRect := Rect(Ox + PadX, ViewTop, Ox + W - PadX, ViewBot);
+
+  // --- SCROLLABLE CONTROLS REGION ---
+  ContentStartY := ViewTop - FScrollOffsetY;
+  CurY := ContentStartY;
+  FVolTrackRect := Rect(0, 0, 0, 0);
+  FVolMinusRect := Rect(0, 0, 0, 0);
+  FVolPlusRect := Rect(0, 0, 0, 0);
+
+  for I := 0 to High(FRows) do
+  begin
+    IsFoc := (I = FFocusIdx);
+    case FRows[I].Kind of
+      qrkCloseApp:
+        begin
+          RowH := Sc(58);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := RGBToColor(185, 28, 28);
+              C.Pen.Color := RGBToColor(254, 202, 202);
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(72, 24, 28);
+              C.Pen.Color := RGBToColor(153, 27, 27);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(12), Sc(12));
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 17, True);
+            C.Font.Color := clWhite;
+            Txt := TruncateText(C, I18n.Fmt('quickPanel.closeAppBtn', ['title', FActiveAppTitle]), InnerW - Sc(28));
+            C.TextOut(R.Left + Sc(16), R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+          end;
+          CurY := CurY + RowH + Sc(10);
+        end;
+
+      qrkVirtualKeyboard:
+        begin
+          RowH := Sc(48);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := BlendRgbColor(FAccentColor, RGBToColor(28, 32, 42), 0.25);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(26, 30, 40);
+              C.Pen.Color := RGBToColor(54, 60, 76);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(12), Sc(12));
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 16, True);
+            C.Font.Color := clWhite;
+            Txt := TruncateText(C, I18n.T('quickPanel.virtualKeyboardBtn'), InnerW - Sc(28));
+            C.TextOut(R.Left + Sc(16), R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+          end;
+          CurY := CurY + RowH + Sc(16);
+        end;
+
+      qrkVolume:
+        begin
+          // Section label: AUDIO & VOLUME
+          if (CurY + Sc(24) >= ViewTop) and (CurY <= ViewBot) then
+          begin
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 13, True);
+            C.Font.Color := RGBToColor(148, 163, 184);
+            C.TextOut(Ox + PadX, CurY, UpperCase(I18n.T('quickPanel.sectionAudio')));
+          end;
+          CurY := CurY + Sc(24);
+
+          RowH := Sc(84);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := RGBToColor(30, 35, 48);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(24, 27, 36);
+              C.Pen.Color := RGBToColor(46, 52, 66);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(12), Sc(12));
+
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 16, True);
+            C.Font.Color := clWhite;
+            C.TextOut(R.Left + Sc(16), R.Top + Sc(12), I18n.T('quickPanel.volumeLabel'));
+
+            if FAudioStatus.Muted then
+            begin
+              Txt := I18n.T('quickPanel.mutedBadge');
+              C.Font.Color := RGBToColor(248, 113, 113);
+            end
+            else
+            begin
+              Txt := IntToStr(FAudioStatus.VolumePercent) + '%';
+              C.Font.Color := FAccentColor;
+            end;
+            C.TextOut(R.Right - Sc(16) - C.TextWidth(Txt), R.Top + Sc(12), Txt);
+
+            // [-] button, Slider track, [+] button
+            FVolMinusRect := Rect(R.Left + Sc(14), R.Top + Sc(44), R.Left + Sc(48), R.Top + Sc(72));
+            FVolPlusRect := Rect(R.Right - Sc(48), R.Top + Sc(44), R.Right - Sc(14), R.Top + Sc(72));
+            TrackR := Rect(FVolMinusRect.Right + Sc(10), R.Top + Sc(52), FVolPlusRect.Left - Sc(10), R.Top + Sc(64));
+            FVolTrackRect := Rect(TrackR.Left, R.Top + Sc(42), TrackR.Right, R.Top + Sc(74));
+
+            C.Brush.Style := bsSolid;
+            C.Brush.Color := RGBToColor(40, 46, 60);
+            C.Pen.Color := RGBToColor(70, 78, 96);
+            C.Pen.Width := 1;
+            C.RoundRect(FVolMinusRect, Sc(7), Sc(7));
+            C.RoundRect(FVolPlusRect, Sc(7), Sc(7));
+
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 17, True);
+            C.Font.Color := clWhite;
+            C.TextOut(FVolMinusRect.Left + (Sc(34) - C.TextWidth('-')) div 2, FVolMinusRect.Top + (Sc(28) - C.TextHeight('-')) div 2, '-');
+            C.TextOut(FVolPlusRect.Left + (Sc(34) - C.TextWidth('+')) div 2, FVolPlusRect.Top + (Sc(28) - C.TextHeight('+')) div 2, '+');
+
+            // Track background
+            C.Brush.Style := bsSolid;
+            C.Brush.Color := RGBToColor(44, 50, 64);
+            C.Pen.Style := psClear;
+            C.RoundRect(TrackR, Sc(6), Sc(6));
+
+            // Track fill
+            FillW := Round((TrackR.Right - TrackR.Left) * (FAudioStatus.VolumePercent / 100.0));
+            if FillW > 0 then
+            begin
+              if FAudioStatus.Muted then
+                C.Brush.Color := RGBToColor(148, 163, 184)
+              else
+                C.Brush.Color := FAccentColor;
+              C.RoundRect(Rect(TrackR.Left, TrackR.Top, TrackR.Left + Max(Sc(10), FillW), TrackR.Bottom), Sc(6), Sc(6));
+            end;
+            C.Pen.Style := psSolid;
+          end;
+          CurY := CurY + RowH + Sc(10);
+        end;
+
+      qrkMute:
+        begin
+          RowH := Sc(48);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if FAudioStatus.Muted then
+            begin
+              BgCol := RGBToColor(68, 30, 34);
+              BorderCol := RGBToColor(248, 113, 113);
+            end
+            else
+            begin
+              BgCol := RGBToColor(24, 27, 36);
+              BorderCol := RGBToColor(46, 52, 66);
+            end;
+            if IsFoc then
+            begin
+              BgCol := BlendRgbColor(FAccentColor, BgCol, 0.22);
+              BorderCol := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+              C.Pen.Width := 1;
+            C.Brush.Color := BgCol;
+            C.Pen.Color := BorderCol;
+            C.RoundRect(R, Sc(12), Sc(12));
+
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 16, True);
+            C.Font.Color := clWhite;
+            if FAudioStatus.Muted then
+              Txt := I18n.T('quickPanel.unmuteBtn')
+            else
+              Txt := I18n.T('quickPanel.muteBtn');
+            C.TextOut(R.Left + Sc(16), R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+
+            // State indicator right side
+            SetFontPx(C, 13, True);
+            if FAudioStatus.Muted then
+            begin
+              SubTxt := I18n.T('quickPanel.mutedBadge');
+              C.Font.Color := RGBToColor(252, 165, 165);
+            end
+            else
+            begin
+              SubTxt := I18n.T('quickPanel.activeBadge');
+              C.Font.Color := RGBToColor(74, 222, 128);
+            end;
+            C.TextOut(R.Right - Sc(16) - C.TextWidth(SubTxt), R.Top + (RowH - C.TextHeight(SubTxt)) div 2, SubTxt);
+          end;
+          CurY := CurY + RowH + Sc(16);
+
+          // Section header for Audio Outputs right after Mute row
+          if (CurY + Sc(24) >= ViewTop) and (CurY <= ViewBot) then
+          begin
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 13, True);
+            C.Font.Color := RGBToColor(148, 163, 184);
+            C.TextOut(Ox + PadX, CurY, UpperCase(I18n.T('quickPanel.sectionOutputs')));
+          end;
+          CurY := CurY + Sc(24);
+        end;
+
+      qrkAudioDevice:
+        begin
+          DevIdx := FRows[I].DeviceIndex;
+          RowH := Sc(52);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (DevIdx >= 0) and (DevIdx <= High(FAudioDevices)) and (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            IsDef := FAudioDevices[DevIdx].IsDefault;
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := BlendRgbColor(FAccentColor, RGBToColor(28, 32, 44), 0.24);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else if IsDef then
+            begin
+              C.Brush.Color := BlendRgbColor(FAccentColor, RGBToColor(22, 26, 36), 0.14);
+              C.Pen.Color := BlendRgbColor(FAccentColor, RGBToColor(64, 70, 86), 0.55);
+              C.Pen.Width := 1;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(24, 27, 36);
+              C.Pen.Color := RGBToColor(46, 52, 66);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(11), Sc(11));
+
+            // Device type tag pill (HDMI / BT / HP / USB / SPK)
+            TagTxt := GetDeviceTypeTag(FAudioDevices[DevIdx].DeviceType);
+            TagCol := GetDeviceTypeColor(FAudioDevices[DevIdx].DeviceType);
+            SetFontPx(C, 12, True);
+            BadgeW := Sc(46);
+            PillH := Sc(24);
+            C.Brush.Color := BlendRgbColor(TagCol, RGBToColor(18, 22, 30), 0.25);
+            C.Pen.Color := TagCol;
+            C.Pen.Width := 1;
+            C.RoundRect(R.Left + Sc(12), R.Top + (RowH - PillH) div 2, R.Left + Sc(12) + BadgeW, R.Top + (RowH + PillH) div 2, Sc(6), Sc(6));
+            C.Brush.Style := bsClear;
+            C.Font.Color := TagCol;
+            C.TextOut(
+              R.Left + Sc(12) + (BadgeW - C.TextWidth(TagTxt)) div 2,
+              R.Top + (RowH - C.TextHeight(TagTxt)) div 2,
+              TagTxt
+            );
+
+            // Friendly name
+            SetFontPx(C, 15, IsDef or IsFoc);
+            if IsDef then TextCol := clWhite else TextCol := RGBToColor(220, 224, 232);
+            C.Font.Color := TextCol;
+            Txt := TruncateText(C, FAudioDevices[DevIdx].Name, InnerW - BadgeW - Sc(64));
+            C.TextOut(R.Left + Sc(12) + BadgeW + Sc(12), R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+
+            // Active output dot
+            if IsDef then
+            begin
+              C.Brush.Style := bsSolid;
+              C.Brush.Color := FAccentColor;
+              C.Pen.Color := clWhite;
+              C.Pen.Width := 1;
+              C.Ellipse(R.Right - Sc(26), R.Top + (RowH - Sc(12)) div 2, R.Right - Sc(14), R.Top + (RowH + Sc(12)) div 2);
+            end;
+          end;
+          CurY := CurY + RowH + Sc(8);
+        end;
+
+      qrkRefreshAudio:
+        begin
+          RowH := Sc(44);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := RGBToColor(34, 40, 54);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(20, 23, 31);
+              C.Pen.Color := RGBToColor(50, 56, 70);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(10), Sc(10));
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 15, True);
+            C.Font.Color := RGBToColor(186, 198, 214);
+            Txt := TruncateText(C, I18n.T('quickPanel.refreshOutputsBtn'), InnerW - Sc(24));
+            C.TextOut(R.Left + (InnerW - C.TextWidth(Txt)) div 2, R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+          end;
+          CurY := CurY + RowH + Sc(10);
+        end;
+    end;
+  end;
+
+  FMaxScrollY := Max(0, (CurY - ContentStartY) - (ViewBot - ViewTop));
+  if FScrollOffsetY > FMaxScrollY then FScrollOffsetY := FMaxScrollY;
+
+  // Mask out any scrolled overflow cleanly behind header & footer
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := RGBToColor(15, 17, 23);
+  C.FillRect(Ox + 2, 0, W, ViewTop);
+  C.FillRect(Ox + 2, ViewBot, W, H);
+
+  // --- HEADER (drawn above scrolled content) ---
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := RGBToColor(20, 23, 31);
+  C.FillRect(Ox + 2, 0, W, HeaderH);
+
+  FCloseBtnRect := Rect(Ox + W - PadX - Sc(38), Sc(22), Ox + W - PadX, Sc(60));
+  C.Brush.Color := RGBToColor(34, 38, 48);
+  C.Pen.Color := RGBToColor(68, 74, 90);
+  C.Pen.Width := 1;
+  C.RoundRect(FCloseBtnRect, Sc(10), Sc(10));
+  SetFontPx(C, 17, True);
+  C.Font.Color := RGBToColor(228, 228, 231);
+  C.Brush.Style := bsClear;
+  C.TextOut(
+    FCloseBtnRect.Left + ((FCloseBtnRect.Right - FCloseBtnRect.Left) - C.TextWidth('X')) div 2,
+    FCloseBtnRect.Top + ((FCloseBtnRect.Bottom - FCloseBtnRect.Top) - C.TextHeight('X')) div 2,
+    'X'
+  );
+
+  SetFontPx(C, 22, True);
+  C.Font.Color := clWhite;
+  ClockX := FCloseBtnRect.Left - Sc(14) - C.TextWidth(FSysInfo.ClockText);
+  C.TextOut(ClockX, Sc(26), FSysInfo.ClockText);
+
+  SetFontPx(C, 24, True);
+  C.Font.Color := clWhite;
+  Txt := TruncateText(C, I18n.T('quickPanel.title'), Max(Sc(80), ClockX - (Ox + PadX) - Sc(12)));
+  C.TextOut(Ox + PadX, Sc(24), Txt);
+
+  SetFontPx(C, 15, False);
+  if FHasActiveApp then
+  begin
+    C.Font.Color := FAccentColor;
+    SubTxt := I18n.Fmt('quickPanel.activeAppBadge', ['title', FActiveAppTitle]);
+    C.TextOut(Ox + PadX, Sc(64), TruncateText(C, SubTxt, InnerW));
+  end
+  else
+  begin
+    C.Font.Color := RGBToColor(161, 161, 170);
+    C.TextOut(Ox + PadX, Sc(58), FSysInfo.DateText);
+  end;
+
+  C.Pen.Color := RGBToColor(42, 46, 58);
+  C.Pen.Width := 1;
+  C.MoveTo(Ox + 2, HeaderH);
+  C.LineTo(W, HeaderH);
+
+  // Inline transient status toast inside drawer (above system info card)
+  if (FStatusMsg <> '') and (GetTickCount64 < FStatusExpireTick) then
+  begin
+    C.Brush.Style := bsSolid;
+    C.Brush.Color := BlendRgbColor(FAccentColor, RGBToColor(22, 26, 36), 0.25);
+    C.Pen.Color := FAccentColor;
+    C.Pen.Width := 1;
+    C.RoundRect(Ox + PadX, ViewBot - Sc(36), Ox + W - PadX, ViewBot - Sc(4), Sc(8), Sc(8));
+    C.Brush.Style := bsClear;
+    SetFontPx(C, 14, True);
+    C.Font.Color := clWhite;
+    Txt := TruncateText(C, FStatusMsg, InnerW - Sc(20));
+    C.TextOut(Ox + PadX + (InnerW - C.TextWidth(Txt)) div 2, ViewBot - Sc(36) + (Sc(32) - C.TextHeight(Txt)) div 2, Txt);
+  end;
+
+  // --- PINNED SYSTEM INFO FOOTER CARD ---
+  C.Pen.Color := RGBToColor(42, 46, 58);
+  C.Pen.Width := 1;
+  C.MoveTo(Ox + 2, H - FooterH);
+  C.LineTo(W, H - FooterH);
+
+  SysR := Rect(Ox + PadX, H - FooterH + Sc(14), Ox + W - PadX, H - Sc(44));
+  C.Brush.Style := bsSolid;
+  C.Brush.Color := RGBToColor(22, 25, 34);
+  C.Pen.Color := RGBToColor(44, 50, 64);
+  C.Pen.Width := 1;
+  C.RoundRect(SysR, Sc(12), Sc(12));
+
+  C.Brush.Style := bsClear;
+  SetFontPx(C, 12, True);
+  C.Font.Color := RGBToColor(148, 163, 184);
+  C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(10), UpperCase(I18n.T('quickPanel.sectionSystem')));
+
+  ColW := (SysR.Right - SysR.Left - Sc(28)) div 2;
+
+  // Row 1 Left: Network
+  SetFontPx(C, 14, True);
+  C.Brush.Style := bsSolid;
+  if FSysInfo.NetworkConnected then C.Brush.Color := RGBToColor(74, 222, 128)
+  else C.Brush.Color := RGBToColor(248, 113, 113);
+  C.Pen.Style := psClear;
+  C.Ellipse(SysR.Left + Sc(14), SysR.Top + Sc(41), SysR.Left + Sc(23), SysR.Top + Sc(50));
+  C.Pen.Style := psSolid;
+  C.Brush.Style := bsClear;
+  C.Font.Color := RGBToColor(226, 232, 240);
+  if FSysInfo.NetworkConnected then
+  begin
+    if FSysInfo.NetworkDetail <> '' then NetTxt := FSysInfo.NetworkDetail
+    else NetTxt := I18n.T('main.statusOnline');
+  end
+  else
+    NetTxt := I18n.T('main.statusOffline');
+  C.TextOut(SysR.Left + Sc(28), SysR.Top + Sc(36), TruncateText(C, NetTxt, ColW - Sc(18)));
+
+  // Row 1 Right: Gamepad + Battery
+  if FSysInfo.GamepadConnected then
+  begin
+    if FSysInfo.GamepadBatteryPct >= 0 then
+      PadTxt := I18n.T('main.statusGamepad') + ' · ' + IntToStr(FSysInfo.GamepadBatteryPct) + '%'
+    else
+      PadTxt := I18n.T('main.statusGamepad');
+    C.Font.Color := FAccentColor;
+  end
+  else
+  begin
+    PadTxt := I18n.T('quickPanel.noGamepad');
+    C.Font.Color := RGBToColor(148, 163, 184);
+  end;
+  C.TextOut(SysR.Left + Sc(14) + ColW + Sc(6), SysR.Top + Sc(36), TruncateText(C, PadTxt, ColW - Sc(6)));
+
+  // Row 2 Left: CPU + Temp
+  if FSysInfo.CpuLoadPercent >= 0 then
+  begin
+    CpuTxt := 'CPU ' + IntToStr(FSysInfo.CpuLoadPercent) + '%';
+    if FSysInfo.CpuTempC >= 0 then
+      CpuTxt := CpuTxt + ' · ' + IntToStr(FSysInfo.CpuTempC) + '°C';
+  end
+  else if FSysInfo.CpuTempC >= 0 then
+    CpuTxt := 'CPU ' + IntToStr(FSysInfo.CpuTempC) + '°C'
+  else
+    CpuTxt := 'CPU —';
+  SetFontPx(C, 14, False);
+  C.Font.Color := RGBToColor(203, 213, 225);
+  C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(68), TruncateText(C, CpuTxt, ColW - Sc(4)));
+
+  // Row 2 Right: RAM
+  if (FSysInfo.MemoryTotalMB > 0) and (FSysInfo.MemoryUsedMB >= 0) then
+    RamTxt := Format('RAM %.1f / %.1f GB', [FSysInfo.MemoryUsedMB / 1024.0, FSysInfo.MemoryTotalMB / 1024.0])
+  else
+    RamTxt := 'RAM —';
+  C.TextOut(SysR.Left + Sc(14) + ColW + Sc(6), SysR.Top + Sc(68), TruncateText(C, RamTxt, ColW - Sc(6)));
+
+  // Row 3: App Version
+  SetFontPx(C, 12, False);
+  C.Font.Color := RGBToColor(113, 113, 122);
+  C.TextOut(SysR.Left + Sc(14), SysR.Top + Sc(98), 'PlayOnTV v' + FSysInfo.AppVersion);
+
+  // Bottom shortcut hint
+  SetFontPx(C, 12, False);
+  C.Font.Color := RGBToColor(148, 163, 184);
+  HintTxt := TruncateText(C, I18n.T('quickPanel.footerHint'), InnerW);
+  C.TextOut(Ox + PadX, H - Sc(30), HintTxt);
+end;
+
+procedure TQuickPanelForm.OnMouseDownPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+var
+  I, Pct: Integer;
+begin
+  if Shift = [] then ;
+  if Button <> mbLeft then Exit;
+  if FClosing then Exit;
+
+  if PtInRect(FCloseBtnRect, Point(X, Y)) then
+  begin
+    PlayUiSound(uskBack, FUiSoundsEnabled);
+    CloseWithResult(qprDismiss);
+    Exit;
+  end;
+
+  if PtInRect(FVolMinusRect, Point(X, Y)) then
+  begin
+    AdjustVolumeBy(-5);
+    Exit;
+  end;
+
+  if PtInRect(FVolPlusRect, Point(X, Y)) then
+  begin
+    AdjustVolumeBy(5);
+    Exit;
+  end;
+
+  if (FVolTrackRect.Right > FVolTrackRect.Left) and PtInRect(FVolTrackRect, Point(X, Y)) then
+  begin
+    FDraggingVolume := True;
+    Pct := Round(((X - FVolTrackRect.Left) * 100.0) / Max(1, FVolTrackRect.Right - FVolTrackRect.Left));
+    SetVolumeDirect(Pct);
+    Exit;
+  end;
+
+  for I := 0 to High(FRows) do
+  begin
+    if (FRows[I].Rect.Bottom > FRows[I].Rect.Top) and PtInRect(FRows[I].Rect, Point(X, Y)) then
+    begin
+      FFocusIdx := I;
+      FPaintBox.Invalidate;
+      if FRows[I].Kind <> qrkVolume then
+        ActivateFocusedRow;
+      Exit;
+    end;
+  end;
+end;
+
+procedure TQuickPanelForm.OnMouseMovePanel(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+var
+  Pct: Integer;
+begin
+  if Shift = [] then ;
+  if Y < -9999 then ;
+  if not FDraggingVolume then Exit;
+  if FVolTrackRect.Right <= FVolTrackRect.Left then Exit;
+  Pct := Round(((X - FVolTrackRect.Left) * 100.0) / Max(1, FVolTrackRect.Right - FVolTrackRect.Left));
+  if Pct < 0 then Pct := 0 else if Pct > 100 then Pct := 100;
+  if Abs(Pct - FAudioStatus.VolumePercent) >= 2 then
+    SetVolumeDirect(Pct);
+end;
+
+procedure TQuickPanelForm.OnMouseUpPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
+begin
+  if (Button = mbLeft) or (Shift = []) or (X < 0) or (Y < 0) then ;
+  FDraggingVolume := False;
+end;
+
+function ShowQuickPanel(
+  AOwner: TComponent;
+  AExternalMode: Boolean;
+  const AActiveAppTitle: string;
+  AClockFormat24h: Boolean;
+  const AAccentColorHex: string;
+  AGamepadConnected: Boolean;
+  ATargetMonitorIndex: Integer = -1;
+  AUiSoundsEnabled: Boolean = True
+): TQuickPanelResult;
+var
+  Panel: TQuickPanelForm;
+begin
+  Result := qprDismiss;
+  Panel := TQuickPanelForm.CreatePanel(
+    AOwner,
+    AExternalMode,
+    AActiveAppTitle,
+    AClockFormat24h,
+    AAccentColorHex,
+    AGamepadConnected,
+    ATargetMonitorIndex,
+    AUiSoundsEnabled
+  );
+  try
+    if AExternalMode then
+      Panel.ShowModal
+    else
+      ShowModalOverOwner(AOwner, Panel, True);
+    Result := Panel.PanelResult;
+  finally
+    Panel.Free;
+  end;
+end;
+
+end.

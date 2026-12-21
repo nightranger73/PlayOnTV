@@ -17,7 +17,7 @@ procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 procedure ActivateModalOverlayForm(aForm: TForm);
 procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
 function IsEmbeddedModalActive: Boolean;
-function ShowModalOverOwner(aOwner: TComponent; aChild: TForm): TModalResult;
+function ShowModalOverOwner(aOwner: TComponent; aChild: TForm; aDockRight: Boolean = False): TModalResult;
 
 function ShowMessage10FootDialog(
   AOwner: TComponent;
@@ -253,6 +253,7 @@ type
     FChildKeyDown: TKeyEvent;
     FChildUtf8Key: TUTF8KeyPressEvent;
     FChildMouseWheel: TMouseWheelEvent;
+    FDockRight: Boolean;
     FInKeyDispatch: Boolean;
     FInUtf8Dispatch: Boolean;
     procedure DispatchKeyDown(var Key: Word; Shift: TShiftState);
@@ -263,7 +264,8 @@ type
       aPrevHostResize: TNotifyEvent;
       aChildKeyDown: TKeyEvent;
       aChildUtf8Key: TUTF8KeyPressEvent;
-      aChildMouseWheel: TMouseWheelEvent
+      aChildMouseWheel: TMouseWheelEvent;
+      aDockRight: Boolean = False
     );
     procedure CenterChild;
     procedure HandleHostKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -279,7 +281,8 @@ constructor TEmbeddedModalBridge.Create(
   aPrevHostResize: TNotifyEvent;
   aChildKeyDown: TKeyEvent;
   aChildUtf8Key: TUTF8KeyPressEvent;
-  aChildMouseWheel: TMouseWheelEvent
+  aChildMouseWheel: TMouseWheelEvent;
+  aDockRight: Boolean = False
 );
 begin
   inherited Create;
@@ -289,6 +292,7 @@ begin
   FChildKeyDown := aChildKeyDown;
   FChildUtf8Key := aChildUtf8Key;
   FChildMouseWheel := aChildMouseWheel;
+  FDockRight := aDockRight;
   FInKeyDispatch := False;
   FInUtf8Dispatch := False;
 end;
@@ -303,14 +307,26 @@ begin
   if (HostW <= 0) or (HostH <= 0) then Exit;
   ChildW := FChild.Width;
   ChildH := FChild.Height;
-  if ChildW > HostW - 24 then ChildW := HostW - 24;
-  if ChildH > HostH - 24 then ChildH := HostH - 24;
-  if ChildW < 320 then ChildW := 320;
-  if ChildH < 220 then ChildH := 220;
-  ChildL := (HostW - ChildW) div 2;
-  ChildT := (HostH - ChildH) div 2;
-  if ChildL < 0 then ChildL := 0;
-  if ChildT < 0 then ChildT := 0;
+  if FDockRight then
+  begin
+    if ChildW > HostW - 24 then ChildW := HostW - 24;
+    if ChildW < 320 then ChildW := 320;
+    ChildH := HostH;
+    ChildL := HostW - ChildW;
+    if ChildL < 0 then ChildL := 0;
+    ChildT := 0;
+  end
+  else
+  begin
+    if ChildW > HostW - 24 then ChildW := HostW - 24;
+    if ChildH > HostH - 24 then ChildH := HostH - 24;
+    if ChildW < 320 then ChildW := 320;
+    if ChildH < 220 then ChildH := 220;
+    ChildL := (HostW - ChildW) div 2;
+    ChildT := (HostH - ChildH) div 2;
+    if ChildL < 0 then ChildL := 0;
+    if ChildT < 0 then ChildT := 0;
+  end;
   FChild.SetBounds(ChildL, ChildT, ChildW, ChildH);
   FChild.BringToFront;
 end;
@@ -378,7 +394,7 @@ end;
 // Renders 10-foot modal dialogs directly INSIDE PlayOnTV's main window (like the Power Menu),
 // keeping fullscreen intact with zero OS window Z-order inversion or Linux gray-screen glitches.
 // Falls back to top-level ShowModal only if no visible host form exists (e.g. external overlays).
-function ShowModalOverOwner(aOwner: TComponent; aChild: TForm): TModalResult;
+function ShowModalOverOwner(aOwner: TComponent; aChild: TForm; aDockRight: Boolean = False): TModalResult;
 var
   OwnerForm, RootHost: TForm;
   PrevHostKeyDown, PrevChildKeyDown: TKeyEvent;
@@ -431,7 +447,7 @@ begin
     end;
 
     Bridge := TEmbeddedModalBridge.Create(
-      RootHost, aChild, PrevHostResize, PrevChildKeyDown, PrevChildUtf8Key, aChild.OnMouseWheel
+      RootHost, aChild, PrevHostResize, PrevChildKeyDown, PrevChildUtf8Key, aChild.OnMouseWheel, aDockRight
     );
     Inc(GEmbeddedModalDepth);
     try

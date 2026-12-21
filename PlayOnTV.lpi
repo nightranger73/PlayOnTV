@@ -66,6 +66,10 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="uAudioControl.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="uDialogCommon.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
@@ -91,6 +95,10 @@
       </Unit>
       <Unit>
         <Filename Value="uMainHelpers.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
+        <Filename Value="uQuickPanel.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>

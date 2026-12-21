@@ -15,7 +15,7 @@ uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
   LCLType, IntfGraphics, GraphType, FPImage,
   uTypes, uInputManager, uAppDiscovery, uSystemPower, uScreenInhibit, uUiAudio,
-  uConfigDialog, uDialogCommon, uI18n, uMainHelpers;
+  uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel;
 
 type
   TAtvCardHit = record
@@ -79,6 +79,8 @@ type
     FRunningCommandLine: string;
     FRunningSharedPwa: Boolean;
     FRunningShellApp: Boolean;
+    FRunningItemTitle: string;
+    FRunningItemIsPWA: Boolean;
     FPendingMinimize: Boolean;
     FLaunchingTitle: string;
     FLaunchAnimStep: Integer;
@@ -94,6 +96,7 @@ type
     FRestoreTimer: TTimer;
     FRestoreReinforceCount: Integer;
     FVirtualKeyboardOpen: Boolean;
+    FQuickPanelOpen: Boolean;
     FShowPowerOverlay: Boolean;
     FPowerSelection: Integer;
     FShowContextMenu: Boolean;
@@ -114,7 +117,7 @@ type
     FSleepTimerAction: TPowerAction;
     FLastTimerDispSec: Int64;
     FTabRects: array of TRect;
-    FAddCatRect, FSettingsRect, FExitRect, FDesignBadgeRect, FUpdateBadgeRect: TRect;
+    FAddCatRect, FQuickPanelRect, FSettingsRect, FExitRect, FDesignBadgeRect, FUpdateBadgeRect: TRect;
 
     FAtvHeroRect: TRect;
     FAtvScrollY: Integer;
@@ -179,8 +182,10 @@ type
     procedure StartupFocusTimerTimer(Sender: TObject);
     procedure CancelStartupFocusGuard;
     procedure HandleActivateSignalIfPresent;
+    function IsExternalOverlayOpen: Boolean;
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
+    procedure OpenQuickPanel;
     procedure KillRunningExternalApp;
     function GetSleepTimerRemainingSec: Int64;
     function FormatSleepTimerValue: string;
@@ -610,10 +615,14 @@ begin
   FReorderMode := False;
   FDesignMode := False;
   FDesignBadgeRect := Rect(0, 0, 0, 0);
+  FQuickPanelRect := Rect(0, 0, 0, 0);
   FRunningProcessPid := 0;
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FRunningItemTitle := '';
+  FRunningItemIsPWA := False;
+  FQuickPanelOpen := False;
   FPendingMinimize := False;
   FLaunchingTitle := '';
   FLaunchAnimStep := 0;
@@ -754,7 +763,7 @@ var
   FgExtWnd: PtrUInt;
 {$ENDIF}
 begin
-  if FVirtualKeyboardOpen then Exit;
+  if IsExternalOverlayOpen then Exit;
   if FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
      Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa then
   begin
@@ -787,7 +796,7 @@ end;
 
 procedure TMainForm.FormActivate(Sender: TObject);
 begin
-  if (not FVirtualKeyboardOpen) and
+  if (not IsExternalOverlayOpen) and
      (not FPendingMinimize) and
      FLauncherLeftForeground and
      (WindowState <> wsMinimized) and
@@ -798,7 +807,7 @@ begin
     FinishExternalAppSession(True);
     Exit;
   end;
-  if (Screen.ActiveForm = Self) and (not FVirtualKeyboardOpen) and (not IsEmbeddedModalActive) then
+  if (Screen.ActiveForm = Self) and (not IsExternalOverlayOpen) and (not IsEmbeddedModalActive) then
     FInputMgr.PausePolling(False);
 end;
 
@@ -824,7 +833,7 @@ begin
 
   if (not FPendingMinimize) and
      FLauncherLeftForeground and
-     (not FVirtualKeyboardOpen) and
+     (not IsExternalOverlayOpen) and
      (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
      (GetTickCount64 - FLaunchTick >= 1500) then
   begin
@@ -1595,6 +1604,13 @@ begin
     Exit;
   end;
 
+  if aAction = naQuickPanel then
+  begin
+    if (not FShowPowerOverlay) and (not FShowContextMenu) then
+      OpenQuickPanel;
+    Exit;
+  end;
+
   if FShowPowerOverlay then
   begin
     case aAction of
@@ -2011,6 +2027,11 @@ begin
       begin
         CycleSelectedTileSize;
         Exit;
+      end
+      else
+      begin
+        OpenQuickPanel;
+        Exit;
       end;
     naPrevTab:
       if Length(FConfig.Tabs) > 0 then
@@ -2119,6 +2140,7 @@ begin
   if FileExists(SigFile) then DeleteFile(SigFile);
   VkSigFile := GetVirtualKeyboardSignalFile;
   if FileExists(VkSigFile) then DeleteFile(VkSigFile);
+  if FileExists(GetQuickPanelSignalFile) then DeleteFile(GetQuickPanelSignalFile);
 
   FRestoreTimer.Enabled := False;
   FRestoreReinforceCount := 0;
@@ -2172,6 +2194,8 @@ begin
 
   FRunningSharedPwa := (Item.Kind = likPWA) and (not Item.PwaIsolatedProfile);
   FRunningShellApp := (Item.Kind = likNative) and (Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1);
+  FRunningItemTitle := Item.Title;
+  FRunningItemIsPWA := (Item.InputPolicy = ipPWA);
   FPendingMinimize := True;
   FLaunchingTitle := Item.Title;
   FLaunchAnimStep := 0;
@@ -2330,7 +2354,7 @@ begin
   end;
 
   // Never fight external apps launched by the user, open PlayOnTV dialogs, or intentional minimize
-  if FVirtualKeyboardOpen or FShowPowerOverlay or IsEmbeddedModalActive or
+  if IsExternalOverlayOpen or FShowPowerOverlay or IsEmbeddedModalActive or
      FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
      Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa or
      (WindowState = wsMinimized) or
@@ -2382,7 +2406,7 @@ begin
     RestoreLauncherToForeground;
     FRestoreReinforceCount := 3;
     if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := True;
-    if Assigned(FInputMgr) and (not FVirtualKeyboardOpen) and (not IsEmbeddedModalActive) then
+    if Assigned(FInputMgr) and (not IsExternalOverlayOpen) and (not IsEmbeddedModalActive) then
       FInputMgr.PausePolling(False);
   end;
 end;
@@ -2392,7 +2416,7 @@ var
   NeedReinforce: Boolean;
 begin
   if (FRestoreReinforceCount <= 0) or
-     FVirtualKeyboardOpen or
+     IsExternalOverlayOpen or
      IsEmbeddedModalActive or
      FInputMgr.ExternalAppRunning or
      ProcessMonitorTimer.Enabled or
@@ -2420,12 +2444,17 @@ begin
   begin
     RestoreLauncherToForeground;
     FInputMgr.SetExternalAppRunning(False, False);
-    if not FVirtualKeyboardOpen then
+    if not IsExternalOverlayOpen then
       FInputMgr.PausePolling(False);
   end;
 
   if FRestoreReinforceCount <= 0 then
     FRestoreTimer.Enabled := False;
+end;
+
+function TMainForm.IsExternalOverlayOpen: Boolean;
+begin
+  Result := FVirtualKeyboardOpen or FQuickPanelOpen;
 end;
 
 procedure TMainForm.FinishExternalAppSession(aRestoreWindow: Boolean);
@@ -2437,6 +2466,8 @@ begin
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FRunningItemTitle := '';
+  FRunningItemIsPWA := False;
   FPendingMinimize := False;
   FLaunchingTitle := '';
   FLaunchAnimStep := 0;
@@ -2462,7 +2493,7 @@ begin
   end;
   // Re-sync focus guard now that the launcher window is back in the foreground.
   FInputMgr.SetExternalAppRunning(False, False);
-  if not FVirtualKeyboardOpen then
+  if not IsExternalOverlayOpen then
     FInputMgr.PausePolling(False);
   PaintBoxUI.Invalidate;
 end;
@@ -2472,7 +2503,7 @@ var
   PrevWinRef, TypedText, VkSigFile: string;
   SendEnter, Accepted: Boolean;
 begin
-  if FVirtualKeyboardOpen then Exit;
+  if IsExternalOverlayOpen then Exit;
   if (not FRunningSharedPwa) and (not FRunningShellApp) and ((not Assigned(FRunningProcess)) or (not FRunningProcess.Running)) then Exit;
   FVirtualKeyboardOpen := True;
   VkSigFile := GetVirtualKeyboardSignalFile;
@@ -2504,6 +2535,88 @@ begin
   end;
 end;
 
+procedure TMainForm.OpenQuickPanel;
+var
+  ExtRunning: Boolean;
+  PrevWinRef, QpSigFile, ActiveTitle: string;
+  PanelRes: TQuickPanelResult;
+begin
+  if IsExternalOverlayOpen then Exit;
+  QpSigFile := GetQuickPanelSignalFile;
+  if FileExists(QpSigFile) then DeleteFile(QpSigFile);
+
+  ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
+  // Never open the Quick Menu overlay over native games (ipSuspendInput)
+  if ExtRunning and (not FRunningItemIsPWA) then
+    Exit;
+
+  if ExtRunning and FRunningItemIsPWA then
+  begin
+    FQuickPanelOpen := True;
+    PrevWinRef := CaptureExternalForegroundWindow;
+    ProcessMonitorTimer.Enabled := False;
+    FInputMgr.PausePolling(True);
+    ActiveTitle := Trim(FRunningItemTitle);
+    if ActiveTitle = '' then ActiveTitle := I18n.T('quickPanel.activePwaFallback');
+    PanelRes := qprDismiss;
+    try
+      PanelRes := ShowQuickPanel(
+        nil,
+        True,
+        ActiveTitle,
+        FConfig.Settings.ClockFormat24h,
+        FConfig.Settings.AccentColorHex,
+        FInputMgr.GamepadConnected,
+        FConfig.Settings.TargetMonitorIndex,
+        FConfig.Settings.UiSoundsEnabled
+      );
+    finally
+      if FileExists(QpSigFile) then DeleteFile(QpSigFile);
+      {$IFNDEF WINDOWS}
+      if IsWaylandSession then SendToBack;
+      {$ENDIF}
+      FQuickPanelOpen := False;
+    end;
+
+    if PanelRes = qprCloseActiveApp then
+    begin
+      KillRunningExternalApp;
+      Exit;
+    end;
+
+    RestoreExternalForegroundWindow(PrevWinRef);
+    FInputMgr.PausePolling(False);
+    if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
+      ProcessMonitorTimer.Enabled := True;
+
+    if PanelRes = qprOpenVirtualKeyboard then
+      OpenExternalVirtualKeyboard;
+  end
+  else
+  begin
+    if IsEmbeddedModalActive then Exit;
+    FQuickPanelOpen := True;
+    FInputMgr.PausePolling(True);
+    try
+      ShowQuickPanel(
+        Self,
+        False,
+        '',
+        FConfig.Settings.ClockFormat24h,
+        FConfig.Settings.AccentColorHex,
+        FInputMgr.GamepadConnected,
+        FConfig.Settings.TargetMonitorIndex,
+        FConfig.Settings.UiSoundsEnabled
+      );
+    finally
+      if FileExists(QpSigFile) then DeleteFile(QpSigFile);
+      FQuickPanelOpen := False;
+      FInputMgr.PausePolling(False);
+      ForceRepaintOwnerForm(Self);
+    end;
+  end;
+end;
+
 procedure TMainForm.KillRunningExternalApp;
 var
   SigFile, VkSigFile: string;
@@ -2512,6 +2625,7 @@ begin
   if FileExists(SigFile) then DeleteFile(SigFile);
   VkSigFile := GetVirtualKeyboardSignalFile;
   if FileExists(VkSigFile) then DeleteFile(VkSigFile);
+  if FileExists(GetQuickPanelSignalFile) then DeleteFile(GetQuickPanelSignalFile);
 
   ProcessMonitorTimer.Enabled := False;
   if FRunningShellApp or FRunningSharedPwa then
@@ -2554,6 +2668,15 @@ begin
   if FileExists(VkSigFile) then
   begin
     OpenExternalVirtualKeyboard;
+    Exit;
+  end;
+
+  if FileExists(GetQuickPanelSignalFile) then
+  begin
+    if FRunningItemIsPWA then
+      OpenQuickPanel
+    else
+      DeleteFile(GetQuickPanelSignalFile);
     Exit;
   end;
 
@@ -2617,7 +2740,7 @@ begin
 
   // If the user manually brought PlayOnTV back to the foreground (e.g. via Taskbar / Alt+Tab),
   // immediately restore fullscreen layout and re-enable gamepad/remote control.
-  if (not FVirtualKeyboardOpen) and
+  if (not IsExternalOverlayOpen) and
      (not FPendingMinimize) and
      FLauncherLeftForeground and
      (NowTick - FLaunchTick >= 2000) and
@@ -2927,6 +3050,12 @@ begin
     if FDesignMode and PtInRect(FDesignBadgeRect, Point(X, Y)) then
     begin
       SetDesignMode(False);
+      Exit;
+    end;
+    if PtInRect(FQuickPanelRect, Point(X, Y)) then
+    begin
+      PlaySfx(uskSelect);
+      OpenQuickPanel;
       Exit;
     end;
     if PtInRect(FSettingsRect, Point(X, Y)) then
@@ -3957,7 +4086,7 @@ var
   C: TCanvas;
   W, H, I, Cols, VisRows, TotalRows, StartX, StartY, MarginX, ScrollPx, TileTop: Integer;
   TileSz, TileGp, IconSz, TileW, TileH, TitleFontSz, IconTopPad, TitleBottomOff: Integer;
-  CurX, TabW, ClockW, ClockX, ClockY, DateW, ExitW, SetW, AddCatW, DesignW, UpdW, BadgeStartX, TitleEndX, StatusX, NetTxtW, PadTxtW, TimerTxtW: Integer;
+  CurX, TabW, ClockW, ClockX, ClockY, DateW, ExitW, SetW, QuickW, AddCatW, DesignW, UpdW, BadgeStartX, TitleEndX, StatusX, NetTxtW, PadTxtW, TimerTxtW: Integer;
   AvailTabsW, UsedTabsW, FirstVisTab, LastVisTab, TabCount, SelDrawIdx: Integer;
   RadBtn, RadTab, BtnTop, BtnBot, TabTop, TabBot, TabTxtY: Integer;
   TabWidths: array of Integer;
@@ -3965,7 +4094,7 @@ var
   Placements: TBentoPlacementArray;
   P: TBentoPlacement;
   IsSelected: Boolean;
-  HeaderHint, AddCatStr, SettingsStr, ExitStr, DesignStr, UpdStr, EmptyHintStr, NetStr, PadStr, TimerStr: string;
+  HeaderHint, AddCatStr, QuickStr, SettingsStr, ExitStr, DesignStr, UpdStr, EmptyHintStr, NetStr, PadStr, TimerStr: string;
   LayoutModeStr: string;
   TabIconSz, TabIconStroke: Integer;
   TabIconR: TRect;
@@ -3979,6 +4108,7 @@ begin
   H := PaintBoxUI.Height;
   if (W <= 0) or (H <= 0) or (FTileGlass1x1 = nil) then Exit;
 
+  FQuickPanelRect := Rect(0, 0, 0, 0);
   FSettingsRect := Rect(0, 0, 0, 0);
   FAddCatRect := Rect(0, 0, 0, 0);
   FDesignBadgeRect := Rect(0, 0, 0, 0);
@@ -4105,7 +4235,17 @@ begin
   DrawOutlinedText(C, FSettingsRect.Left + (SetW - C.TextWidth(SettingsStr)) div 2,
     BtnTop + ((BtnBot - BtnTop) - C.TextHeight(SettingsStr)) div 2, SettingsStr, clWhite);
 
-  StatusX := FSettingsRect.Left - Sc(18);
+  QuickStr := I18n.T('main.quickPanelBtn');
+  QuickW := C.TextWidth(QuickStr) + Sc(28);
+  if QuickW < Sc(118) then QuickW := Sc(118);
+  FQuickPanelRect := Rect(FSettingsRect.Left - Sc(12) - QuickW, BtnTop, FSettingsRect.Left - Sc(12), BtnBot);
+
+  C.StretchDraw(FQuickPanelRect, FTopBtnGlass);
+  C.RoundRect(FQuickPanelRect, RadBtn, RadBtn);
+  DrawOutlinedText(C, FQuickPanelRect.Left + (QuickW - C.TextWidth(QuickStr)) div 2,
+    BtnTop + ((BtnBot - BtnTop) - C.TextHeight(QuickStr)) div 2, QuickStr, clWhite);
+
+  StatusX := FQuickPanelRect.Left - Sc(18);
 
   C.StretchDraw(FExitRect, FTopBtnGlass);
   C.RoundRect(FExitRect, RadBtn, RadBtn);

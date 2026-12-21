@@ -31,7 +31,7 @@ type
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naToggleDesignMode, naContextMenu, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
-    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard
+    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel
   );
 
   TOnNavActionEvent = procedure(Sender: TObject; aAction: TNavAction) of object;
@@ -56,6 +56,8 @@ type
     FKillComboTick: QWord;
     FStartTapTick: QWord;
     FStartTapArmed: Boolean;
+    FBackTapTick: QWord;
+    FBackTapArmed: Boolean;
     FXHoldStartTick: QWord;
     FXHoldFired: Boolean;
     // Built-in Gamepad -> Mouse & Keyboard emulation state (zero AntiMicroX dependency)
@@ -404,6 +406,14 @@ begin
     Exit(True);
   end;
 
+  // F9 opens the collapsible right-side Quick Menu over active PWAs
+  if VK = VK_F9 then
+  begin
+    FPendingRemoteAction := naQuickPanel;
+    FWinHookSwallowedVK[VK] := True;
+    Exit(True);
+  end;
+
   // Track physical keyboard typing so Enter right after typing submits naturally
   if ((VK >= Ord('0')) and (VK <= Ord('9'))) or
      ((VK >= Ord('A')) and (VK <= Ord('Z'))) or
@@ -550,6 +560,9 @@ const
   KEY_F3         = 61;
   KEY_F4         = 62;
   KEY_F8         = 66;
+  KEY_F9         = 67;
+  KEY_OPTION     = 357;
+  KEY_AUDIO      = 392;
   KEY_UP         = 103;
   KEY_PAGEUP     = 104;
   KEY_LEFT       = 105;
@@ -595,6 +608,7 @@ const
   XK_F3                   = $FFC0;
   XK_F4                   = $FFC1;
   XK_F8                   = $FFC5;
+  XK_F9                   = $FFC6;
   XF86XK_AudioLowerVolume = $1008FF11;
   XF86XK_AudioRaiseVolume = $1008FF13;
   XF86XK_AudioStop        = $1008FF15;
@@ -913,6 +927,7 @@ begin
       try
         FXGrabbedCount := 0;
         AddGrabKey(XK_F8, 11); // Always allow toggling Remote Mouse ON/OFF
+        AddGrabKey(XK_F9, 12); // Always allow opening the Quick Panel over active PWAs
         if FRemoteMouseEnabled then
         begin
           AddGrabKey(XK_Up, 1);
@@ -1000,6 +1015,11 @@ begin
           end;
           Continue;
         end;
+        if (Ev.code = KEY_F9) or (Ev.code = KEY_OPTION) or (Ev.code = KEY_AUDIO) then
+        begin
+          if Ev.value = 1 then FPendingRemoteAction := naQuickPanel;
+          Continue;
+        end;
         if not FRemoteMouseEnabled then Continue;
 
         if FIsLauncherFocused then
@@ -1081,6 +1101,7 @@ begin
               StartLinuxRemoteGrab;
               Break;
             end;
+          12: FPendingRemoteAction := naQuickPanel;
         end;
       end;
     end;
@@ -1553,6 +1574,8 @@ begin
   FKillComboTick := 0;
   FStartTapTick := 0;
   FStartTapArmed := False;
+  FBackTapTick := 0;
+  FBackTapArmed := False;
   FXHoldStartTick := 0;
   FXHoldFired := False;
   FMouseFracX := 0.0;
@@ -1822,6 +1845,9 @@ begin
                   (Pos('home', LowLine) > 0) or (Pos('root menu', LowLine) > 0) or
                   (Pos('blue', LowLine) > 0) or (Pos('f1', LowLine) > 0) then
             lAction := naKillExternalApp
+          else if (Pos('sound select', LowLine) > 0) or (Pos('top menu', LowLine) > 0) or
+                  (Pos('contents menu', LowLine) > 0) or (Pos('f9', LowLine) > 0) then
+            lAction := naQuickPanel
           else if (Pos('yellow', LowLine) > 0) or (Pos('green', LowLine) > 0) or
                   (Pos('info', LowLine) > 0) or (Pos('setup', LowLine) > 0) or
                   (Pos('text', LowLine) > 0) or (Pos('subtitle', LowLine) > 0) or
@@ -1855,6 +1881,7 @@ begin
         else if (Pos('f3', LowLine) > 0) or (Pos('green', LowLine) > 0) then lAction := naNewCategory
         else if (Pos('f4', LowLine) > 0) or (Pos('yellow', LowLine) > 0) then lAction := naSettings
         else if (Pos('info', LowLine) > 0) or (Pos('display', LowLine) > 0) or (Pos('contents menu', LowLine) > 0) then lAction := naContextMenu
+        else if (Pos('sound select', LowLine) > 0) or (Pos('top menu', LowLine) > 0) or (Pos('setup', LowLine) > 0) or (Pos('f9', LowLine) > 0) then lAction := naQuickPanel
         else if (Pos('f1', LowLine) > 0) or (Pos('blue', LowLine) > 0) or (Pos('standby', LowLine) > 0) or (Pos('power', LowLine) > 0) then lAction := naPowerMenu;
 
         if lAction <> naNone then
@@ -1896,6 +1923,8 @@ begin
   FKillComboTick := 0;
   FStartTapTick := 0;
   FStartTapArmed := False;
+  FBackTapTick := 0;
+  FBackTapArmed := False;
   FXHoldStartTick := 0;
   FXHoldFired := False;
   FPendingRemoteAction := naNone;
@@ -2260,10 +2289,13 @@ begin
         (((NormButtons and (64 or 128)) = (64 or 128)) or ((NormButtons and 1024) <> 0));
       if (NormButtons and 64) <> 0 then
         FStartTapArmed := False;
+      if (NormButtons and 128) <> 0 then
+        FBackTapArmed := False;
 
       if KillComboHeld then
       begin
         FStartTapArmed := False;
+        FBackTapArmed := False;
         if FKillComboTick = 0 then
           FKillComboTick := NowTick
         else if NowTick - FKillComboTick >= 350 then
@@ -2285,14 +2317,46 @@ begin
       begin
         ReleaseAllEmulatedInputs;
         FStartTapArmed := False;
+        FBackTapArmed := False;
         FLastGamepadButtons := NormButtons;
         Exit;
+      end;
+
+      // R3 (512) or quick tap on Back/Select alone (64) opens the right-side Quick Menu over PWAs
+      if ((NormButtons and 512) <> 0) and ((FLastGamepadButtons and 512) = 0) then
+      begin
+        FStartTapArmed := False;
+        FBackTapArmed := False;
+        ReleaseAllEmulatedInputs;
+        FLastGamepadButtons := NormButtons;
+        if Assigned(FOnNavAction) then FOnNavAction(Self, naQuickPanel);
+        Exit;
+      end;
+
+      if ((NormButtons and 64) <> 0) and ((FLastGamepadButtons and 64) = 0) and ((NormButtons and 128) = 0) then
+      begin
+        FBackTapTick := NowTick;
+        FBackTapArmed := True;
+      end
+      else if ((NormButtons and 64) = 0) and ((FLastGamepadButtons and 64) <> 0) then
+      begin
+        if FBackTapArmed and (NowTick - FBackTapTick < 600) then
+        begin
+          FBackTapArmed := False;
+          FStartTapArmed := False;
+          ReleaseAllEmulatedInputs;
+          FLastGamepadButtons := NormButtons;
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naQuickPanel);
+          Exit;
+        end;
+        FBackTapArmed := False;
       end;
 
       // L3 (256) or quick tap on Start alone (128) opens the 10-foot Virtual Keyboard over the app
       if ((NormButtons and 256) <> 0) and ((FLastGamepadButtons and 256) = 0) then
       begin
         FStartTapArmed := False;
+        FBackTapArmed := False;
         ReleaseAllEmulatedInputs;
         FLastGamepadButtons := NormButtons;
         if Assigned(FOnNavAction) then FOnNavAction(Self, naVirtualKeyboard);
@@ -2422,6 +2486,8 @@ begin
       if Assigned(FOnNavAction) then FOnNavAction(Self, naReorder);
     if ((NormButtons and 512) <> 0) and ((FLastGamepadButtons and 512) = 0) then
       if Assigned(FOnNavAction) then FOnNavAction(Self, naResizeTile);
+    if ((NormButtons and 1024) <> 0) and ((FLastGamepadButtons and 1024) = 0) then
+      if Assigned(FOnNavAction) then FOnNavAction(Self, naQuickPanel);
 
     FLastGamepadButtons := NormButtons;
   end;
@@ -2506,6 +2572,7 @@ begin
               5: lAction := naNextTab;
               6: lAction := naSettings;
               7: lAction := naPowerMenu;
+              8: lAction := naQuickPanel;
               9: lAction := naReorder;
               10: lAction := naResizeTile;
             end;
@@ -2570,10 +2637,13 @@ begin
          ((FLinuxJoyBtns and (1 shl 8)) <> 0));
       if (FLinuxJoyBtns and (1 shl 6)) <> 0 then
         FStartTapArmed := False;
+      if (FLinuxJoyBtns and (1 shl 7)) <> 0 then
+        FBackTapArmed := False;
 
       if KillComboHeld then
       begin
         FStartTapArmed := False;
+        FBackTapArmed := False;
         if FKillComboTick = 0 then
           FKillComboTick := NowTick
         else if NowTick - FKillComboTick >= 350 then
@@ -2595,13 +2665,45 @@ begin
       begin
         ReleaseAllEmulatedInputs;
         FStartTapArmed := False;
+        FBackTapArmed := False;
       end
       else
       begin
+        // R3 (bit 10) or quick tap on Back/Select without Start (bit 6) opens the right-side Quick Menu over PWAs
+        if ((FLinuxJoyBtns and (1 shl 10)) <> 0) and ((FPrevLinuxJoyBtns and (1 shl 10)) = 0) then
+        begin
+          FStartTapArmed := False;
+          FBackTapArmed := False;
+          ReleaseAllEmulatedInputs;
+          FPrevLinuxJoyBtns := FLinuxJoyBtns;
+          if Assigned(FOnNavAction) then FOnNavAction(Self, naQuickPanel);
+          Exit;
+        end;
+
+        if ((FLinuxJoyBtns and (1 shl 6)) <> 0) and ((FPrevLinuxJoyBtns and (1 shl 6)) = 0) and ((FLinuxJoyBtns and (1 shl 7)) = 0) then
+        begin
+          FBackTapTick := NowTick;
+          FBackTapArmed := True;
+        end
+        else if ((FLinuxJoyBtns and (1 shl 6)) = 0) and ((FPrevLinuxJoyBtns and (1 shl 6)) <> 0) then
+        begin
+          if FBackTapArmed and (NowTick - FBackTapTick < 600) then
+          begin
+            FBackTapArmed := False;
+            FStartTapArmed := False;
+            ReleaseAllEmulatedInputs;
+            FPrevLinuxJoyBtns := FLinuxJoyBtns;
+            if Assigned(FOnNavAction) then FOnNavAction(Self, naQuickPanel);
+            Exit;
+          end;
+          FBackTapArmed := False;
+        end;
+
         // L3 (bit 9) or quick tap on Start without Back (bit 7) opens the Virtual Keyboard over the app
         if ((FLinuxJoyBtns and (1 shl 9)) <> 0) and ((FPrevLinuxJoyBtns and (1 shl 9)) = 0) then
         begin
           FStartTapArmed := False;
+          FBackTapArmed := False;
           ReleaseAllEmulatedInputs;
           FPrevLinuxJoyBtns := FLinuxJoyBtns;
           if Assigned(FOnNavAction) then FOnNavAction(Self, naVirtualKeyboard);
@@ -2751,6 +2853,7 @@ begin
     Ord('D'): begin SetActiveMode(idmKeyboard); lAction := naToggleDesignMode; end;
     Ord('I'): begin SetActiveMode(idmKeyboard); lAction := naContextMenu; end;
     Ord('P'): begin SetActiveMode(idmKeyboard); lAction := naPowerMenu; end;
+    Ord('O'), VK_F9: begin SetActiveMode(idmKeyboard); lAction := naQuickPanel; end;
     Ord('0'), VK_NUMPAD0: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt0; end;
     Ord('1'), VK_NUMPAD1: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt1; end;
     Ord('2'), VK_NUMPAD2: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt2; end;

@@ -85,7 +85,8 @@
     "layoutSwitchedToast": "Disposição alterada para {mode}",
     "layoutBentoShort": "Bento",
     "layoutAndroidTvShort": "Android TV",
-    "layoutSideRailShort": "Lateral"
+    "layoutSideRailShort": "Lateral",
+    "quickPanelBtn": "Rápido [O]"
   },
   "keyboard": {
     "titlePrefix": "Teclado: ",
@@ -338,5 +339,29 @@
     "web": "Web e Navegador",
     "tools": "Utilitários",
     "folder": "Personalizada"
+  },
+  "quickPanel": {
+    "title": "Menu Rápido",
+    "activeAppBadge": "Em execução: {title}",
+    "activePwaFallback": "App Web",
+    "closeAppBtn": "Fechar {title}",
+    "virtualKeyboardBtn": "Abrir Teclado Virtual",
+    "sectionAudio": "Volume e Áudio",
+    "volumeLabel": "Volume Principal",
+    "muteBtn": "Silenciar Áudio",
+    "unmuteBtn": "Reativar Áudio",
+    "mutedBadge": "MUDO",
+    "activeBadge": "ATIVO",
+    "mutedStatus": "Áudio silenciado",
+    "unmutedStatus": "Áudio reativado",
+    "sectionOutputs": "Saída de Áudio",
+    "refreshOutputsBtn": "Atualizar Dispositivos de Áudio",
+    "audioRefreshed": "Dispositivos de áudio atualizados",
+    "outputSwitched": "Saída de áudio: {name}",
+    "outputSwitchFailed": "Não foi possível alterar a saída de áudio",
+    "audioUnavailable": "Controlo de áudio do sistema indisponível",
+    "sectionSystem": "Info do Sistema",
+    "noGamepad": "Sem Comando",
+    "footerHint": "Cima/Baixo: Mover  ·  Esq/Dir: Volume  ·  OK: Selecionar  ·  B/Esc: Fechar"
   }
 }

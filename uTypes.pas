@@ -178,6 +178,7 @@ function CycleCategoryIconId(const Current: string; Delta: Integer = 1): string;
 function HexToColorDef(const HexStr: string; DefaultColor: TColor): TColor;
 function GetKillBrowserSignalFile: string;
 function GetVirtualKeyboardSignalFile: string;
+function GetQuickPanelSignalFile: string;
 function GetActivateSignalFile: string;
 function GetUserDataDir: string;
 function FindBundledResourcePath(const RelPath: string): string;
@@ -509,6 +510,11 @@ end;
 function GetVirtualKeyboardSignalFile: string;
 begin
   Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_vk.sig';
+end;
+
+function GetQuickPanelSignalFile: string;
+begin
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_quickpanel.sig';
 end;
 
 function GetActivateSignalFile: string;

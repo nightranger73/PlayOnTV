@@ -50,6 +50,7 @@
 | Xbox Controller | PlayStation Controller | Fallback Combo / Remote | Action |
 | :--- | :--- | :--- | :--- |
 | **Start / Menu** (quick tap) | **Options** (quick tap) | **L3** (Left Stick click) · Remote **Yellow / Green / Info / F3** | **Open 10-Foot Virtual Keyboard** |
+| **Back / Select** (quick tap) | **Share / Create** (quick tap) | **R3** (Right Stick click) · Keyboard/Remote **F9 / Audio / Top Menu** | **Open Right-Side Quick Menu** *(Audio output, Volume/Mute, System Info, Close PWA)* |
 | **Xbox / Guide** | **PS Button** | **Hold Back + Start** (350 ms) · Remote **Exit / Stop / Home / Blue** | **Close App / Browser & Return to PlayOnTV** |
 
 > **Tip — Typing Passwords & URLs**: Move the cursor into a text field with **Left Stick** + **A** (or TV Remote **Arrows** + **OK**), then press **L3** / **Start** / **Yellow** to pop up the 10-foot Virtual Keyboard. Use **SEND** to type into the browser or **SEND+↵** to type and submit immediately.

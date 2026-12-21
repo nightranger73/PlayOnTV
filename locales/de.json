@@ -85,7 +85,8 @@
     "layoutSwitchedToast": "Layout gewechselt zu {mode}",
     "layoutBentoShort": "Bento",
     "layoutAndroidTvShort": "Android TV",
-    "layoutSideRailShort": "Seitenleiste"
+    "layoutSideRailShort": "Seitenleiste",
+    "quickPanelBtn": "Schnell [O]"
   },
   "keyboard": {
     "titlePrefix": "Tastatur: ",
@@ -338,5 +339,29 @@
     "web": "Web & Browser",
     "tools": "Werkzeuge",
     "folder": "Benutzerdefiniert"
+  },
+  "quickPanel": {
+    "title": "Schnellmenü",
+    "activeAppBadge": "Aktiv: {title}",
+    "activePwaFallback": "Web-App",
+    "closeAppBtn": "{title} schließen",
+    "virtualKeyboardBtn": "Bildschirmtastatur öffnen",
+    "sectionAudio": "Lautstärke & Audio",
+    "volumeLabel": "Gesamtlautstärke",
+    "muteBtn": "Ton stummschalten",
+    "unmuteBtn": "Stummschaltung aufheben",
+    "mutedBadge": "STUMM",
+    "activeBadge": "EIN",
+    "mutedStatus": "Ton stummgeschaltet",
+    "unmutedStatus": "Ton aktiviert",
+    "sectionOutputs": "Audioausgabe",
+    "refreshOutputsBtn": "Audiogeräte aktualisieren",
+    "audioRefreshed": "Audiogeräte aktualisiert",
+    "outputSwitched": "Audioausgabe: {name}",
+    "outputSwitchFailed": "Audioausgabe konnte nicht gewechselt werden",
+    "audioUnavailable": "System-Audiosteuerung nicht verfügbar",
+    "sectionSystem": "Systeminfo",
+    "noGamepad": "Kein Gamepad",
+    "footerHint": "Hoch/Runter: Wählen  ·  Links/Rechts: Lautstärke  ·  OK: Bestätigen  ·  B/Esc: Schließen"
   }
 }

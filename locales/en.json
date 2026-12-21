@@ -85,7 +85,8 @@
     "layoutSwitchedToast": "Layout switched to {mode}",
     "layoutBentoShort": "Bento",
     "layoutAndroidTvShort": "Android TV",
-    "layoutSideRailShort": "Side Rail"
+    "layoutSideRailShort": "Side Rail",
+    "quickPanelBtn": "Quick [O]"
   },
   "keyboard": {
     "titlePrefix": "Keyboard: ",
@@ -338,5 +339,29 @@
     "web": "Web & Browser",
     "tools": "Utilities",
     "folder": "Custom"
+  },
+  "quickPanel": {
+    "title": "Quick Menu",
+    "activeAppBadge": "Running: {title}",
+    "activePwaFallback": "Web App",
+    "closeAppBtn": "Close {title}",
+    "virtualKeyboardBtn": "Open Virtual Keyboard",
+    "sectionAudio": "Volume & Audio",
+    "volumeLabel": "Master Volume",
+    "muteBtn": "Mute Audio",
+    "unmuteBtn": "Unmute Audio",
+    "mutedBadge": "MUTED",
+    "activeBadge": "ON",
+    "mutedStatus": "Audio muted",
+    "unmutedStatus": "Audio unmuted",
+    "sectionOutputs": "Audio Output",
+    "refreshOutputsBtn": "Refresh Audio Devices",
+    "audioRefreshed": "Audio devices refreshed",
+    "outputSwitched": "Audio output: {name}",
+    "outputSwitchFailed": "Could not switch audio output",
+    "audioUnavailable": "System audio control unavailable",
+    "sectionSystem": "System Info",
+    "noGamepad": "No Gamepad",
+    "footerHint": "Up/Down: Move  ·  Left/Right: Volume  ·  OK: Select  ·  B/Esc: Close"
   }
 }

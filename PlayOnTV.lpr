@@ -1,7 +1,7 @@
 program PlayOnTV;
 {
   PlayOnTV — Native 10-foot TV launcher for Windows and Linux (Lazarus / Free Pascal).
-  Handles lightweight CLI signal flags (--kill-browser, --virtual-keyboard) before
+  Handles lightweight CLI signal flags (--kill-browser, --virtual-keyboard, --quick-panel) before
   initializing the LCL fullscreen UI so external hotkeys can control an active instance.
 }
 
@@ -25,6 +25,7 @@ uses
   uScreenInhibit,
   uBackupManager,
   uUiAudio,
+  uAudioControl,
   uDialogCommon,
   uFilePickerDialog,
   uCoverBrowserDialog,
@@ -32,6 +33,7 @@ uses
   uSettingsDialog,
   uConfigDialog,
   uMainHelpers,
+  uQuickPanel,
   uMainForm;
 
 {$R *.res}
@@ -79,6 +81,14 @@ begin
        (ParamStr(I) = '--osk') then
     begin
       WriteSignalFileSafe(GetVirtualKeyboardSignalFile, 'vk');
+      YieldLauncherWindowToBackground(0);
+      Exit;
+    end;
+    if (LowerCase(ParamStr(I)) = '--quick-panel') or
+       (LowerCase(ParamStr(I)) = '--quick-menu') or
+       (ParamStr(I) = '-q') then
+    begin
+      WriteSignalFileSafe(GetQuickPanelSignalFile, 'qp');
       YieldLauncherWindowToBackground(0);
       Exit;
     end;

@@ -44,11 +44,13 @@ PlayOnTV starts in **clean daily-use mode** (immutable layout: no "+ Add App" ti
   - **R** / **L3** (Gamepad) / **F5**: Toggle **Reorder Mode** (move tiles with Arrows/D-Pad, move a tile to another category with **Q / E** or **LB / RB**, or reorder category tabs when focused).
   - **M** / **Y** (Gamepad) / **Red**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**) with **Tile Size** and **Online Cover Studio**.
   - **Delete**: Remove selected item · **C** / **X** / **Green**: New Category · **S** / **Select** / **Yellow**: Settings.
+- **O** / **F9** (Keyboard) / **R3** or **Guide** (Gamepad, daily mode) / **Audio / Top Menu** (TV Remote): Open the **Right-Side Quick Menu** (switch audio output device, adjust volume & mute, view system status, or close an active PWA). Also available during active **PWAs** via **R3**, quick tap **Back/Select**, or **F9** (disabled during native games).
 - **P** / **Start** / **Power**: Power Menu (**0** Exit App, **1** Sleep / Standby, **2** Reboot, **3** Power Off, **4** Scheduled Sleep Timer, **5 / Esc** Cancel).
 - **Hold Back + Start (1s)** (Gamepad): Emergency shortcut from any running game or background state to bring PlayOnTV back to fullscreen and reclaim gamepad control (without closing the game).
 - **CLI Utilities**:
   - `PlayOnTV --kill-browser` (or `-k`): Closes the active PWA/external app and returns focus to PlayOnTV.
   - `PlayOnTV --virtual-keyboard` (or `--osk`): Opens the 10-foot Virtual Keyboard over the active window.
+  - `PlayOnTV --quick-panel` (or `-q`): Opens the collapsible right-side Quick Menu drawer over PlayOnTV or an active PWA.
 
 ## Built-in Gamepad & TV Remote Mouse Cheatsheet (PWA & Desktop Apps)
 
