@@ -78,7 +78,8 @@ function IsWindowHandleForeground(aWinHandle: PtrUInt): Boolean;
 procedure CloseExternalWindowHandle(aWnd: PtrUInt);
 function CaptureExternalForegroundWindow: string;
 procedure RestoreExternalForegroundWindow(const WinRef: string);
-function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean): Boolean;
+function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean;
+  AllowClipboardFallback: Boolean = True): Boolean;
 function WasLaunchedViaAutostart: Boolean;
 function IsAutostartEnabled: Boolean;
 function SetAutostartEnabled(aEnable: Boolean): Boolean;
@@ -457,14 +458,88 @@ end;
 
 function NormalizePwaUrl(const RawUrl: string): string;
 var
-  S, LowS: string;
+  S, LowS, Safe, HostPart, AfterColon: string;
+  I, ColonPos, SlashPos, SchemeLen: Integer;
+  Ch: Char;
+  IsHostPort: Boolean;
 begin
-  S := StringReplace(StringReplace(Trim(RawUrl), #13, '', [rfReplaceAll]), #10, '', [rfReplaceAll]);
-  if S = '' then Exit('');
+  Result := '';
+  S := Trim(RawUrl);
+  if S = '' then Exit;
+
+  // Reject any control characters (CR/LF/NUL/TAB/etc.)
+  Safe := '';
+  for I := 1 to Length(S) do
+  begin
+    Ch := S[I];
+    if (Ord(Ch) < 32) or (Ord(Ch) = 127) then
+    begin
+      if (Ch = #13) or (Ch = #10) then Continue;
+      Exit('');
+    end;
+    Safe := Safe + Ch;
+  end;
+  S := Trim(Safe);
+  if S = '' then Exit;
+
   LowS := LowerCase(S);
-  if (Pos('://', LowS) = 0) and (Pos('about:', LowS) <> 1) and (Pos('file:', LowS) <> 1) then
+  if Pos('://', LowS) > 0 then
+  begin
+    if (Pos('http://', LowS) <> 1) and (Pos('https://', LowS) <> 1) then
+      Exit('');
+  end
+  else
+  begin
+    // Reject dangerous non-HTTP schemes like javascript:, data:, file:, about:, vbscript:
+    ColonPos := Pos(':', LowS);
+    SlashPos := Pos('/', LowS);
+    if (ColonPos > 0) and ((SlashPos = 0) or (ColonPos < SlashPos)) then
+    begin
+      AfterColon := Copy(LowS, ColonPos + 1, Length(LowS));
+      if Pos('/', AfterColon) > 0 then
+        AfterColon := Copy(AfterColon, 1, Pos('/', AfterColon) - 1);
+      IsHostPort := (AfterColon <> '');
+      for I := 1 to Length(AfterColon) do
+        if not (AfterColon[I] in ['0'..'9']) then
+        begin
+          IsHostPort := False;
+          Break;
+        end;
+      if not IsHostPort then
+        Exit('');
+    end;
     S := 'https://' + S;
-  Result := S;
+    LowS := LowerCase(S);
+  end;
+
+  if Pos('https://', LowS) = 1 then SchemeLen := 8
+  else if Pos('http://', LowS) = 1 then SchemeLen := 7
+  else Exit('');
+
+  HostPart := Copy(S, SchemeLen + 1, Length(S));
+  SlashPos := Pos('/', HostPart);
+  if SlashPos > 0 then
+    HostPart := Copy(HostPart, 1, SlashPos - 1);
+  if (Trim(HostPart) = '') or (Pos(' ', HostPart) > 0) or
+     (Pos('"', HostPart) > 0) or (Pos('''', HostPart) > 0) then
+    Exit('');
+
+  // Percent-encode quotes, whitespace, and shell/CLI metacharacters to prevent
+  // browser CLI argument injection (especially via CreateProcessW on Windows).
+  Safe := '';
+  for I := 1 to Length(S) do
+  begin
+    case S[I] of
+      ' ': Safe := Safe + '%20';
+      '"': Safe := Safe + '%22';
+      '''': Safe := Safe + '%27';
+      '<': Safe := Safe + '%3C';
+      '>': Safe := Safe + '%3E';
+      '`': Safe := Safe + '%60';
+      else Safe := Safe + S[I];
+    end;
+  end;
+  Result := Safe;
 end;
 
 function IsGeckoBrowserCmd(const Browser: string): Boolean;
@@ -2448,7 +2523,8 @@ begin
 end;
 {$ENDIF}
 
-function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean): Boolean;
+function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean;
+  AllowClipboardFallback: Boolean = True): Boolean;
 {$IFDEF WINDOWS}
 var
   WStr: UnicodeString;
@@ -2492,7 +2568,7 @@ begin
 
   Sent := WinSendInput(Length(Inputs), @Inputs[0], SizeOf(TWinInput));
   Result := Sent > 0;
-  if (not Result) and (TextToSend <> '') then
+  if (not Result) and AllowClipboardFallback and (TextToSend <> '') then
   try
     Clipboard.AsText := TextToSend;
   except
@@ -2530,12 +2606,6 @@ var
   IsWayland: Boolean;
 begin
   Result := False;
-  if TextToSend <> '' then
-  try
-    Clipboard.AsText := TextToSend;
-  except
-  end;
-
   RestoreExternalForegroundWindow(WinRef);
   Sleep(170);
 
@@ -2595,6 +2665,14 @@ begin
         RunInjector('ydotool', ['key', '28:1', '28:0']);
       if Result then Exit;
     end;
+  end;
+
+  // Only fall back to system clipboard if all key injectors failed and caller allows it
+  // (never leak masked passwords into the clipboard).
+  if (not Result) and AllowClipboardFallback and (TextToSend <> '') then
+  try
+    Clipboard.AsText := TextToSend;
+  except
   end;
 end;
 {$ENDIF}

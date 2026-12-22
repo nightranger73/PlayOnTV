@@ -14,7 +14,7 @@ interface
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
   uTypes, uMainHelpers, uInputManager, uAppDiscovery, uI18n, uSystemPower, uBackupManager, uUiAudio,
-  uDialogCommon, uFilePickerDialog, uUpdateDialog;
+  uDialogCommon, uFilePickerDialog, uUpdateDialog, uWebCompanion;
 
 function ShowSettingsAndTabsDialog(
   AOwner: TComponent;
@@ -65,6 +65,9 @@ type
     procedure CycleSuspendDisplayOutput(Delta: Integer);
     procedure CycleSuspendDisplayDelay(Delta: Integer);
     procedure ToggleUiSounds;
+    procedure ToggleWebCompanion;
+    procedure CycleWebCompanionPort(Delta: Integer);
+    procedure OpenWebCompanionQR;
     procedure ToggleAutoCheckUpdates;
     procedure RunCheckUpdates;
     procedure CycleRestoreChoice(Delta: Integer);
@@ -118,7 +121,7 @@ const
     6,  // Header Status Indicators
     1   // Interface Language
   );
-  SETTINGS_TAB1_COUNT = 11;
+  SETTINGS_TAB1_COUNT = 13;
   SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
     4,  // Default PWA Browser
     7,  // Start at System Boot
@@ -127,6 +130,8 @@ const
     16, // Watched Display Output
     17, // Display-Off Suspend Delay
     9,  // UI Navigation Sounds
+    18, // Enable Web Companion (LAN)
+    19, // Web Companion QR & Port
     10, // Full Backup
     11, // Quick Restore
     12, // Auto-Check Updates at Startup
@@ -505,6 +510,100 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TSettings10FootForm.ToggleWebCompanion;
+begin
+  if FConfig.Settings.WebCompanionEnabled then
+  begin
+    FConfig.Settings.WebCompanionEnabled := False;
+    WebCompanion.StopServer;
+  end
+  else
+  begin
+    if WebCompanion.StartServer(FConfig.Settings.WebCompanionPort, FConfig.Settings.WebCompanionPassword) then
+    begin
+      FConfig.Settings.WebCompanionEnabled := True;
+      FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
+    end
+    else
+    begin
+      FConfig.Settings.WebCompanionEnabled := False;
+      FInput.PausePolling(True);
+      try
+        ShowMessage10FootDialog(Self, I18n.T('settings.companionEnabledLabel'),
+          I18n.Fmt('settings.companionStartErr', ['err', WebCompanion.LastError]), mtError, False);
+      finally
+        ActivateModalOverlayForm(Self);
+        FInput.PausePolling(False);
+      end;
+    end;
+  end;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleWebCompanionPort(Delta: Integer);
+const
+  Ports: array[0..3] of Integer = (8765, 8766, 8080, 9090);
+var
+  CurIdx, I: Integer;
+begin
+  CurIdx := 0;
+  for I := 0 to 3 do
+    if FConfig.Settings.WebCompanionPort = Ports[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + 4) mod 4;
+  FConfig.Settings.WebCompanionPort := Ports[CurIdx];
+  if FConfig.Settings.WebCompanionEnabled then
+  begin
+    if WebCompanion.RestartServer(FConfig.Settings.WebCompanionPort, FConfig.Settings.WebCompanionPassword) then
+      FConfig.Settings.WebCompanionPassword := WebCompanion.Password
+    else
+      FConfig.Settings.WebCompanionEnabled := False;
+  end;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.OpenWebCompanionQR;
+begin
+  if not WebCompanion.IsRunning then
+  begin
+    if WebCompanion.StartServer(FConfig.Settings.WebCompanionPort, FConfig.Settings.WebCompanionPassword) then
+    begin
+      FConfig.Settings.WebCompanionEnabled := True;
+      FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
+      FChanged := True;
+    end
+    else
+    begin
+      FInput.PausePolling(True);
+      try
+        ShowMessage10FootDialog(Self, I18n.T('settings.companionEnabledLabel'),
+          I18n.Fmt('settings.companionStartErr', ['err', WebCompanion.LastError]), mtError, False);
+      finally
+        ActivateModalOverlayForm(Self);
+        FInput.PausePolling(False);
+      end;
+      Exit;
+    end;
+  end;
+  FInput.PausePolling(True);
+  try
+    if ShowCompanionQRDialog(Self, FConfig.Settings.AccentColorHex, False) then
+    begin
+      FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
+      FChanged := True;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+  end;
+  FPaintBox.Invalidate;
+end;
+
 procedure TSettings10FootForm.ToggleAutoCheckUpdates;
 begin
   FConfig.Settings.AutoCheckUpdates := not FConfig.Settings.AutoCheckUpdates;
@@ -777,6 +876,8 @@ begin
     16: CycleSuspendDisplayOutput(1);
     17: CycleSuspendDisplayDelay(1);
     9: ToggleUiSounds;
+    18: ToggleWebCompanion;
+    19: OpenWebCompanionQR;
     10: RunFullBackup;
     11: RunQuickRestore;
     12: ToggleAutoCheckUpdates;
@@ -859,6 +960,8 @@ begin
             16: CycleSuspendDisplayOutput(-1);
             17: CycleSuspendDisplayDelay(-1);
             9: ToggleUiSounds;
+            18: ToggleWebCompanion;
+            19: CycleWebCompanionPort(-1);
             11: CycleRestoreChoice(-1);
             12: ToggleAutoCheckUpdates;
             14: CycleLayoutModeSetting(-1);
@@ -895,6 +998,8 @@ begin
             16: CycleSuspendDisplayOutput(1);
             17: CycleSuspendDisplayDelay(1);
             9: ToggleUiSounds;
+            18: ToggleWebCompanion;
+            19: CycleWebCompanionPort(1);
             11: CycleRestoreChoice(1);
             12: ToggleAutoCheckUpdates;
             14: CycleLayoutModeSetting(1);
@@ -1461,6 +1566,36 @@ begin
             begin
               ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
               StateCol := $D4D4D8;
+            end;
+          end;
+        18:
+          begin
+            LabelTxt := I18n.T('settings.companionEnabledLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.WebCompanionEnabled and WebCompanion.IsRunning then
+            begin
+              ValTxt := '[X]  ' + WebCompanion.ServerURL;
+              StateCol := RGBToColor(52, 211, 153);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $A1A1AA;
+            end;
+          end;
+        19:
+          begin
+            LabelTxt := I18n.T('settings.companionQrLabel');
+            HintTxt := I18n.T('settings.companionQrHint');
+            if FConfig.Settings.WebCompanionEnabled and WebCompanion.IsRunning then
+            begin
+              ValTxt := I18n.Fmt('settings.companionQrVal', ['port', IntToStr(FConfig.Settings.WebCompanionPort)]);
+              StateCol := RGBToColor(56, 189, 248);
+            end
+            else
+            begin
+              ValTxt := I18n.Fmt('settings.companionPortOnlyVal', ['port', IntToStr(FConfig.Settings.WebCompanionPort)]);
+              StateCol := $71717A;
             end;
           end;
         10:

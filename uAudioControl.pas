@@ -64,6 +64,7 @@ type
   end;
 
 function QueryAudioState(out aStatus: TAudioStatus; out aDevices: TAudioOutputArray): Boolean;
+function QueryMasterVolumeFast(out aVolumePercent: Integer; out aMuted: Boolean): Boolean;
 function SetMasterVolumePercent(aPercent: Integer; const aBackendHint: string = ''): Boolean;
 function ToggleMasterMute(const aBackendHint: string = ''): Boolean;
 function SetDefaultAudioOutput(const aDeviceId, aBackendHint: string): Boolean;
@@ -1818,6 +1819,112 @@ begin
     Result := QueryLinuxAmixerState(aStatus, aDevices);
   {$ENDIF}
 end;
+
+// Lightweight, thread-safe volume/mute query (skips full device enumeration).
+function QueryMasterVolumeFast(out aVolumePercent: Integer; out aMuted: Boolean): Boolean;
+{$IFDEF WINDOWS}
+const
+  COINIT_MULTITHREADED = $0;
+var
+  InitHr: HResult;
+  ShouldUninit: Boolean;
+  EnumObj: IWinMMDeviceEnumerator;
+  DefDev: IWinMMDevice;
+  EpVolPtr: Pointer;
+  EpVol: IWinAudioEndpointVolume;
+  VolScalar: Single;
+  IsMuted: LongBool;
+begin
+  Result := False;
+  aVolumePercent := 50;
+  aMuted := False;
+  InitHr := WinCoInitializeEx(nil, COINIT_MULTITHREADED);
+  if InitHr = HResult($80010106) then // RPC_E_CHANGED_MODE
+    InitHr := WinCoInitializeEx(nil, COINIT_APARTMENTTHREADED);
+  ShouldUninit := (InitHr = S_OK) or (InitHr = S_FALSE);
+  try
+    try
+      EnumObj := nil;
+      if not Succeeded(WinCoCreateInstance(CLSID_MMDeviceEnumerator_Win, nil, CLSCTX_ALL_WIN, IID_IMMDeviceEnumerator_Win, EnumObj)) then Exit;
+      DefDev := nil;
+      if not Succeeded(EnumObj.GetDefaultAudioEndpoint(E_DATAFLOW_RENDER, E_ROLE_CONSOLE, DefDev)) or (not Assigned(DefDev)) then Exit;
+      EpVol := nil;
+      EpVolPtr := nil;
+      if Succeeded(DefDev.Activate(IID_IAudioEndpointVolume_Win, CLSCTX_ALL_WIN, nil, EpVolPtr)) and (EpVolPtr <> nil) then
+      begin
+        Pointer(EpVol) := EpVolPtr;
+        VolScalar := 0.5;
+        if Succeeded(EpVol.GetMasterVolumeLevelScalar(VolScalar)) then
+          aVolumePercent := ClampInt(Round(VolScalar * 100.0), 0, 100);
+        IsMuted := False;
+        if Succeeded(EpVol.GetMute(IsMuted)) then
+          aMuted := IsMuted;
+        Result := True;
+        EpVol := nil;
+      end;
+    except
+      Result := False;
+    end;
+  finally
+    DefDev := nil;
+    EnumObj := nil;
+    if ShouldUninit then WinCoUninitialize;
+  end;
+end;
+{$ELSE}
+var
+  OutVol, OutMute, VolStr: string;
+  PctVal, BrkPos: Integer;
+  FmtDot: TFormatSettings;
+  VolFloat: Double;
+begin
+  Result := False;
+  aVolumePercent := 50;
+  aMuted := False;
+
+  if FindDefaultExecutablePath('wpctl') <> '' then
+  begin
+    if RunLinuxCmdCapture('wpctl', ['get-volume', '@DEFAULT_AUDIO_SINK@'], OutVol, 800) then
+    begin
+      aMuted := Pos('MUTED', UpperCase(OutVol)) > 0;
+      VolStr := Trim(OutVol);
+      if Pos('Volume:', VolStr) = 1 then
+        VolStr := Trim(Copy(VolStr, 8, Length(VolStr)));
+      BrkPos := Pos(' ', VolStr);
+      if BrkPos > 0 then
+        VolStr := Trim(Copy(VolStr, 1, BrkPos - 1));
+      FmtDot := DefaultFormatSettings;
+      FmtDot.DecimalSeparator := '.';
+      VolFloat := StrToFloatDef(VolStr, 0.5, FmtDot);
+      aVolumePercent := ClampInt(Round(VolFloat * 100.0), 0, 100);
+      Exit(True);
+    end;
+  end;
+
+  if FindDefaultExecutablePath('pactl') <> '' then
+  begin
+    if RunLinuxCmdCapture('pactl', ['get-sink-volume', '@DEFAULT_SINK@'], OutVol, 800) and
+       ParseFirstPercentToken(OutVol, PctVal) then
+    begin
+      aVolumePercent := PctVal;
+      if RunLinuxCmdCapture('pactl', ['get-sink-mute', '@DEFAULT_SINK@'], OutMute, 800) then
+        aMuted := Pos('yes', LowerCase(OutMute)) > 0;
+      Exit(True);
+    end;
+  end;
+
+  if FindDefaultExecutablePath('amixer') <> '' then
+  begin
+    if RunLinuxCmdCapture('amixer', ['get', 'Master'], OutVol, 800) and
+       ParseFirstPercentToken(OutVol, PctVal) then
+    begin
+      aVolumePercent := PctVal;
+      aMuted := Pos('[off]', LowerCase(OutVol)) > 0;
+      Exit(True);
+    end;
+  end;
+end;
+{$ENDIF}
 
 function SetMasterVolumePercent(aPercent: Integer; const aBackendHint: string = ''): Boolean;
 var

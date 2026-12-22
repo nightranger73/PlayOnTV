@@ -148,6 +148,9 @@ type
     UiSoundsEnabled: Boolean;
     AutoCheckUpdates: Boolean;
     SkippedUpdateVersion: string;
+    WebCompanionEnabled: Boolean;
+    WebCompanionPort: Integer;
+    WebCompanionPassword: string;
   end;
 
   TLauncherConfig = class
@@ -194,6 +197,11 @@ function CleanupOldTempCache(AMaxAgeDays: Integer = 30): Integer;
 procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
 
 implementation
+
+{$IFDEF UNIX}
+uses
+  BaseUnix;
+{$ENDIF}
 
 const
   DIAG_LOG_MAX_BYTES = 262144; // 256 KB rotation threshold
@@ -588,8 +596,10 @@ begin
   Cand := ExeDir + Clean;
   if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
 
-  // 2. Development layout (binary compiled into bin/, resources in repo root)
+  // 2. Development layout (binary compiled into bin/ or bin/<target>/, resources in repo root)
   Cand := ExpandFileName(ExeDir + '..' + PathDelim + Clean);
+  if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
+  Cand := ExpandFileName(ExeDir + '..' + PathDelim + '..' + PathDelim + Clean);
   if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
 
   // 3. Current working directory fallback
@@ -744,6 +754,7 @@ begin
   ForceDirectories(UserDir + 'assets' + PathDelim + 'covers');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'cover_gallery');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'wallpapers');
+  ForceDirectories(UserDir + 'assets' + PathDelim + 'companion');
 
   // Seed missing bundled assets (wallpapers, icons) into user data folder
   BundledAssets := FindBundledResourcePath('assets');
@@ -1100,6 +1111,9 @@ begin
   Settings.UiSoundsEnabled := True;
   Settings.AutoCheckUpdates := True;
   Settings.SkippedUpdateVersion := '';
+  Settings.WebCompanionEnabled := False;
+  Settings.WebCompanionPort := 8765;
+  Settings.WebCompanionPassword := '';
 end;
 
 destructor TLauncherConfig.Destroy;
@@ -1173,6 +1187,9 @@ begin
      (Settings.SuspendDisplayDelaySec <> 30) then
     Settings.SuspendDisplayDelaySec := 10;
 
+  if (Settings.WebCompanionPort < 1024) or (Settings.WebCompanionPort > 65535) then
+    Settings.WebCompanionPort := 8765;
+
   if Settings.WallpaperPath = '' then
     Settings.WallpaperPath := 'assets/gamepad-dark.jpg';
 
@@ -1244,6 +1261,11 @@ begin
           Settings.UiSoundsEnabled := SetObj.Get('uiSoundsEnabled', True);
           Settings.AutoCheckUpdates := SetObj.Get('autoCheckUpdates', True);
           Settings.SkippedUpdateVersion := Trim(SetObj.Get('skippedUpdateVersion', ''));
+          Settings.WebCompanionEnabled := SetObj.Get('webCompanionEnabled', False);
+          Settings.WebCompanionPort := SetObj.Get('webCompanionPort', 8765);
+          if (Settings.WebCompanionPort < 1024) or (Settings.WebCompanionPort > 65535) then
+            Settings.WebCompanionPort := 8765;
+          Settings.WebCompanionPassword := Trim(SetObj.Get('webCompanionPassword', ''));
         end;
 
         TabsNode := Root.Find('tabs');
@@ -1360,6 +1382,9 @@ begin
       SetObj.Add('uiSoundsEnabled', Settings.UiSoundsEnabled);
       SetObj.Add('autoCheckUpdates', Settings.AutoCheckUpdates);
       SetObj.Add('skippedUpdateVersion', Settings.SkippedUpdateVersion);
+      SetObj.Add('webCompanionEnabled', Settings.WebCompanionEnabled);
+      SetObj.Add('webCompanionPort', Settings.WebCompanionPort);
+      SetObj.Add('webCompanionPassword', Trim(Settings.WebCompanionPassword));
       Root.Add('settings', SetObj);
 
       TabsArr := TJSONArray.Create;
@@ -1406,6 +1431,12 @@ begin
       end;
       {$ELSE}
       Replaced := RenameFile(TmpFile, FileName);
+      if Replaced then
+      begin
+        fpChmod(FileName, &600);
+        if FileExists(BakFile) then
+          fpChmod(BakFile, &600);
+      end;
       {$ENDIF}
       Result := Replaced;
     except

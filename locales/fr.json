@@ -278,7 +278,13 @@
     "tabCategories": "Catégories",
     "tabNavHint": "[Q/E · LB/RB] Section   [Flèches/D-Pad] Naviguer   [Entrée/(A)] Modifier   [Échap/(B)] Fermer",
     "layoutModeLabel": "Style de Disposition :",
-    "btnCycleIcon": "Icône"
+    "btnCycleIcon": "Icône",
+    "companionEnabledLabel": "Activer le Compagnon Web (LAN) :",
+    "companionQrLabel": "QR Code Compagnon & Port :",
+    "companionQrHint": "[Entrée : QR & Mot de passe  ·  G/D : Port]",
+    "companionQrVal": "Afficher QR & Mot de passe  ·  Port {port}",
+    "companionPortOnlyVal": "Port {port} (activez le Compagnon ci-dessus)",
+    "companionStartErr": "Impossible de démarrer le serveur Compagnon Web : {err}"
   },
   "update": {
     "headerBadge": "MàJ v{ver} [U]",
@@ -353,6 +359,15 @@
     "audioUnavailable": "Contrôle audio système indisponible",
     "sectionSystem": "Infos Système",
     "noGamepad": "Sans Manette",
-    "footerHint": "Haut/Bas : Naviguer  ·  Gauche/Droite : Volume  ·  OK : Choisir  ·  B/Échap : Fermer"
+    "footerHint": "Haut/Bas : Naviguer  ·  Gauche/Droite : Volume  ·  OK : Choisir  ·  B/Échap : Fermer",
+    "companionQrBtn": "Compagnon Web QR & Mot de passe"
+  },
+  "companion": {
+    "qrTitle": "Compagnon Web (LAN)",
+    "qrSubtitle": "Scannez depuis votre smartphone ou ouvrez sur un PC sur le même Wi-Fi",
+    "addressLabel": "ADRESSE LOCALE",
+    "passwordLabel": "MOT DE PASSE",
+    "trustedNote": "Les appareils avec ce mot de passe restent approuvés",
+    "changePassword": "Changer le mot de passe"
   }
 }

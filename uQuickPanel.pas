@@ -19,10 +19,10 @@ uses
   {$ENDIF}
   Classes, SysUtils, Types, Math, Forms, Controls, Graphics, ExtCtrls, LCLType,
   uTypes, uI18n, uInputManager, uSystemPower, uUiAudio, uDialogCommon,
-  uMainHelpers, uAudioControl;
+  uMainHelpers, uAudioControl, uWebCompanion;
 
 type
-  TQuickPanelResult = (qprDismiss, qprCloseActiveApp, qprOpenVirtualKeyboard);
+  TQuickPanelResult = (qprDismiss, qprCloseActiveApp, qprOpenVirtualKeyboard, qprOpenCompanionQR);
 
 function ShowQuickPanel(
   AOwner: TComponent;
@@ -92,6 +92,7 @@ type
   TQuickRowKind = (
     qrkCloseApp,
     qrkVirtualKeyboard,
+    qrkCompanionQR,
     qrkVolume,
     qrkMute,
     qrkAudioDevice,
@@ -454,6 +455,9 @@ begin
     AddRow(qrkVirtualKeyboard);
   end;
 
+  if WebCompanion.IsRunning then
+    AddRow(qrkCompanionQR);
+
   AddRow(qrkVolume);
   AddRow(qrkMute);
 
@@ -571,6 +575,11 @@ begin
       begin
         PlayUiSound(uskSelect, FUiSoundsEnabled);
         CloseWithResult(qprOpenVirtualKeyboard);
+      end;
+    qrkCompanionQR:
+      begin
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        CloseWithResult(qprOpenCompanionQR);
       end;
     qrkVolume, qrkMute:
       ToggleMuteAction;
@@ -936,6 +945,38 @@ begin
             SetFontPx(C, 16, True);
             C.Font.Color := clWhite;
             Txt := TruncateText(C, I18n.T('quickPanel.virtualKeyboardBtn'), InnerW - Sc(28));
+            C.TextOut(R.Left + Sc(16), R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+          end;
+          CurY := CurY + RowH + Sc(12);
+        end;
+
+      qrkCompanionQR:
+        begin
+          RowH := Sc(48);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := BlendRgbColor(FAccentColor, RGBToColor(22, 34, 48), 0.28);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(22, 28, 40);
+              C.Pen.Color := RGBToColor(48, 66, 92);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(12), Sc(12));
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 15, True);
+            C.Font.Color := RGBToColor(125, 211, 252);
+            Txt := TruncateText(C,
+              I18n.T('quickPanel.companionQrBtn'),
+              InnerW - Sc(28));
             C.TextOut(R.Left + Sc(16), R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
           end;
           CurY := CurY + RowH + Sc(16);

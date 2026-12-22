@@ -13,9 +13,9 @@ interface
 
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
-  LCLType, IntfGraphics, GraphType, FPImage,
+  LCLType, IntfGraphics, GraphType, FPImage, fpjson,
   uTypes, uInputManager, uAppDiscovery, uSystemPower, uScreenInhibit, uUiAudio,
-  uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel;
+  uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel, uWebCompanion;
 
 type
   TAtvCardHit = record
@@ -100,6 +100,9 @@ type
     FRestoreReinforceCount: Integer;
     FVirtualKeyboardOpen: Boolean;
     FQuickPanelOpen: Boolean;
+    FCompanionQrOpen: Boolean;
+    FCompanionTimer: TTimer;
+    FLastCompanionSnapTick: QWord;
     FShowPowerOverlay: Boolean;
     FPowerSelection: Integer;
     FShowContextMenu: Boolean;
@@ -195,7 +198,12 @@ type
     function IsExternalOverlayOpen: Boolean;
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
-    procedure OpenQuickPanel;
+    procedure OpenQuickPanel(AAllowOverNative: Boolean = False);
+    procedure OpenCompanionQR(AExternalMode: Boolean);
+    procedure SyncWebCompanionState;
+    procedure PushCompanionStateSnapshot;
+    procedure CompanionTimerTimer(Sender: TObject);
+    procedure ExecuteCompanionCmd(const Cmd: TCompanionCmd);
     procedure KillRunningExternalApp;
     function GetSleepTimerRemainingSec: Int64;
     function FormatSleepTimerValue: string;
@@ -639,6 +647,8 @@ begin
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
   FQuickPanelOpen := False;
+  FCompanionQrOpen := False;
+  FLastCompanionSnapTick := 0;
   FPendingMinimize := False;
   FLaunchingTitle := '';
   FLaunchAnimStep := 0;
@@ -721,6 +731,12 @@ begin
   SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
   FLastClockTick := GetTickCount64;
   ResetDisplayOffWatcher(15000);
+
+  FCompanionTimer := TTimer.Create(Self);
+  FCompanionTimer.Enabled := False;
+  FCompanionTimer.Interval := 35;
+  FCompanionTimer.OnTimer := @CompanionTimerTimer;
+  SyncWebCompanionState;
 
   Color := $120F0F;
   OnShow := @FormShow;
@@ -885,6 +901,8 @@ begin
   if Assigned(FRestoreTimer) then FRestoreTimer.Enabled := False;
   if Assigned(FStartupFocusTimer) then FStartupFocusTimer.Enabled := False;
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
+  if Assigned(FCompanionTimer) then FCompanionTimer.Enabled := False;
+  WebCompanion.StopServer;
   SetScreenSaverInhibit(False);
 
   FreeAndNil(FUpdateCheckThread);
@@ -1622,6 +1640,7 @@ begin
          (NormalizeVersionStr(FConfig.Settings.SkippedUpdateVersion) = FUpdateInfo.LatestVersion) then
         FHasUpdateNotice := False;
     end;
+    SyncWebCompanionState;
     if ReqExit then
     begin
       FConfig.SaveToFile(FConfigFile);
@@ -1808,7 +1827,7 @@ begin
   if aAction = naQuickPanel then
   begin
     if (not FShowPowerOverlay) and (not FShowContextMenu) then
-      OpenQuickPanel;
+      OpenQuickPanel(FInputMgr.ActiveMode = idmRemote);
     Exit;
   end;
 
@@ -2656,7 +2675,7 @@ end;
 
 function TMainForm.IsExternalOverlayOpen: Boolean;
 begin
-  Result := FVirtualKeyboardOpen or FQuickPanelOpen;
+  Result := FVirtualKeyboardOpen or FQuickPanelOpen or FCompanionQrOpen;
 end;
 
 procedure TMainForm.FinishExternalAppSession(aRestoreWindow: Boolean);
@@ -2739,7 +2758,7 @@ begin
   end;
 end;
 
-procedure TMainForm.OpenQuickPanel;
+procedure TMainForm.OpenQuickPanel(AAllowOverNative: Boolean = False);
 var
   ExtRunning: Boolean;
   PrevWinRef, QpSigFile, ActiveTitle: string;
@@ -2750,11 +2769,11 @@ begin
   if FileExists(QpSigFile) then DeleteFile(QpSigFile);
 
   ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
-  // Never open the Quick Menu overlay over native games (ipSuspendInput)
-  if ExtRunning and (not FRunningItemIsPWA) then
+  // Block accidental gamepad Quick Panel over native games unless explicitly requested (Web Companion / Remote / CLI)
+  if ExtRunning and (not FRunningItemIsPWA) and (not AAllowOverNative) then
     Exit;
 
-  if ExtRunning and FRunningItemIsPWA then
+  if ExtRunning then
   begin
     FQuickPanelOpen := True;
     PrevWinRef := CaptureExternalForegroundWindow;
@@ -2789,6 +2808,19 @@ begin
       Exit;
     end;
 
+    if PanelRes = qprOpenCompanionQR then
+    begin
+      OpenCompanionQR(True);
+      if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
+      begin
+        RestoreExternalForegroundWindow(PrevWinRef);
+        ProcessMonitorTimer.Enabled := True;
+      end
+      else
+        FinishExternalAppSession(True);
+      Exit;
+    end;
+
     if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
     begin
       RestoreExternalForegroundWindow(PrevWinRef);
@@ -2804,8 +2836,9 @@ begin
     if IsEmbeddedModalActive then Exit;
     FQuickPanelOpen := True;
     FInputMgr.PausePolling(True);
+    PanelRes := qprDismiss;
     try
-      ShowQuickPanel(
+      PanelRes := ShowQuickPanel(
         Self,
         False,
         '',
@@ -2821,6 +2854,480 @@ begin
       FInputMgr.PausePolling(False);
       ForceRepaintOwnerForm(Self);
     end;
+    if PanelRes = qprOpenCompanionQR then
+      OpenCompanionQR(False);
+  end;
+end;
+
+procedure TMainForm.OpenCompanionQR(AExternalMode: Boolean);
+var
+  PassChanged: Boolean;
+begin
+  if not WebCompanion.IsRunning then Exit;
+  PassChanged := False;
+  FCompanionQrOpen := True;
+  FInputMgr.PausePolling(True);
+  try
+    if AExternalMode then
+      PassChanged := ShowCompanionQRDialog(nil, FConfig.Settings.AccentColorHex, True)
+    else
+      PassChanged := ShowCompanionQRDialog(Self, FConfig.Settings.AccentColorHex, False);
+    if PassChanged and Assigned(FConfig) then
+    begin
+      FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
+      FConfig.SaveToFile(FConfigFile);
+    end;
+  finally
+    {$IFNDEF WINDOWS}
+    if AExternalMode and IsWaylandSession then SendToBack;
+    {$ENDIF}
+    FCompanionQrOpen := False;
+    FInputMgr.PausePolling(False);
+    if not AExternalMode then
+      ForceRepaintOwnerForm(Self);
+  end;
+end;
+
+procedure TMainForm.SyncWebCompanionState;
+begin
+  if not Assigned(FConfig) then Exit;
+  if FConfig.Settings.WebCompanionEnabled then
+  begin
+    if (not WebCompanion.IsRunning) or (WebCompanion.Port <> FConfig.Settings.WebCompanionPort) then
+    begin
+      if WebCompanion.StartServer(FConfig.Settings.WebCompanionPort, FConfig.Settings.WebCompanionPassword) then
+      begin
+        if FConfig.Settings.WebCompanionPassword <> WebCompanion.Password then
+        begin
+          FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
+          FConfig.SaveToFile(FConfigFile);
+        end;
+      end
+      else
+        ShowToast(I18n.Fmt('settings.companionStartErr', ['err', WebCompanion.LastError]), True, 5500);
+    end
+    else if (Trim(FConfig.Settings.WebCompanionPassword) <> '') and (WebCompanion.Password <> Trim(FConfig.Settings.WebCompanionPassword)) then
+      WebCompanion.SetPassword(FConfig.Settings.WebCompanionPassword);
+    if Assigned(FCompanionTimer) then
+      FCompanionTimer.Enabled := WebCompanion.IsRunning;
+    if WebCompanion.IsRunning then
+      PushCompanionStateSnapshot;
+  end
+  else
+  begin
+    if Assigned(FCompanionTimer) then
+      FCompanionTimer.Enabled := False;
+    if WebCompanion.IsRunning then
+      WebCompanion.StopServer;
+  end;
+end;
+
+procedure TMainForm.PushCompanionStateSnapshot;
+var
+  Root, TabObj, ItemObj: TJSONObject;
+  TabsArr, ItemsArr: TJSONArray;
+  I, J: Integer;
+  ExtRunning: Boolean;
+  KindStr: string;
+  It: TLauncherItem;
+begin
+  if (not WebCompanion.IsRunning) or (not Assigned(FConfig)) then Exit;
+  ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
+
+  // Volume/mute is refreshed asynchronously on the HTTP worker thread (never block UI thread here)
+  Root := TJSONObject.Create;
+  try
+    Root.Add('ok', True);
+    Root.Add('version', APP_VERSION);
+    if ExtRunning then
+      Root.Add('activeApp', Trim(FRunningItemTitle))
+    else
+      Root.Add('activeApp', '');
+    TabsArr := TJSONArray.Create;
+    for I := 0 to High(FConfig.Tabs) do
+    begin
+      TabObj := TJSONObject.Create;
+      TabObj.Add('id', FConfig.Tabs[I].ID);
+      TabObj.Add('label', FConfig.Tabs[I].DisplayLabel);
+      ItemsArr := TJSONArray.Create;
+      for J := 0 to High(FConfig.Tabs[I].Items) do
+      begin
+        It := FConfig.Tabs[I].Items[J];
+        if It.Kind = likPWA then KindStr := 'pwa'
+        else if It.Kind = likSubmenu then KindStr := 'submenu'
+        else KindStr := 'app';
+        ItemObj := TJSONObject.Create;
+        ItemObj.Add('id', It.ID);
+        ItemObj.Add('title', It.Title);
+        ItemObj.Add('subtitle', It.Subtitle);
+        ItemObj.Add('kind', KindStr);
+        ItemObj.Add('pwaUrl', It.PwaURL);
+        ItemObj.Add('pwaIsolatedProfile', It.PwaIsolatedProfile);
+        ItemObj.Add('tileSize', It.TileSize);
+        ItemObj.Add('accentColor', It.AccentColorHex);
+        ItemsArr.Add(ItemObj);
+      end;
+      TabObj.Add('items', ItemsArr);
+      TabsArr.Add(TabObj);
+    end;
+    Root.Add('tabs', TabsArr);
+    WebCompanion.UpdateStateSnapshot(Root.AsJSON);
+    FLastCompanionSnapTick := GetTickCount64;
+  finally
+    Root.Free;
+  end;
+end;
+
+procedure TMainForm.CompanionTimerTimer(Sender: TObject);
+var
+  Cmd: TCompanionCmd;
+  Processed: Integer;
+begin
+  if not WebCompanion.IsRunning then
+  begin
+    FCompanionTimer.Enabled := False;
+    Exit;
+  end;
+  Processed := 0;
+  while (Processed < 16) and WebCompanion.DequeueCommand(Cmd) do
+  begin
+    Inc(Processed);
+    ExecuteCompanionCmd(Cmd);
+  end;
+  if WebCompanion.HasRecentClient(12000) and (GetTickCount64 - FLastCompanionSnapTick >= 2500) then
+    PushCompanionStateSnapshot;
+end;
+
+procedure TMainForm.ExecuteCompanionCmd(const Cmd: TCompanionCmd);
+  function SanitizeAccentHex(const Raw: string): string;
+  var
+    S: string;
+    K: Integer;
+  begin
+    S := Trim(Raw);
+    if (Length(S) = 7) and (S[1] = '#') then
+    begin
+      for K := 2 to 7 do
+        if not (S[K] in ['0'..'9', 'a'..'f', 'A'..'F']) then
+          Exit('#38bdf8');
+      Exit(LowerCase(S));
+    end;
+    Result := '#38bdf8';
+  end;
+var
+  ExtRunning, ModalActive, IsRight: Boolean;
+  PrevWinRef, NormUrl: string;
+  KeySlot, I, FoundIdx: Integer;
+  ModalKey: Word;
+  NavAct: TNavAction;
+  It: TLauncherItem;
+begin
+  ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
+  ModalActive := IsEmbeddedModalActive or
+    ((Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Self) and Screen.ActiveForm.Visible);
+  case Cmd.Kind of
+    ccTypeText:
+      begin
+        if DispatchUtf8TextToActiveModal(Cmd.TextVal, Cmd.BoolVal) then Exit;
+        if ModalActive and (not ExtRunning) then Exit;
+        if ExtRunning then
+          PrevWinRef := CaptureExternalForegroundWindow
+        else
+          PrevWinRef := '';
+        // Suppress clipboard fallback when typing in Password Mode (Cmd.BoolVal2 = masked)
+        SendTextToExternalWindow(PrevWinRef, Cmd.TextVal, Cmd.BoolVal, not Cmd.BoolVal2);
+      end;
+    ccSpecialKey:
+      begin
+        if ModalActive then
+        begin
+          if Cmd.StrVal1 = 'enter' then DispatchKeyToActiveModal(VK_RETURN)
+          else if Cmd.StrVal1 = 'esc' then DispatchKeyToActiveModal(VK_ESCAPE)
+          else if Cmd.StrVal1 = 'backspace' then DispatchKeyToActiveModal(VK_BACK)
+          else if Cmd.StrVal1 = 'space' then
+          begin
+            if not DispatchUtf8TextToActiveModal(' ', False) then
+              DispatchKeyToActiveModal(VK_SPACE);
+          end;
+          Exit;
+        end;
+        KeySlot := -1;
+        if Cmd.StrVal1 = 'enter' then KeySlot := 4
+        else if Cmd.StrVal1 = 'esc' then KeySlot := 5
+        else if Cmd.StrVal1 = 'backspace' then KeySlot := 10
+        else if Cmd.StrVal1 = 'space' then KeySlot := 11;
+        if KeySlot >= 0 then
+        begin
+          FInputMgr.InjectVirtualKey(KeySlot, True);
+          FInputMgr.InjectVirtualKey(KeySlot, False);
+        end;
+      end;
+    ccNav:
+      begin
+        if Cmd.StrVal1 = 'killExternalApp' then
+        begin
+          if ExtRunning then KillRunningExternalApp;
+          Exit;
+        end;
+        if ModalActive then
+        begin
+          ModalKey := 0;
+          if Cmd.StrVal1 = 'up' then ModalKey := VK_UP
+          else if Cmd.StrVal1 = 'down' then ModalKey := VK_DOWN
+          else if Cmd.StrVal1 = 'left' then ModalKey := VK_LEFT
+          else if Cmd.StrVal1 = 'right' then ModalKey := VK_RIGHT
+          else if Cmd.StrVal1 = 'confirm' then ModalKey := VK_RETURN
+          else if Cmd.StrVal1 = 'back' then ModalKey := VK_ESCAPE
+          else if Cmd.StrVal1 = 'prevTab' then ModalKey := VK_PRIOR
+          else if Cmd.StrVal1 = 'nextTab' then ModalKey := VK_NEXT
+          else if Cmd.StrVal1 = 'quickPanel' then ModalKey := VK_F9
+          else if Cmd.StrVal1 = 'settings' then ModalKey := VK_F3
+          else if Cmd.StrVal1 = 'powerMenu' then ModalKey := VK_F4
+          else if Cmd.StrVal1 = 'contextMenu' then ModalKey := VK_F7;
+          if ModalKey <> 0 then
+            DispatchKeyToActiveModal(ModalKey);
+          Exit;
+        end;
+        if Cmd.StrVal1 = 'quickPanel' then
+        begin
+          OpenQuickPanel(True);
+          Exit;
+        end;
+        // Inject virtual navigation keys to ANY active external app (PWAs, Kodi, VLC, games, etc.)
+        // and never fall through to MainForm actions in the background while an external app is running.
+        if ExtRunning then
+        begin
+          KeySlot := -1;
+          if Cmd.StrVal1 = 'up' then KeySlot := 0
+          else if Cmd.StrVal1 = 'down' then KeySlot := 1
+          else if Cmd.StrVal1 = 'left' then KeySlot := 2
+          else if Cmd.StrVal1 = 'right' then KeySlot := 3
+          else if Cmd.StrVal1 = 'confirm' then KeySlot := 4
+          else if Cmd.StrVal1 = 'back' then KeySlot := 5
+          else if Cmd.StrVal1 = 'prevTab' then KeySlot := 6
+          else if Cmd.StrVal1 = 'nextTab' then KeySlot := 7;
+          if KeySlot >= 0 then
+          begin
+            FInputMgr.InjectVirtualKey(KeySlot, True);
+            FInputMgr.InjectVirtualKey(KeySlot, False);
+          end;
+          Exit;
+        end;
+        NavAct := naNone;
+        if Cmd.StrVal1 = 'up' then NavAct := naUp
+        else if Cmd.StrVal1 = 'down' then NavAct := naDown
+        else if Cmd.StrVal1 = 'left' then NavAct := naLeft
+        else if Cmd.StrVal1 = 'right' then NavAct := naRight
+        else if Cmd.StrVal1 = 'confirm' then NavAct := naConfirm
+        else if Cmd.StrVal1 = 'back' then NavAct := naBack
+        else if Cmd.StrVal1 = 'prevTab' then NavAct := naPrevTab
+        else if Cmd.StrVal1 = 'nextTab' then NavAct := naNextTab
+        else if Cmd.StrVal1 = 'settings' then NavAct := naSettings
+        else if Cmd.StrVal1 = 'powerMenu' then NavAct := naPowerMenu
+        else if Cmd.StrVal1 = 'contextMenu' then NavAct := naContextMenu;
+        if NavAct <> naNone then
+          HandleNavAction(Self, NavAct);
+      end;
+    ccMouseMove:
+      FInputMgr.InjectMouseMove(Cmd.IntVal1, Cmd.IntVal2);
+    ccMouseClick:
+      begin
+        IsRight := (Cmd.StrVal1 = 'right');
+        FInputMgr.InjectMouseButton(IsRight, True);
+        FInputMgr.InjectMouseButton(IsRight, False);
+      end;
+    ccMouseWheel:
+      FInputMgr.InjectMouseWheel(Cmd.IntVal1);
+    ccVolume:
+      begin
+        SetMasterVolumePercent(Cmd.IntVal1);
+        WebCompanion.UpdateCachedAudio(Cmd.IntVal1, False, True);
+      end;
+    ccMuteToggle:
+      begin
+        ToggleMasterMute;
+        WebCompanion.UpdateCachedAudio(0, False, True);
+      end;
+    ccPower:
+      begin
+        if Cmd.StrVal1 = 'suspend' then
+        begin
+          ExecuteSystemPower(paSleep);
+          SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
+        end
+        else if Cmd.StrVal1 = 'reboot' then
+        begin
+          if ExtRunning then KillRunningExternalApp;
+          ExecuteSystemPower(paReboot);
+        end
+        else if Cmd.StrVal1 = 'shutdown' then
+        begin
+          if ExtRunning then KillRunningExternalApp;
+          ExecuteSystemPower(paShutdown);
+        end;
+      end;
+    ccEditorTileSave:
+      begin
+        // Never mutate FConfig while a modal dialog (Settings/ConfigDialog) holds live pointers into it
+        if ModalActive then Exit;
+        if (Cmd.IntVal1 < 0) or (Cmd.IntVal1 > High(FConfig.Tabs)) then Exit;
+        if Cmd.StrVal1 = '' then
+        begin
+          NormUrl := NormalizePwaUrl(Cmd.TextVal);
+          if NormUrl = '' then Exit;
+          It := TLauncherItem.Create;
+          It.ID := 'pwa_' + IntToStr(GetTickCount64) + '_' + IntToStr(Length(FConfig.Tabs[Cmd.IntVal1].Items));
+          It.Title := Cmd.StrVal2;
+          It.Subtitle := Cmd.StrVal3;
+          It.Kind := likPWA;
+          It.InputPolicy := ipPWA;
+          It.PwaURL := NormUrl;
+          It.PwaBrowser := '';
+          It.PwaIsolatedProfile := Cmd.BoolVal;
+          It.TileSize := NormalizeTileSize(Cmd.StrVal4);
+          It.AccentColorHex := SanitizeAccentHex(Cmd.StrVal5);
+          FConfig.Tabs[Cmd.IntVal1].AddItem(It);
+        end
+        else
+        begin
+          FoundIdx := -1;
+          for I := 0 to High(FConfig.Tabs[Cmd.IntVal1].Items) do
+            if FConfig.Tabs[Cmd.IntVal1].Items[I].ID = Cmd.StrVal1 then
+            begin
+              FoundIdx := I;
+              Break;
+            end;
+          if FoundIdx < 0 then Exit;
+          It := FConfig.Tabs[Cmd.IntVal1].Items[FoundIdx];
+          It.Title := Cmd.StrVal2;
+          It.Subtitle := Cmd.StrVal3;
+          It.TileSize := NormalizeTileSize(Cmd.StrVal4);
+          It.AccentColorHex := SanitizeAccentHex(Cmd.StrVal5);
+          if It.Kind = likPWA then
+          begin
+            NormUrl := NormalizePwaUrl(Cmd.TextVal);
+            if NormUrl <> '' then It.PwaURL := NormUrl;
+            It.PwaIsolatedProfile := Cmd.BoolVal;
+          end;
+          It.InvalidateCachedIcon;
+        end;
+        FConfig.SaveToFile(FConfigFile);
+        PaintBoxUI.Invalidate;
+        PushCompanionStateSnapshot;
+      end;
+    ccEditorTileDelete:
+      begin
+        if ModalActive then Exit;
+        if (Cmd.IntVal1 < 0) or (Cmd.IntVal1 > High(FConfig.Tabs)) then Exit;
+        FoundIdx := -1;
+        for I := 0 to High(FConfig.Tabs[Cmd.IntVal1].Items) do
+          if FConfig.Tabs[Cmd.IntVal1].Items[I].ID = Cmd.StrVal1 then
+          begin
+            FoundIdx := I;
+            Break;
+          end;
+        if FoundIdx < 0 then Exit;
+        // Clear submenu stack BEFORE freeing the item so FSubmenuStack never holds a dangling pointer
+        if (Length(FSubmenuStack) > 0) and (Cmd.IntVal1 = FActiveTabIndex) then
+        begin
+          SetLength(FSubmenuStack, 0);
+          FScrollRow := 0;
+          ResetScrollAndFocusAnim(True);
+        end;
+        FConfig.Tabs[Cmd.IntVal1].RemoveItem(FoundIdx);
+        if FSelectedTileIndex >= GetCurrentItemsCount then
+        begin
+          FSelectedTileIndex := GetCurrentItemsCount - 1;
+          if FSelectedTileIndex < 0 then FSelectedTileIndex := 0;
+        end;
+        FConfig.SaveToFile(FConfigFile);
+        PaintBoxUI.Invalidate;
+        PushCompanionStateSnapshot;
+      end;
+    ccEditorTileMove:
+      begin
+        if ModalActive then Exit;
+        if (Cmd.IntVal1 < 0) or (Cmd.IntVal1 > High(FConfig.Tabs)) then Exit;
+        FConfig.Tabs[Cmd.IntVal1].MoveItem(Cmd.IntVal2, Cmd.IntVal3);
+        FConfig.SaveToFile(FConfigFile);
+        PaintBoxUI.Invalidate;
+        PushCompanionStateSnapshot;
+      end;
+    ccEditorTabSave:
+      begin
+        if ModalActive then Exit;
+        if Cmd.StrVal1 = 'add' then
+          FConfig.AddTab(Cmd.StrVal2)
+        else if (Cmd.StrVal1 = 'rename') and (Cmd.IntVal1 >= 0) and (Cmd.IntVal1 <= High(FConfig.Tabs)) then
+          FConfig.Tabs[Cmd.IntVal1].LabelText := Cmd.StrVal2;
+        FConfig.SaveToFile(FConfigFile);
+        PaintBoxUI.Invalidate;
+        PushCompanionStateSnapshot;
+      end;
+    ccEditorTabDelete:
+      begin
+        if ModalActive then Exit;
+        if (Length(FConfig.Tabs) <= 1) or (Cmd.IntVal1 < 0) or (Cmd.IntVal1 > High(FConfig.Tabs)) then Exit;
+        // Clear submenu stack BEFORE freeing the tab and its child items
+        SetLength(FSubmenuStack, 0);
+        FConfig.RemoveTab(Cmd.IntVal1);
+        if FActiveTabIndex >= Length(FConfig.Tabs) then
+          FActiveTabIndex := High(FConfig.Tabs);
+        if FActiveTabIndex < 0 then FActiveTabIndex := 0;
+        FSelectedTileIndex := 0;
+        FScrollRow := 0;
+        FAtvScrollY := 0;
+        SetLength(FAtvRowScrollX, 0);
+        ResetScrollAndFocusAnim(True);
+        FConfig.SaveToFile(FConfigFile);
+        PaintBoxUI.Invalidate;
+        PushCompanionStateSnapshot;
+      end;
+    ccEditorTabMove:
+      begin
+        if ModalActive then Exit;
+        if (Cmd.IntVal1 < 0) or (Cmd.IntVal1 > High(FConfig.Tabs)) or
+           (Cmd.IntVal2 < 0) or (Cmd.IntVal2 > High(FConfig.Tabs)) or
+           (Cmd.IntVal1 = Cmd.IntVal2) then Exit;
+        FConfig.MoveTab(Cmd.IntVal1, Cmd.IntVal2);
+        if FActiveTabIndex = Cmd.IntVal1 then
+          FActiveTabIndex := Cmd.IntVal2
+        else if (Cmd.IntVal1 < FActiveTabIndex) and (Cmd.IntVal2 >= FActiveTabIndex) then
+          Dec(FActiveTabIndex)
+        else if (Cmd.IntVal1 > FActiveTabIndex) and (Cmd.IntVal2 <= FActiveTabIndex) then
+          Inc(FActiveTabIndex);
+        FConfig.SaveToFile(FConfigFile);
+        PaintBoxUI.Invalidate;
+        PushCompanionStateSnapshot;
+      end;
+    ccUploadImage:
+      begin
+        if ModalActive then Exit;
+        if Cmd.StrVal1 = 'wallpaper' then
+        begin
+          FConfig.Settings.WallpaperPath := Cmd.StrVal2;
+          ReloadWallpaper;
+          FConfig.SaveToFile(FConfigFile);
+          PaintBoxUI.Invalidate;
+          PushCompanionStateSnapshot;
+        end
+        else if (Cmd.StrVal1 = 'cover') and (Cmd.IntVal1 >= 0) and (Cmd.IntVal1 <= High(FConfig.Tabs)) then
+        begin
+          FoundIdx := -1;
+          for I := 0 to High(FConfig.Tabs[Cmd.IntVal1].Items) do
+            if FConfig.Tabs[Cmd.IntVal1].Items[I].ID = Cmd.StrVal3 then
+            begin
+              FoundIdx := I;
+              Break;
+            end;
+          if FoundIdx < 0 then Exit;
+          FConfig.Tabs[Cmd.IntVal1].Items[FoundIdx].CoverPath := Cmd.StrVal2;
+          FConfig.Tabs[Cmd.IntVal1].Items[FoundIdx].InvalidateCachedIcon;
+          FConfig.SaveToFile(FConfigFile);
+          PaintBoxUI.Invalidate;
+          PushCompanionStateSnapshot;
+        end;
+      end;
   end;
 end;
 
@@ -2880,10 +3387,7 @@ begin
 
   if FileExists(GetQuickPanelSignalFile) then
   begin
-    if FRunningItemIsPWA then
-      OpenQuickPanel
-    else
-      DeleteFile(GetQuickPanelSignalFile);
+    OpenQuickPanel(True);
     Exit;
   end;
 

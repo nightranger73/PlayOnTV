@@ -30,6 +30,7 @@ uses
   uFilePickerDialog,
   uCoverBrowserDialog,
   uUpdateDialog,
+  uWebCompanion,
   uSettingsDialog,
   uConfigDialog,
   uMainHelpers,

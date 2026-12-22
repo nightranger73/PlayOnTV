@@ -116,6 +116,9 @@ Enable **Suspend PC when display turns off** in **Settings [S] → System & Upda
   1. **Use HDMI-CEC** (recommended — e.g. Raspberry Pi built-in CEC or a USB HDMI-CEC adapter with `cec-utils` / `libcec`): PlayOnTV listens for the TV's CEC standby frame directly (and even offers an **HDMI-CEC TV Standby only** output mode), triggering suspension reliably even when HDMI HPD stays high.
   2. **Disable Quick Start / Fast Boot / Standby+** in your TV's power settings so the TV fully drops HDMI HPD when powered off.
 
+### LAN Companion Web (Smartphone / PC Remote, Keyboard & Quick Editor)
+Enable **Enable Web Companion (LAN)** in **Settings [S] → System & Updates** (disabled by default for security) and open **Companion QR Code & Port** (or **Quick Menu [O / F9] → Companion Web QR**) to scan the QR Code, view or change your Companion password, and connect any smartphone or PC on the same local network (devices that sign in with the password stay trusted automatically).
+
 ## Disclosure
 - This app has been developed with large use of AI. The code has been reviewed and tested because I use this app daily on my main TV to watch IPTV Channels, movies streaming, Gaming and web apps for guitar playing (backtracks, chordify, etc).
 

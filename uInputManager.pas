@@ -143,10 +143,6 @@ type
     procedure UpdateLinuxIRGrabState(aWantGrab: Boolean);
     procedure PollLinuxIRDevices;
     {$ENDIF}
-    procedure InjectMouseMove(DX, DY: LongInt);
-    procedure InjectMouseButton(IsRight, IsDown: Boolean);
-    procedure InjectMouseWheel(DeltaSteps: LongInt);
-    procedure InjectVirtualKey(KeySlot: Integer; IsDown: Boolean);
     procedure ReleaseAllEmulatedInputs;
     procedure ResetRemoteMouseState;
     procedure HandleRemoteMouseStep(DirX, DirY: LongInt; IsSlowRepeat: Boolean; NowTick: QWord);
@@ -175,6 +171,10 @@ type
     procedure SetExternalAppRunning(ARunning: Boolean; AIsPWA: Boolean = False);
     procedure PausePolling(APause: Boolean);
     procedure HandleFormKeyDown(var Key: Word; Shift: TShiftState);
+    procedure InjectMouseMove(DX, DY: LongInt);
+    procedure InjectMouseButton(IsRight, IsDown: Boolean);
+    procedure InjectMouseWheel(DeltaSteps: LongInt);
+    procedure InjectVirtualKey(KeySlot: Integer; IsDown: Boolean);
     property ActiveMode: TInputDeviceMode read FActiveMode;
     property InputsSuspended: Boolean read FInputsSuspended;
     property ExternalAppRunning: Boolean read FExternalAppRunning;
@@ -604,7 +604,9 @@ const
   BTN_LEFT       = $110;
   BTN_RIGHT      = $111;
   KEY_ESC        = 1;
+  KEY_BACKSPACE  = 14;
   KEY_ENTER      = 28;
+  KEY_SPACE      = 57;
   KEY_F1         = 59;
   KEY_F2         = 60;
   KEY_F3         = 61;
@@ -643,8 +645,10 @@ const
   X11_GrabModeAsync       = 1;
   X11_LockMask            = $02;
   X11_Mod2Mask            = $10;
+  XK_BackSpace            = $FF08;
   XK_Return               = $FF0D;
   XK_Escape               = $FF1B;
+  XK_space                = $0020;
   XK_Left                 = $FF51;
   XK_Up                   = $FF52;
   XK_Right                = $FF53;
@@ -735,11 +739,11 @@ end;
 
 procedure TInputManager.EnsureLinuxVirtualInput;
 const
-  KEY_CODES: array[0..11] of cuint16 = (
+  KEY_CODES: array[0..13] of cuint16 = (
     BTN_LEFT, BTN_RIGHT,
     KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
     KEY_ENTER, KEY_ESC, KEY_PAGEUP, KEY_PAGEDOWN,
-    KEY_VOLUMEDOWN, KEY_VOLUMEUP
+    KEY_VOLUMEDOWN, KEY_VOLUMEUP, KEY_BACKSPACE, KEY_SPACE
   );
 var
   PreferWayland: Boolean;
@@ -1358,6 +1362,8 @@ begin
     7: begin VK := VK_NEXT; ExtFlag := WIN_KEYEVENTF_EXTENDEDKEY; end;
     8: begin VK := WIN_VK_VOLUME_DOWN; ExtFlag := WIN_KEYEVENTF_EXTENDEDKEY; end;
     9: begin VK := WIN_VK_VOLUME_UP; ExtFlag := WIN_KEYEVENTF_EXTENDEDKEY; end;
+    10: VK := VK_BACK;
+    11: VK := VK_SPACE;
   end;
   if VK = 0 then Exit;
   FillChar(Inp, SizeOf(Inp), 0);
@@ -1391,6 +1397,8 @@ begin
       7: Sym := XK_Page_Down;
       8: Sym := XF86XK_AudioLowerVolume;
       9: Sym := XF86XK_AudioRaiseVolume;
+      10: Sym := XK_BackSpace;
+      11: Sym := XK_space;
     end;
     if Sym = 0 then Exit;
     KC := GXKeysymToKeycode(FXDisplay, Sym);
@@ -1431,6 +1439,8 @@ begin
       7: UCode := KEY_PAGEDOWN;
       8: UCode := KEY_VOLUMEDOWN;
       9: UCode := KEY_VOLUMEUP;
+      10: UCode := KEY_BACKSPACE;
+      11: UCode := KEY_SPACE;
     end;
     if UCode = 0 then Exit;
     EmitUInputEvent(EV_KEY, UCode, Ord(IsDown));
@@ -1996,7 +2006,121 @@ begin
           end;
         end;
       end
-      else if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160) then
+      else if FExternalAppRunning then
+      begin
+        // Native external app / Kodi / game: keep HDMI-CEC active for virtual key navigation,
+        // volume, Quick Panel, Virtual Keyboard, Close App, and TV Standby without mouse emulation
+        // or background PlayOnTV navigation.
+        if FIsLauncherFocused then
+        begin
+          if ((KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160)) and
+             ((KeyName = 'exit') or (KeyName = 'stop') or (KeyName = 'home') or
+              (KeyName = 'root menu') or (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
+              (KeyName = 'blue')) then
+          begin
+            FLastCECKey := KeyName;
+            FLastCECTick := NowTick;
+            SetActiveMode(idmRemote);
+            if Assigned(FOnNavAction) then
+              FOnNavAction(Self, naKillExternalApp);
+          end;
+        end
+        else if (KeyName = 'up') or (KeyName = 'down') or
+                (KeyName = 'left') or (KeyName = 'right') then
+        begin
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 65) then
+          begin
+            FLastCECKey := KeyName;
+            FLastCECTick := NowTick;
+            SetActiveMode(idmRemote);
+            if KeyName = 'up' then begin InjectVirtualKey(0, True); InjectVirtualKey(0, False); end
+            else if KeyName = 'down' then begin InjectVirtualKey(1, True); InjectVirtualKey(1, False); end
+            else if KeyName = 'left' then begin InjectVirtualKey(2, True); InjectVirtualKey(2, False); end
+            else if KeyName = 'right' then begin InjectVirtualKey(3, True); InjectVirtualKey(3, False); end;
+          end;
+        end
+        else if (KeyName = 'channel up') or (KeyName = 'page up') then
+        begin
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
+          begin
+            FLastCECKey := KeyName;
+            FLastCECTick := NowTick;
+            SetActiveMode(idmRemote);
+            InjectVirtualKey(6, True);
+            InjectVirtualKey(6, False);
+          end;
+        end
+        else if (KeyName = 'channel down') or (KeyName = 'page down') then
+        begin
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
+          begin
+            FLastCECKey := KeyName;
+            FLastCECTick := NowTick;
+            SetActiveMode(idmRemote);
+            InjectVirtualKey(7, True);
+            InjectVirtualKey(7, False);
+          end;
+        end
+        else if KeyName = 'volume up' then
+        begin
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
+          begin
+            FLastCECKey := KeyName;
+            FLastCECTick := NowTick;
+            HandleRemoteVolume(True);
+          end;
+        end
+        else if KeyName = 'volume down' then
+        begin
+          if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 90) then
+          begin
+            FLastCECKey := KeyName;
+            FLastCECTick := NowTick;
+            HandleRemoteVolume(False);
+          end;
+        end
+        else if (KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160) then
+        begin
+          FLastCECKey := KeyName;
+          FLastCECTick := NowTick;
+          lAction := naNone;
+          if (KeyName = 'select') or (KeyName = 'enter') then
+          begin
+            SetActiveMode(idmRemote);
+            InjectVirtualKey(4, True);
+            InjectVirtualKey(4, False);
+          end
+          else if (KeyName = 'return') or (KeyName = 'clear') or (KeyName = 'back') or
+                  (KeyName = 'backward') then
+          begin
+            SetActiveMode(idmRemote);
+            InjectVirtualKey(5, True);
+            InjectVirtualKey(5, False);
+          end
+          else if (KeyName = 'exit') or (KeyName = 'stop') or (KeyName = 'home') or
+                  (KeyName = 'root menu') or (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
+                  (KeyName = 'blue') then
+            lAction := naKillExternalApp
+          else if (KeyName = 'sound select') or (KeyName = 'top menu') or
+                  (KeyName = 'contents menu') or (KeyName = 'f9') then
+            lAction := naQuickPanel
+          else if (KeyName = 'f3 (green)') or (KeyName = 'f3') or (KeyName = 'green') or
+                  (KeyName = 'f4 (yellow)') or (KeyName = 'f4') or (KeyName = 'yellow') or
+                  (KeyName = 'display information') or (KeyName = 'info') or
+                  (KeyName = 'setup menu') or (KeyName = 'setup') or
+                  (KeyName = 'text') or (KeyName = 'subtitle') then
+            lAction := naVirtualKeyboard;
+
+          if lAction <> naNone then
+          begin
+            SetActiveMode(idmRemote);
+            if Assigned(FOnNavAction) then
+              FOnNavAction(Self, lAction);
+            if FModalPaused then Break;
+          end;
+        end;
+      end
+      else if (not FInputsSuspended) and ((KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160)) then
       begin
         FLastCECKey := KeyName;
         FLastCECTick := NowTick;
@@ -2197,7 +2321,9 @@ begin
     FInputsSuspended := NewSuspended;
     if FInputsSuspended then
     begin
-      if not (FExternalAppRunning and FExternalAppIsPWA) then
+      // Keep HDMI-CEC active during any external app (PWA or native like Kodi/games) so
+      // virtual-key navigation, Quick Panel, and TV Standby auto-suspend keep working.
+      if not FExternalAppRunning then
         StopCEC
       else
         StartCECIfAvailable;
@@ -2238,7 +2364,7 @@ begin
       PollGamepad;
       if FModalPaused then Exit;
 
-      if (not FInputsSuspended) or (FExternalAppRunning and FExternalAppIsPWA) then
+      if (not FInputsSuspended) or FExternalAppRunning then
       begin
         if not FCECTried then
           StartCECIfAvailable;

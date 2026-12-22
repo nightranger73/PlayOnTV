@@ -17,6 +17,8 @@ procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 procedure ActivateModalOverlayForm(aForm: TForm);
 procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
 function IsEmbeddedModalActive: Boolean;
+function DispatchKeyToActiveModal(aKey: Word; aShift: TShiftState = []): Boolean;
+function DispatchUtf8TextToActiveModal(const aText: string; aSendEnter: Boolean): Boolean;
 function ShowModalOverOwner(aOwner: TComponent; aChild: TForm; aDockRight: Boolean = False): TModalResult;
 
 function ShowMessage10FootDialog(
@@ -283,6 +285,84 @@ type
 
 var
   GActiveEmbeddedBridge: TEmbeddedModalBridge = nil;
+
+function DispatchKeyToActiveModal(aKey: Word; aShift: TShiftState = []): Boolean;
+var
+  K: Word;
+begin
+  Result := False;
+  if aKey = 0 then Exit;
+  K := aKey;
+  if Assigned(GActiveEmbeddedBridge) then
+  begin
+    GActiveEmbeddedBridge.DispatchKeyDown(K, aShift);
+    Exit(True);
+  end;
+  if (Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Application.MainForm) and
+     Screen.ActiveForm.Visible then
+  begin
+    if Assigned(Screen.ActiveForm.OnKeyDown) then
+      Screen.ActiveForm.OnKeyDown(Screen.ActiveForm, K, aShift);
+    Exit(True);
+  end;
+end;
+
+function DispatchUtf8TextToActiveModal(const aText: string; aSendEnter: Boolean): Boolean;
+var
+  I, CharLen: Integer;
+  B: Byte;
+  UCh: TUTF8Char;
+  K: Word;
+begin
+  Result := False;
+  if Assigned(GActiveEmbeddedBridge) and Assigned(GActiveEmbeddedBridge.FChildUtf8Key) then
+  begin
+    I := 1;
+    while I <= Length(aText) do
+    begin
+      B := Byte(aText[I]);
+      if (B and $80) = 0 then CharLen := 1
+      else if (B and $E0) = $C0 then CharLen := 2
+      else if (B and $F0) = $E0 then CharLen := 3
+      else if (B and $F8) = $F0 then CharLen := 4
+      else CharLen := 1;
+      if I + CharLen - 1 > Length(aText) then CharLen := Length(aText) - I + 1;
+      UCh := Copy(aText, I, CharLen);
+      GActiveEmbeddedBridge.DispatchUtf8Key(UCh);
+      Inc(I, CharLen);
+    end;
+    if aSendEnter then
+    begin
+      K := VK_RETURN;
+      GActiveEmbeddedBridge.DispatchKeyDown(K, []);
+    end;
+    Exit(True);
+  end;
+  if (Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Application.MainForm) and
+     Screen.ActiveForm.Visible and Assigned(Screen.ActiveForm.OnUTF8KeyPress) then
+  begin
+    I := 1;
+    while I <= Length(aText) do
+    begin
+      B := Byte(aText[I]);
+      if (B and $80) = 0 then CharLen := 1
+      else if (B and $E0) = $C0 then CharLen := 2
+      else if (B and $F0) = $E0 then CharLen := 3
+      else if (B and $F8) = $F0 then CharLen := 4
+      else CharLen := 1;
+      if I + CharLen - 1 > Length(aText) then CharLen := Length(aText) - I + 1;
+      UCh := Copy(aText, I, CharLen);
+      Screen.ActiveForm.OnUTF8KeyPress(Screen.ActiveForm, UCh);
+      Inc(I, CharLen);
+    end;
+    if aSendEnter and Assigned(Screen.ActiveForm.OnKeyDown) then
+    begin
+      K := VK_RETURN;
+      Screen.ActiveForm.OnKeyDown(Screen.ActiveForm, K, []);
+    end;
+    Exit(True);
+  end;
+end;
 
 constructor TEmbeddedModalBridge.Create(
   aRootHost, aChild: TForm;

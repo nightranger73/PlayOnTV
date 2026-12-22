@@ -278,7 +278,13 @@
     "tabCategories": "Categorias",
     "tabNavHint": "[Q/E · LB/RB] Secção   [Setas/D-Pad] Navegar   [Enter/(A)] Alterar   [Esc/(B)] Fechar",
     "layoutModeLabel": "Estilo de Disposição:",
-    "btnCycleIcon": "Ícone"
+    "btnCycleIcon": "Ícone",
+    "companionEnabledLabel": "Ativar Companion Web (LAN):",
+    "companionQrLabel": "Código QR Companion e Porta:",
+    "companionQrHint": "[Enter: QR e Palavra-passe  ·  Esq/Dir: Porta]",
+    "companionQrVal": "Mostrar QR e Palavra-passe  ·  Porta {port}",
+    "companionPortOnlyVal": "Porta {port} (ative o Companion acima)",
+    "companionStartErr": "Não foi possível iniciar o servidor Companion Web: {err}"
   },
   "update": {
     "headerBadge": "Atualização v{ver} [U]",
@@ -353,6 +359,15 @@
     "audioUnavailable": "Controlo de áudio do sistema indisponível",
     "sectionSystem": "Info do Sistema",
     "noGamepad": "Sem Comando",
-    "footerHint": "Cima/Baixo: Mover  ·  Esq/Dir: Volume  ·  OK: Selecionar  ·  B/Esc: Fechar"
+    "footerHint": "Cima/Baixo: Mover  ·  Esq/Dir: Volume  ·  OK: Selecionar  ·  B/Esc: Fechar",
+    "companionQrBtn": "Companion Web QR e Palavra-passe"
+  },
+  "companion": {
+    "qrTitle": "Companion Web (LAN)",
+    "qrSubtitle": "Digitalize no telemóvel ou abra num PC na mesma rede Wi-Fi",
+    "addressLabel": "ENDEREÇO LOCAL",
+    "passwordLabel": "PALAVRA-PASSE",
+    "trustedNote": "Os dispositivos com esta palavra-passe ficam sempre confiáveis",
+    "changePassword": "Alterar palavra-passe"
   }
 }

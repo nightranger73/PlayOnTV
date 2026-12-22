@@ -520,6 +520,12 @@ begin
   SetTranslation('settings.tabNavHint', '[Q/E · LB/RB] Section   [Arrows/D-Pad] Navigate   [Enter/(A)] Change   [Esc/(B)] Close');
   SetTranslation('settings.layoutModeLabel', 'Launcher Layout Style:');
   SetTranslation('settings.btnCycleIcon', 'Icon');
+  SetTranslation('settings.companionEnabledLabel', 'Enable Web Companion (LAN):');
+  SetTranslation('settings.companionQrLabel', 'Companion QR Code & Port:');
+  SetTranslation('settings.companionQrHint', '[Enter: QR & Password  ·  Left/Right: Port]');
+  SetTranslation('settings.companionQrVal', 'Show QR & Password  ·  Port {port}');
+  SetTranslation('settings.companionPortOnlyVal', 'Port {port} (enable Companion above)');
+  SetTranslation('settings.companionStartErr', 'Could not start Web Companion server: {err}');
   SetTranslation('update.headerBadge', 'Update v{ver} [U]');
   SetTranslation('update.toastAvailable', 'New PlayOnTV v{ver} available! Press [U] or open Settings to update.');
   SetTranslation('update.dialogTitle', 'PlayOnTV Software Update');
@@ -587,6 +593,13 @@ begin
   SetTranslation('quickPanel.sectionSystem', 'System Info');
   SetTranslation('quickPanel.noGamepad', 'No Gamepad');
   SetTranslation('quickPanel.footerHint', 'Up/Down: Move  ·  Left/Right: Volume  ·  OK: Select  ·  B/Esc: Close');
+  SetTranslation('quickPanel.companionQrBtn', 'Companion Web QR & Password');
+  SetTranslation('companion.qrTitle', 'LAN Companion Web');
+  SetTranslation('companion.qrSubtitle', 'Scan from your smartphone or open on a PC on the same Wi-Fi network');
+  SetTranslation('companion.addressLabel', 'LOCAL ADDRESS');
+  SetTranslation('companion.passwordLabel', 'PASSWORD');
+  SetTranslation('companion.trustedNote', 'Devices with this password stay trusted permanently');
+  SetTranslation('companion.changePassword', 'Change Password');
 end;
 
 procedure TI18nManager.LoadLanguage(const APreferredLang: string);

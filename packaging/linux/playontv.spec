@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.2.4}
+%{!?pkg_version: %define pkg_version 1.2.5}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -65,9 +65,6 @@ rm -f rpm_files.list
 echo "/usr/bin/playontv" >> rpm_files.list
 echo "/usr/share/playontv" >> rpm_files.list
 echo "/usr/share/applications/playontv.desktop" >> rpm_files.list
-if [ -f LICENSE.txt ]; then
-  echo "%license LICENSE.txt" >> rpm_files.list
-fi
 if [ -f %{buildroot}/usr/share/icons/hicolor/256x256/apps/playontv.png ]; then
   echo "/usr/share/icons/hicolor/256x256/apps/playontv.png" >> rpm_files.list
 fi
@@ -76,3 +73,8 @@ if [ -f %{buildroot}/usr/share/icons/hicolor/scalable/apps/playontv.svg ]; then
 fi
 
 %files -f rpm_files.list
+%license LICENSE.txt
+
+%changelog
+* Sun Dec 21 2025 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.2.5-1
+- PlayOnTV 1.2.5 release (Qt6)

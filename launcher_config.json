@@ -1,6 +1,6 @@
 {
   "appName": "PlayOnTV",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "settings": {
     "language": "auto",
     "layoutMode": "bento",
@@ -20,7 +20,10 @@
     "showHeaderStatus": true,
     "suspendOnDisplayOff": false,
     "suspendDisplayOutput": "",
-    "suspendDisplayDelaySec": 10
+    "suspendDisplayDelaySec": 10,
+    "webCompanionEnabled": false,
+    "webCompanionPort": 8765,
+    "webCompanionPassword": ""
   },
   "tabs": [
     {

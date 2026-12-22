@@ -278,7 +278,13 @@
     "tabCategories": "Categorie",
     "tabNavHint": "[Q/E · LB/RB] Sezione   [Frecce/D-Pad] Naviga   [Invio/(A)] Modifica   [Esc/(B)] Chiudi",
     "layoutModeLabel": "Modalità Layout Launcher:",
-    "btnCycleIcon": "Icona"
+    "btnCycleIcon": "Icona",
+    "companionEnabledLabel": "Abilita Companion Web (LAN):",
+    "companionQrLabel": "QR Code Companion & Porta:",
+    "companionQrHint": "[Invio: QR & Password  ·  Sx/Dx: Porta]",
+    "companionQrVal": "Mostra QR & Password  ·  Porta {port}",
+    "companionPortOnlyVal": "Porta {port} (attiva Companion sopra)",
+    "companionStartErr": "Impossibile avviare il server Companion Web: {err}"
   },
   "update": {
     "headerBadge": "Aggiorna v{ver} [U]",
@@ -353,6 +359,15 @@
     "audioUnavailable": "Controllo audio di sistema non disponibile",
     "sectionSystem": "Info Sistema",
     "noGamepad": "Nessun Pad",
-    "footerHint": "Su/Giù: Muovi  ·  Sx/Dx: Volume  ·  OK: Seleziona  ·  B/Esc: Chiudi"
+    "footerHint": "Su/Giù: Muovi  ·  Sx/Dx: Volume  ·  OK: Seleziona  ·  B/Esc: Chiudi",
+    "companionQrBtn": "Companion Web QR & Password"
+  },
+  "companion": {
+    "qrTitle": "Companion Web (LAN)",
+    "qrSubtitle": "Scansiona dallo smartphone o apri da un PC sulla stessa rete Wi-Fi",
+    "addressLabel": "INDIRIZZO LOCALE",
+    "passwordLabel": "PASSWORD",
+    "trustedNote": "I dispositivi con questa password restano affidabili sempre",
+    "changePassword": "Cambia Password"
   }
 }

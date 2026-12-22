@@ -278,7 +278,13 @@
     "tabCategories": "Kategorien",
     "tabNavHint": "[Q/E · LB/RB] Bereich   [Pfeile/D-Pad] Navigieren   [Enter/(A)] Ändern   [Esc/(B)] Schließen",
     "layoutModeLabel": "Launcher-Layout-Modus:",
-    "btnCycleIcon": "Symbol"
+    "btnCycleIcon": "Symbol",
+    "companionEnabledLabel": "Web-Companion (LAN) aktivieren:",
+    "companionQrLabel": "Companion QR-Code & Port:",
+    "companionQrHint": "[Enter: QR & Passwort  ·  Links/Rechts: Port]",
+    "companionQrVal": "QR & Passwort anzeigen  ·  Port {port}",
+    "companionPortOnlyVal": "Port {port} (Companion oben aktivieren)",
+    "companionStartErr": "Web-Companion-Server konnte nicht gestartet werden: {err}"
   },
   "update": {
     "headerBadge": "Update v{ver} [U]",
@@ -353,6 +359,15 @@
     "audioUnavailable": "System-Audiosteuerung nicht verfügbar",
     "sectionSystem": "Systeminfo",
     "noGamepad": "Kein Gamepad",
-    "footerHint": "Hoch/Runter: Wählen  ·  Links/Rechts: Lautstärke  ·  OK: Bestätigen  ·  B/Esc: Schließen"
+    "footerHint": "Hoch/Runter: Wählen  ·  Links/Rechts: Lautstärke  ·  OK: Bestätigen  ·  B/Esc: Schließen",
+    "companionQrBtn": "Companion Web QR & Passwort"
+  },
+  "companion": {
+    "qrTitle": "LAN Web-Companion",
+    "qrSubtitle": "Mit dem Smartphone scannen oder am PC im selben WLAN öffnen",
+    "addressLabel": "LOKALE ADRESSE",
+    "passwordLabel": "PASSWORT",
+    "trustedNote": "Geräte mit diesem Passwort bleiben dauerhaft vertrauenswürdig",
+    "changePassword": "Passwort ändern"
   }
 }

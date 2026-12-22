@@ -278,7 +278,13 @@
     "tabCategories": "Categorías",
     "tabNavHint": "[Q/E · LB/RB] Sección   [Flechas/D-Pad] Navegar   [Enter/(A)] Cambiar   [Esc/(B)] Cerrar",
     "layoutModeLabel": "Estilo de Diseño del Launcher:",
-    "btnCycleIcon": "Icono"
+    "btnCycleIcon": "Icono",
+    "companionEnabledLabel": "Activar Companion Web (LAN):",
+    "companionQrLabel": "Código QR Companion y Puerto:",
+    "companionQrHint": "[Enter: QR y Contraseña  ·  Izq/Der: Puerto]",
+    "companionQrVal": "Mostrar QR y Contraseña  ·  Puerto {port}",
+    "companionPortOnlyVal": "Puerto {port} (activa Companion arriba)",
+    "companionStartErr": "No se pudo iniciar el servidor Companion Web: {err}"
   },
   "update": {
     "headerBadge": "Actualizar v{ver} [U]",
@@ -353,6 +359,15 @@
     "audioUnavailable": "Control de audio del sistema no disponible",
     "sectionSystem": "Info del Sistema",
     "noGamepad": "Sin Mando",
-    "footerHint": "Arriba/Abajo: Mover  ·  Izq/Der: Volumen  ·  OK: Elegir  ·  B/Esc: Cerrar"
+    "footerHint": "Arriba/Abajo: Mover  ·  Izq/Der: Volumen  ·  OK: Elegir  ·  B/Esc: Cerrar",
+    "companionQrBtn": "Companion Web QR y Contraseña"
+  },
+  "companion": {
+    "qrTitle": "Companion Web (LAN)",
+    "qrSubtitle": "Escanea desde tu móvil o ábrelo en un PC en la misma red Wi-Fi",
+    "addressLabel": "DIRECCIÓN LOCAL",
+    "passwordLabel": "CONTRASEÑA",
+    "trustedNote": "Los dispositivos con esta contraseña permanecen autorizados",
+    "changePassword": "Cambiar contraseña"
   }
 }

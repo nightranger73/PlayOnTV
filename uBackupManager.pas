@@ -454,6 +454,9 @@ begin
           for J := 0 to High(StagedCfg.Tabs[I].Items) do
             BundleItemAssetsRecursive(StagedCfg.Tabs[I].Items[J], StagingDir, ExtIdx, AssetCount);
 
+      // Never export the plaintext Web Companion password into portable backup archives
+      StagedCfg.Settings.WebCompanionPassword := '';
+
       if not StagedCfg.SaveToFile(StagedCfgFile) then
       begin
         aErrMsg := 'Failed to write finalized staged configuration.';

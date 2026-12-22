@@ -126,6 +126,10 @@
         <IsPartOfProject Value="True"/>
       </Unit>
       <Unit>
+        <Filename Value="uWebCompanion.pas"/>
+        <IsPartOfProject Value="True"/>
+      </Unit>
+      <Unit>
         <Filename Value="uSettingsDialog.pas"/>
         <IsPartOfProject Value="True"/>
       </Unit>

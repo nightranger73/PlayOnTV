@@ -1,0 +1,936 @@
+<!DOCTYPE html>
+<!-- PLAYONTV-COMPANION-PROTO:5 -->
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="theme-color" content="#0b0d14">
+<title>PlayOnTV Companion</title>
+<style>
+:root{
+  --bg:#0b0d14;--bg2:#141824;--bg3:#1d2233;--border:rgba(255,255,255,.1);
+  --txt:#f4f4f8;--muted:#94a3b8;--acc:#38bdf8;--acc2:#0284c7;
+  --ok:#22c55e;--warn:#f59e0b;--err:#ef4444;--r:14px;
+}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent;}
+html,body{margin:0;padding:0;background:var(--bg);color:var(--txt);font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;min-height:100%;overscroll-behavior:none;}
+button,input,textarea,select{font:inherit;color:inherit;}
+button{cursor:pointer;border:1px solid var(--border);background:var(--bg3);border-radius:12px;padding:12px 14px;font-weight:600;transition:transform .08s,background .15s,border-color .15s;}
+button:active{transform:scale(.97);}
+button.primary{background:var(--acc);color:#06131f;border-color:transparent;}
+button.danger{background:rgba(239,68,68,.16);color:#fca5a5;border-color:rgba(239,68,68,.38);}
+button.ok{background:rgba(34,197,94,.18);color:#86efac;border-color:rgba(34,197,94,.4);}
+button.ghost{background:transparent;border-color:var(--border);color:var(--muted);}
+button.sm{padding:8px 10px;font-size:13px;border-radius:10px;}
+button:disabled{opacity:.45;cursor:not-allowed;}
+input,textarea,select{width:100%;background:#0f121c;border:1px solid var(--border);border-radius:12px;padding:12px 14px;outline:none;font-size:15px;}
+input:focus,textarea:focus,select:focus{border-color:var(--acc);}
+.hidden{display:none!important;}
+.wrap{max-width:680px;margin:0 auto;padding:14px 14px 92px;}
+header{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 16px;background:rgba(20,24,36,.92);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:20;backdrop-filter:blur(10px);}
+.brand{display:flex;align-items:center;gap:10px;}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--ok);box-shadow:0 0 10px var(--ok);}
+.dot.off{background:var(--err);box-shadow:none;}
+.brand h1{margin:0;font-size:16px;letter-spacing:.2px;}
+.brand small{display:block;font-size:11px;color:var(--muted);}
+.card{background:var(--bg2);border:1px solid var(--border);border-radius:var(--r);padding:16px;margin-bottom:14px;}
+.card h2{margin:0 0 10px;font-size:15px;color:var(--acc);letter-spacing:.3px;text-transform:uppercase;}
+.row{display:flex;gap:8px;align-items:center;}
+.row.wrap-r{flex-wrap:wrap;}
+.grow{flex:1;}
+.muted{color:var(--muted);font-size:13px;}
+.auth-box{max-width:380px;margin:10vh auto 0;text-align:center;}
+.pass-row{display:flex;gap:8px;align-items:center;margin:14px 0;}
+.pass-input{font-size:18px;letter-spacing:1px;padding:13px 14px;font-weight:600;}
+.nav{position:fixed;left:0;right:0;bottom:0;background:rgba(15,18,28,.96);border-top:1px solid var(--border);display:flex;z-index:30;padding-bottom:env(safe-area-inset-bottom);}
+.nav button{flex:1;border:none;border-radius:0;background:transparent;color:var(--muted);padding:12px 6px;font-size:12px;display:flex;flex-direction:column;align-items:center;gap:4px;}
+.nav button.active{color:var(--acc);background:rgba(56,189,248,.1);}
+.nav span.ico{font-size:19px;line-height:1;}
+.touchpad{height:200px;background:linear-gradient(145deg,#111626,#171d31);border:1px solid rgba(56,189,248,.28);border-radius:16px;position:relative;touch-action:none;user-select:none;display:flex;align-items:center;justify-content:center;color:rgba(148,163,184,.55);font-size:13px;font-weight:600;margin-bottom:10px;}
+.dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:270px;margin:0 auto 12px;}
+.dpad button{height:56px;font-size:20px;display:flex;align-items:center;justify-content:center;}
+.dpad .okbtn{background:var(--acc);color:#06131f;font-size:16px;font-weight:800;}
+.grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
+.grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
+.grid4{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;}
+.chipbar{display:flex;gap:8px;overflow-x:auto;padding-bottom:6px;margin-bottom:10px;}
+.chip{white-space:nowrap;padding:8px 14px;border-radius:999px;font-size:13px;background:var(--bg3);}
+.chip.active{background:var(--acc);color:#06131f;border-color:transparent;}
+.tile-item{display:flex;align-items:center;gap:10px;padding:11px;border-radius:12px;background:#0f1320;border:1px solid var(--border);margin-bottom:8px;}
+.tile-swatch{width:10px;height:42px;border-radius:6px;flex-shrink:0;}
+.tile-meta{flex:1;min-width:0;}
+.tile-title{font-weight:700;font-size:14px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.tile-sub{font-size:12px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;}
+.badge{display:inline-block;padding:2px 7px;border-radius:6px;font-size:10px;font-weight:700;text-transform:uppercase;background:rgba(56,189,248,.16);color:var(--acc);margin-left:6px;}
+.swatches{display:flex;gap:8px;flex-wrap:wrap;margin:8px 0;}
+.sw{width:30px;height:30px;border-radius:50%;border:2px solid transparent;padding:0;}
+.sw.sel{border-color:#fff;transform:scale(1.12);}
+.field{margin-bottom:10px;}
+.field label{display:block;font-size:12px;color:var(--muted);margin-bottom:4px;font-weight:600;}
+.toast{position:fixed;top:68px;left:50%;transform:translateX(-50%);background:#1e293b;color:#fff;border:1px solid var(--acc);padding:10px 18px;border-radius:999px;font-size:13px;font-weight:600;z-index:50;box-shadow:0 8px 24px rgba(0,0,0,.45);opacity:0;pointer-events:none;transition:opacity .2s;}
+.toast.show{opacity:1;}
+.vol-range{accent-color:var(--acc);padding:0;height:36px;}
+.confirm-bar{background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.4);border-radius:12px;padding:10px 12px;margin-top:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:13px;}
+</style>
+</head>
+<body>
+<header id="topBar" class="hidden">
+  <div class="brand">
+    <div id="statusDot" class="dot"></div>
+    <div>
+      <h1>PlayOnTV Companion</h1>
+      <small id="statusSub">LAN Connected</small>
+    </div>
+  </div>
+  <button id="btnLogout" class="ghost sm">Logout</button>
+</header>
+
+<div id="toast" class="toast"></div>
+
+<section id="loginView" class="wrap">
+  <div class="card auth-box">
+    <h1 style="margin:0 0 6px;font-size:22px;">PlayOnTV Companion</h1>
+    <p class="muted" id="lblPassHelp">Enter the Companion password shown on your TV screen.</p>
+    <div class="pass-row">
+      <input id="passInput" class="pass-input grow" type="password" autocomplete="current-password" placeholder="Password">
+      <button id="btnShowPass" type="button" class="ghost sm">Show</button>
+    </div>
+    <button id="btnLogin" class="primary" style="width:100%;">Connect</button>
+    <p id="loginErr" class="muted" style="color:#fca5a5;margin-top:10px;"></p>
+  </div>
+</section>
+
+<main id="appView" class="wrap hidden">
+  <!-- TAB 1: KEYBOARD & PASTE -->
+  <section id="tabKb">
+    <div class="card">
+      <h2 id="hKbTitle">Keyboard &amp; Paste</h2>
+      <p class="muted" id="lblKbHelp" style="margin-top:0;">Type or paste passwords, emails, or long URLs from your phone directly into the active TV app.</p>
+      <div class="field">
+        <textarea id="kbText" rows="3" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="Type or paste text here..."></textarea>
+        <input id="kbPass" type="password" class="hidden" autocomplete="off" placeholder="Paste password here...">
+      </div>
+      <div class="row" style="margin-bottom:10px;">
+        <button id="btnSendText" class="primary grow">Send to TV</button>
+        <button id="btnSendEnter" class="ok grow">Send + Enter</button>
+      </div>
+      <div class="row wrap-r">
+        <button id="btnToggleMask" class="sm ghost">Password Mode</button>
+        <button id="btnClearText" class="sm ghost">Clear</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2 id="hQuickKeys">Quick Keys</h2>
+      <div class="grid4">
+        <button class="sm" data-key="enter">Enter</button>
+        <button class="sm" data-key="backspace">Backsp</button>
+        <button class="sm" data-key="esc">Esc</button>
+        <button class="sm" data-key="space">Space</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: REMOTE & TOUCHPAD -->
+  <section id="tabRemote" class="hidden">
+    <div class="card">
+      <h2 id="hTouchpad">Touchpad</h2>
+      <div id="touchpad" class="touchpad">Drag to move cursor · Tap to click</div>
+      <div class="grid4">
+        <button id="btnLClick" class="sm">Left Click</button>
+        <button id="btnRClick" class="sm">Right Click</button>
+        <button id="btnScrollUp" class="sm">Scroll ▲</button>
+        <button id="btnScrollDn" class="sm">Scroll ▼</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 id="hDpad">TV Remote</h2>
+      <div class="dpad">
+        <div></div>
+        <button data-nav="up">▲</button>
+        <div></div>
+        <button data-nav="left">◄</button>
+        <button class="okbtn" data-nav="confirm">OK</button>
+        <button data-nav="right">►</button>
+        <button class="sm" data-nav="back">Back</button>
+        <button data-nav="down">▼</button>
+        <button class="sm" data-nav="quickPanel">Menu</button>
+      </div>
+      <div class="grid3">
+        <button class="sm" data-nav="prevTab">◄ Tab</button>
+        <button class="sm" data-nav="nextTab">Tab ►</button>
+        <button id="btnCloseApp" class="sm danger" data-nav="killExternalApp">Close App</button>
+      </div>
+      <div class="grid3" style="margin-top:8px;">
+        <button id="btnNavSettings" class="sm" data-nav="settings">⚙ Settings</button>
+        <button id="btnNavPower" class="sm" data-nav="powerMenu">⏻ Power Menu</button>
+        <button id="btnNavCtx" class="sm" data-nav="contextMenu">⋮ Tile Menu</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 id="hVolume">Audio Volume</h2>
+      <div class="row">
+        <button id="btnMute" class="sm">Mute</button>
+        <button id="btnVolDn" class="sm">−</button>
+        <input id="volSlider" class="vol-range grow" type="range" min="0" max="100" value="50">
+        <button id="btnVolUp" class="sm">+</button>
+        <span id="volLbl" style="min-width:40px;text-align:right;font-weight:700;font-size:13px;">50%</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 id="hPower">System Power</h2>
+      <div class="grid3">
+        <button class="sm" data-power="suspend">Sleep</button>
+        <button class="sm" data-power="reboot">Reboot</button>
+        <button class="sm danger" data-power="shutdown">Power Off</button>
+      </div>
+      <div id="powerConfirm" class="confirm-bar hidden">
+        <span id="powerConfirmTxt">Confirm action?</span>
+        <div class="row">
+          <button id="btnPowerYes" class="sm danger">Confirm</button>
+          <button id="btnPowerNo" class="sm ghost">Cancel</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: QUICK EDITOR -->
+  <section id="tabEditor" class="hidden">
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:8px;">
+        <h2 id="hCats" style="margin:0;">Categories</h2>
+        <button id="btnAddCat" class="sm primary">+ Category</button>
+      </div>
+      <div id="catBar" class="chipbar"></div>
+      <div class="row wrap-r" style="margin-bottom:6px;">
+        <button id="btnCatLeft" class="sm">◄ Move</button>
+        <button id="btnCatRight" class="sm">Move ►</button>
+        <button id="btnCatRename" class="sm">Rename</button>
+        <button id="btnCatDel" class="sm danger">Delete</button>
+      </div>
+      <div id="catForm" class="hidden" style="margin-top:10px;">
+        <div class="row">
+          <input id="catNameInput" placeholder="Category name">
+          <button id="btnCatSave" class="sm primary">Save</button>
+          <button id="btnCatCancel" class="sm ghost">Cancel</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="row" style="justify-content:space-between;margin-bottom:10px;">
+        <h2 id="hTiles" style="margin:0;">Tiles</h2>
+        <button id="btnAddTile" class="sm primary">+ PWA Tile</button>
+      </div>
+      <div id="tileForm" class="hidden" style="border:1px solid var(--acc);border-radius:12px;padding:12px;margin-bottom:12px;background:#0e1220;">
+        <div class="field"><label id="lblTitle">Title</label><input id="fTitle" maxlength="80" placeholder="e.g. YouTube"></div>
+        <div class="field"><label id="lblSub">Subtitle</label><input id="fSub" maxlength="100" placeholder="e.g. Video & Live"></div>
+        <div class="field" id="urlField"><label id="lblUrl">Web / PWA URL (http:// or https://)</label><input id="fUrl" maxlength="512" placeholder="https://..."></div>
+        <div class="grid2">
+          <div class="field">
+            <label id="lblSize">Tile Size</label>
+            <select id="fSize">
+              <option value="1x1">1x1</option>
+              <option value="2x1">2x1 Wide</option>
+              <option value="1x2">1x2 Tall</option>
+              <option value="2x2">2x2 Hero</option>
+            </select>
+          </div>
+          <div class="field" id="isoField">
+            <label id="lblIso">Isolated Profile</label>
+            <select id="fIso">
+              <option value="1">Yes (Dedicated)</option>
+              <option value="0">No (Shared)</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label id="lblAccent">Accent Color</label>
+          <div id="accentSwatches" class="swatches"></div>
+        </div>
+        <div class="row">
+          <button id="btnTileSave" class="primary grow">Save Tile</button>
+          <button id="btnTileCancel" class="ghost">Cancel</button>
+        </div>
+      </div>
+      <div id="tileList"></div>
+    </div>
+
+    <div class="card">
+      <h2 id="hWallpaper">Wallpaper from Phone</h2>
+      <p class="muted" style="margin-top:0;" id="lblWallHelp">Pick a photo from your phone gallery to set it immediately as the PlayOnTV background.</p>
+      <input id="wallFile" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" class="hidden">
+      <input id="coverFile" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" class="hidden">
+      <button id="btnPickWall" class="primary" style="width:100%;">Choose Wallpaper Photo</button>
+    </div>
+  </section>
+</main>
+
+<nav id="bottomNav" class="nav hidden">
+  <button data-tab="kb" class="active"><span class="ico">⌨</span><span id="navKb">Keyboard</span></button>
+  <button data-tab="remote"><span class="ico">🎮</span><span id="navRemote">Remote</span></button>
+  <button data-tab="editor"><span class="ico">✎</span><span id="navEditor">Editor</span></button>
+</nav>
+
+<script>
+(function(){
+  'use strict';
+  var I18N = {
+    en: {
+      passHelp:'Enter the Companion password shown on your TV screen.',passPh:'Password',show:'Show',hide:'Hide',connect:'Connect',logout:'Logout',
+      kb:'Keyboard',remote:'Remote',editor:'Editor',kbTitle:'Keyboard & Paste',
+      kbHelp:'Type or paste passwords, emails, or long URLs from your phone directly into the active TV app.',
+      send:'Send to TV',sendEnter:'Send + Enter',passMode:'Password Mode',plainMode:'Text Mode',clear:'Clear',
+      touchHint:'Drag to move cursor · Tap to click',sent:'Sent to TV',saved:'Saved',uploaded:'Image uploaded to TV',
+      wrongPass:'Invalid password. Check the password on your TV.',tooMany:'Too many attempts. Wait 60 seconds.',
+      confirmPower:'Execute system power action?',confirmDel:'Delete item?',
+      pickWall:'Choose Wallpaper Photo',addPwa:'+ PWA Tile',addCat:'+ Category',
+      closeApp:'Close App',navSettings:'⚙ Settings',navPower:'⏻ Power Menu',navCtx:'⋮ Tile Menu'
+    },
+    it: {
+      passHelp:'Inserisci la password Companion mostrata sullo schermo della TV.',passPh:'Password',show:'Mostra',hide:'Nascondi',connect:'Connetti',logout:'Esci',
+      kb:'Tastiera',remote:'Telecomando',editor:'Editor',kbTitle:'Tastiera & Incolla',
+      kbHelp:'Scrivi o incolla password, email o URL lunghi dal telefono direttamente nella PWA o app attiva sulla TV.',
+      send:'Invia al TV',sendEnter:'Invia + Invio',passMode:'Modalità Password',plainMode:'Modalità Testo',clear:'Pulisci',
+      touchHint:'Trascina per muovere il cursore · Tocca per cliccare',sent:'Inviato al TV',saved:'Salvato',uploaded:'Immagine caricata sul TV',
+      wrongPass:'Password non valida. Controlla la password sullo schermo TV.',tooMany:'Troppi tentativi. Attendi 60 secondi.',
+      confirmPower:'Confermi azione di alimentazione?',confirmDel:'Eliminare elemento?',
+      pickWall:'Scegli Sfondo dalla Galleria',addPwa:'+ Tile PWA',addCat:'+ Categoria',
+      closeApp:'Chiudi App',navSettings:'⚙ Impostazioni',navPower:'⏻ Menu Power',navCtx:'⋮ Menu Tile'
+    },
+    fr: {
+      passHelp:'Entrez le mot de passe Compagnon affiché sur la TV.',passPh:'Mot de passe',show:'Afficher',hide:'Masquer',connect:'Connexion',logout:'Déconnexion',
+      kb:'Clavier',remote:'Télécommande',editor:'Éditeur',kbTitle:'Clavier & Coller',
+      kbHelp:'Saisissez ou collez mots de passe, e-mails ou URL longues directement vers la TV.',
+      send:'Envoyer',sendEnter:'Envoyer + Entrée',passMode:'Mode Mot de passe',plainMode:'Mode Texte',clear:'Effacer',
+      touchHint:'Glisser pour déplacer · Toucher pour cliquer',sent:'Envoyé à la TV',saved:'Enregistré',uploaded:'Image envoyée',
+      wrongPass:'Mot de passe invalide.',tooMany:'Trop de tentatives. Patientez 60s.',
+      confirmPower:'Confirmer action alimentation ?',confirmDel:'Supprimer ?',
+      pickWall:'Choisir un fond',addPwa:'+ Tuile PWA',addCat:'+ Catégorie',
+      closeApp:'Fermer App',navSettings:'⚙ Paramètres',navPower:'⏻ Menu Alim.',navCtx:'⋮ Menu Tuile'
+    },
+    de: {
+      passHelp:'Geben Sie das auf dem TV-Bildschirm angezeigte Companion-Passwort ein.',passPh:'Passwort',show:'Zeigen',hide:'Verbergen',connect:'Verbinden',logout:'Abmelden',
+      kb:'Tastatur',remote:'Fernbedienung',editor:'Editor',kbTitle:'Tastatur & Einfügen',
+      kbHelp:'Passwörter, E-Mails oder lange URLs vom Smartphone direkt an die aktive TV-App senden.',
+      send:'An TV senden',sendEnter:'Senden + Enter',passMode:'Passwortmodus',plainMode:'Textmodus',clear:'Leeren',
+      touchHint:'Ziehen für Mauszeiger · Tippen für Klick',sent:'An TV gesendet',saved:'Gespeichert',uploaded:'Bild hochgeladen',
+      wrongPass:'Ungültiges Passwort.',tooMany:'Zu viele Versuche. 60s warten.',
+      confirmPower:'Energieaktion bestätigen?',confirmDel:'Löschen?',
+      pickWall:'Hintergrund wählen',addPwa:'+ PWA-Kachel',addCat:'+ Kategorie',
+      closeApp:'App schließen',navSettings:'⚙ Einstellungen',navPower:'⏻ Power-Menü',navCtx:'⋮ Kachel-Menü'
+    },
+    es: {
+      passHelp:'Introduce la contraseña Companion mostrada en la TV.',passPh:'Contraseña',show:'Ver',hide:'Ocultar',connect:'Conectar',logout:'Salir',
+      kb:'Teclado',remote:'Mando',editor:'Editor',kbTitle:'Teclado y Pegar',
+      kbHelp:'Escribe o pega contraseñas, correos o URLs largas directamente en la app activa de la TV.',
+      send:'Enviar a TV',sendEnter:'Enviar + Enter',passMode:'Modo Contraseña',plainMode:'Modo Texto',clear:'Borrar',
+      touchHint:'Arrastra para mover · Toca para clic',sent:'Enviado a la TV',saved:'Guardado',uploaded:'Imagen subida',
+      wrongPass:'Contraseña incorrecta.',tooMany:'Demasiados intentos. Espera 60s.',
+      confirmPower:'¿Confirmar acción de energía?',confirmDel:'¿Eliminar?',
+      pickWall:'Elegir fondo',addPwa:'+ Tile PWA',addCat:'+ Categoría',
+      closeApp:'Cerrar App',navSettings:'⚙ Ajustes',navPower:'⏻ Menú Energía',navCtx:'⋮ Menú Tile'
+    },
+    pt: {
+      passHelp:'Introduza a palavra-passe Companion exibida na TV.',passPh:'Palavra-passe',show:'Mostrar',hide:'Ocultar',connect:'Ligar',logout:'Sair',
+      kb:'Teclado',remote:'Comando',editor:'Editor',kbTitle:'Teclado e Colar',
+      kbHelp:'Escreva ou cole palavras-passe, emails ou URLs longos diretamente na app ativa da TV.',
+      send:'Enviar à TV',sendEnter:'Enviar + Enter',passMode:'Modo Palavra-passe',plainMode:'Modo Texto',clear:'Limpar',
+      touchHint:'Arraste para mover · Toque para clicar',sent:'Enviado à TV',saved:'Guardado',uploaded:'Imagem carregada',
+      wrongPass:'Palavra-passe inválida.',tooMany:'Demasiadas tentativas. Aguarde 60s.',
+      confirmPower:'Confirmar ação de energia?',confirmDel:'Eliminar?',
+      pickWall:'Escolher fundo',addPwa:'+ Bloco PWA',addCat:'+ Categoria',
+      closeApp:'Fechar App',navSettings:'⚙ Definições',navPower:'⏻ Menu Energia',navCtx:'⋮ Menu Bloco'
+    }
+  };
+  var langCode = (navigator.language || 'en').slice(0,2).toLowerCase();
+  var T = I18N[langCode] || I18N.en;
+  var ACCENTS = ['#38bdf8','#60a5fa','#a78bfa','#f472b6','#fb7185','#f59e0b','#22c55e','#14b8a6','#e50914','#94a3b8'];
+
+  var state = { tabs: [], activeTabIndex: 0, volume: 50, muted: false, activeApp: '' };
+  var selTab = 0;
+  var passMode = false;
+  var loginPassVisible = false;
+  var pendingPower = '';
+  var editingTileId = '';
+  var editingTileKind = 'pwa';
+  var chosenAccent = '#38bdf8';
+  var catFormMode = '';
+  var coverUploadTarget = null;
+  var toastTimer = null;
+  var statePollTimer = null;
+  var loginInFlight = false;
+
+  function $(id){ return document.getElementById(id); }
+  function showToast(msg){
+    var el = $('toast');
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function(){ el.classList.remove('show'); }, 2000);
+  }
+  function applyLocale(){
+    $('lblPassHelp').textContent = T.passHelp;
+    $('passInput').placeholder = T.passPh;
+    $('btnShowPass').textContent = loginPassVisible ? T.hide : T.show;
+    $('btnLogin').textContent = T.connect;
+    $('btnLogout').textContent = T.logout;
+    $('navKb').textContent = T.kb;
+    $('navRemote').textContent = T.remote;
+    $('navEditor').textContent = T.editor;
+    $('hKbTitle').textContent = T.kbTitle;
+    $('lblKbHelp').textContent = T.kbHelp;
+    $('btnSendText').textContent = T.send;
+    $('btnSendEnter').textContent = T.sendEnter;
+    $('btnToggleMask').textContent = T.passMode;
+    $('btnClearText').textContent = T.clear;
+    $('touchpad').textContent = T.touchHint;
+    $('btnPickWall').textContent = T.pickWall;
+    $('btnAddTile').textContent = T.addPwa;
+    $('btnAddCat').textContent = T.addCat;
+    $('btnCloseApp').textContent = T.closeApp;
+    $('btnNavSettings').textContent = T.navSettings;
+    $('btnNavPower').textContent = T.navPower;
+    $('btnNavCtx').textContent = T.navCtx;
+  }
+
+  function api(path, body){
+    var opts = {
+      method: body === undefined ? 'GET' : 'POST',
+      credentials: 'same-origin',
+      headers: {}
+    };
+    if (body !== undefined) {
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(function(res){
+      return res.json().catch(function(){ return {}; }).then(function(data){
+        data._status = res.status;
+        if (res.status === 401 && path !== '/api/auth') {
+          showLogin(T.wrongPass);
+          throw new Error('AUTH');
+        }
+        return data;
+      });
+    });
+  }
+
+  function showLogin(errMsg){
+    clearInterval(statePollTimer);
+    $('topBar').classList.add('hidden');
+    $('appView').classList.add('hidden');
+    $('bottomNav').classList.add('hidden');
+    $('loginView').classList.remove('hidden');
+    $('passInput').value = '';
+    $('loginErr').textContent = (typeof errMsg === 'string') ? errMsg : '';
+    setTimeout(function(){ $('passInput').focus(); }, 60);
+  }
+
+  function showApp(){
+    $('loginView').classList.add('hidden');
+    $('topBar').classList.remove('hidden');
+    $('appView').classList.remove('hidden');
+    $('bottomNav').classList.remove('hidden');
+    refreshState();
+    clearInterval(statePollTimer);
+    statePollTimer = setInterval(refreshState, 4000);
+  }
+
+  function refreshState(){
+    return api('/api/state', {}).then(function(data){
+      if (!data || !data.ok) return;
+      state = data;
+      $('statusDot').classList.remove('off');
+      $('statusSub').textContent = data.activeApp ? ('Active: ' + data.activeApp) : ('PlayOnTV v' + (data.version || ''));
+      if (typeof data.volume === 'number') {
+        $('volSlider').value = String(data.volume);
+        $('volLbl').textContent = data.volume + '%';
+      }
+      $('btnMute').textContent = data.muted ? 'Unmute' : 'Mute';
+      if (selTab >= (state.tabs || []).length) selTab = 0;
+      renderEditor();
+    }).catch(function(){
+      $('statusDot').classList.add('off');
+    });
+  }
+
+  function doLogin(){
+    if (loginInFlight) return;
+    var pwd = ($('passInput').value || '').trim();
+    $('loginErr').textContent = '';
+    if (!pwd) { $('loginErr').textContent = T.wrongPass; return; }
+    loginInFlight = true;
+    $('btnLogin').disabled = true;
+    api('/api/auth', { password: pwd }).then(function(res){
+      loginInFlight = false;
+      $('btnLogin').disabled = false;
+      if (res && res.ok) {
+        showApp();
+      } else if (res && res._status === 429) {
+        $('loginErr').textContent = T.tooMany;
+      } else {
+        $('loginErr').textContent = T.wrongPass;
+        $('passInput').focus();
+        $('passInput').select();
+      }
+    }).catch(function(){
+      loginInFlight = false;
+      $('btnLogin').disabled = false;
+      $('loginErr').textContent = T.wrongPass;
+    });
+  }
+
+  // Tab switcher
+  var navBtns = document.querySelectorAll('#bottomNav button');
+  navBtns.forEach(function(btn){
+    btn.addEventListener('click', function(){
+      var target = btn.getAttribute('data-tab');
+      navBtns.forEach(function(b){ b.classList.toggle('active', b === btn); });
+      $('tabKb').classList.toggle('hidden', target !== 'kb');
+      $('tabRemote').classList.toggle('hidden', target !== 'remote');
+      $('tabEditor').classList.toggle('hidden', target !== 'editor');
+      if (target === 'editor') refreshState();
+    });
+  });
+
+  // Auth events
+  $('btnLogin').addEventListener('click', doLogin);
+  $('btnShowPass').addEventListener('click', function(){
+    loginPassVisible = !loginPassVisible;
+    $('passInput').type = loginPassVisible ? 'text' : 'password';
+    $('btnShowPass').textContent = loginPassVisible ? T.hide : T.show;
+  });
+  $('passInput').addEventListener('keydown', function(e){ if (e.key === 'Enter') doLogin(); });
+  $('btnLogout').addEventListener('click', function(){
+    api('/api/logout', {}).finally(function(){ showLogin(''); });
+  });
+
+  // Keyboard & Paste
+  function sendTypedText(sendEnter){
+    var el = passMode ? $('kbPass') : $('kbText');
+    var txt = el.value;
+    if (!txt && !sendEnter) return;
+    api('/api/type', { text: txt, sendEnter: !!sendEnter, masked: !!passMode }).then(function(r){
+      if (r && r.ok) {
+        el.value = '';
+        showToast(T.sent);
+      }
+    });
+  }
+  $('btnSendText').addEventListener('click', function(){ sendTypedText(false); });
+  $('btnSendEnter').addEventListener('click', function(){ sendTypedText(true); });
+  $('btnClearText').addEventListener('click', function(){ $('kbText').value = ''; $('kbPass').value = ''; });
+  $('btnToggleMask').addEventListener('click', function(){
+    passMode = !passMode;
+    $('kbText').classList.toggle('hidden', passMode);
+    $('kbPass').classList.toggle('hidden', !passMode);
+    $('btnToggleMask').textContent = passMode ? T.plainMode : T.passMode;
+    (passMode ? $('kbPass') : $('kbText')).focus();
+  });
+  document.querySelectorAll('[data-key]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      api('/api/type', { specialKey: btn.getAttribute('data-key') });
+    });
+  });
+
+  // Remote & Touchpad
+  document.querySelectorAll('[data-nav]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      api('/api/nav', { action: btn.getAttribute('data-nav') }).then(function(){
+        setTimeout(refreshState, 300);
+      });
+    });
+  });
+
+  var pad = $('touchpad');
+  var tActive = false, tLastX = 0, tLastY = 0, tStartX = 0, tStartY = 0, tStartTime = 0, tMaxTouches = 0;
+  var accX = 0, accY = 0, moveTimer = null;
+  function flushMouseMove(){
+    moveTimer = null;
+    var dx = Math.round(accX), dy = Math.round(accY);
+    accX -= dx; accY -= dy;
+    if (dx !== 0 || dy !== 0) {
+      api('/api/mouse', { action: 'move', dx: dx, dy: dy });
+    }
+  }
+  pad.addEventListener('touchstart', function(e){
+    e.preventDefault();
+    tActive = true;
+    tMaxTouches = Math.max(tMaxTouches, e.touches.length);
+    var p = e.touches[0];
+    tLastX = tStartX = p.clientX;
+    tLastY = tStartY = p.clientY;
+    tStartTime = Date.now();
+  }, { passive: false });
+  pad.addEventListener('touchmove', function(e){
+    e.preventDefault();
+    if (!tActive || e.touches.length === 0) return;
+    var p = e.touches[0];
+    accX += (p.clientX - tLastX) * 1.75;
+    accY += (p.clientY - tLastY) * 1.75;
+    tLastX = p.clientX; tLastY = p.clientY;
+    if (!moveTimer) moveTimer = setTimeout(flushMouseMove, 32);
+  }, { passive: false });
+  pad.addEventListener('touchend', function(e){
+    e.preventDefault();
+    if (e.touches.length > 0) return;
+    tActive = false;
+    var dt = Date.now() - tStartTime;
+    var dist = Math.hypot(tLastX - tStartX, tLastY - tStartY);
+    if (dt < 240 && dist < 10) {
+      api('/api/mouse', { action: 'click', button: tMaxTouches >= 2 ? 'right' : 'left' });
+    }
+    tMaxTouches = 0;
+  }, { passive: false });
+  // Desktop pointer fallback for touchpad
+  var mDown = false;
+  pad.addEventListener('mousedown', function(e){ mDown = true; tLastX = tStartX = e.clientX; tLastY = tStartY = e.clientY; tStartTime = Date.now(); });
+  window.addEventListener('mousemove', function(e){
+    if (!mDown) return;
+    accX += (e.clientX - tLastX) * 1.5;
+    accY += (e.clientY - tLastY) * 1.5;
+    tLastX = e.clientX; tLastY = e.clientY;
+    if (!moveTimer) moveTimer = setTimeout(flushMouseMove, 32);
+  });
+  window.addEventListener('mouseup', function(){
+    if (!mDown) return;
+    mDown = false;
+    if (Date.now() - tStartTime < 220 && Math.hypot(tLastX - tStartX, tLastY - tStartY) < 8) {
+      api('/api/mouse', { action: 'click', button: 'left' });
+    }
+  });
+  $('btnLClick').addEventListener('click', function(){ api('/api/mouse', { action: 'click', button: 'left' }); });
+  $('btnRClick').addEventListener('click', function(){ api('/api/mouse', { action: 'click', button: 'right' }); });
+  $('btnScrollUp').addEventListener('click', function(){ api('/api/mouse', { action: 'wheel', delta: 3 }); });
+  $('btnScrollDn').addEventListener('click', function(){ api('/api/mouse', { action: 'wheel', delta: -3 }); });
+
+  // Volume
+  var volDebounce = null;
+  $('volSlider').addEventListener('input', function(){
+    var v = parseInt(this.value, 10) || 0;
+    $('volLbl').textContent = v + '%';
+    clearTimeout(volDebounce);
+    volDebounce = setTimeout(function(){ api('/api/volume', { percent: v }); }, 90);
+  });
+  $('btnVolDn').addEventListener('click', function(){
+    var v = Math.max(0, (parseInt($('volSlider').value, 10) || 0) - 5);
+    $('volSlider').value = String(v); $('volLbl').textContent = v + '%';
+    api('/api/volume', { percent: v });
+  });
+  $('btnVolUp').addEventListener('click', function(){
+    var v = Math.min(100, (parseInt($('volSlider').value, 10) || 0) + 5);
+    $('volSlider').value = String(v); $('volLbl').textContent = v + '%';
+    api('/api/volume', { percent: v });
+  });
+  $('btnMute').addEventListener('click', function(){
+    api('/api/volume', { toggleMute: true }).then(function(){ setTimeout(refreshState, 250); });
+  });
+
+  // Power (2-step confirmation)
+  document.querySelectorAll('[data-power]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      pendingPower = btn.getAttribute('data-power');
+      $('powerConfirmTxt').textContent = T.confirmPower + ' (' + btn.textContent + ')';
+      $('powerConfirm').classList.remove('hidden');
+    });
+  });
+  $('btnPowerNo').addEventListener('click', function(){ pendingPower = ''; $('powerConfirm').classList.add('hidden'); });
+  $('btnPowerYes').addEventListener('click', function(){
+    if (!pendingPower) return;
+    var act = pendingPower;
+    pendingPower = '';
+    $('powerConfirm').classList.add('hidden');
+    api('/api/power', { action: act }).then(function(){ showToast(T.sent); });
+  });
+
+  // Quick Editor
+  function buildSwatches(){
+    var box = $('accentSwatches');
+    box.textContent = '';
+    ACCENTS.forEach(function(hex){
+      var b = document.createElement('button');
+      b.type = 'button';
+      b.className = 'sw' + (hex.toLowerCase() === chosenAccent.toLowerCase() ? ' sel' : '');
+      b.style.background = hex;
+      b.setAttribute('aria-label', hex);
+      b.addEventListener('click', function(){ chosenAccent = hex; buildSwatches(); });
+      box.appendChild(b);
+    });
+  }
+
+  function renderEditor(){
+    var tabs = state.tabs || [];
+    var bar = $('catBar');
+    bar.textContent = '';
+    tabs.forEach(function(tab, idx){
+      var b = document.createElement('button');
+      b.className = 'chip' + (idx === selTab ? ' active' : '');
+      b.textContent = tab.label || ('Tab ' + (idx + 1));
+      b.addEventListener('click', function(){ selTab = idx; renderEditor(); });
+      bar.appendChild(b);
+    });
+    $('btnCatDel').disabled = tabs.length <= 1;
+    $('btnCatLeft').disabled = selTab <= 0;
+    $('btnCatRight').disabled = selTab >= tabs.length - 1;
+
+    var list = $('tileList');
+    list.textContent = '';
+    var curTab = tabs[selTab];
+    if (!curTab) return;
+    var items = curTab.items || [];
+    if (items.length === 0) {
+      var empty = document.createElement('p');
+      empty.className = 'muted';
+      empty.textContent = 'No tiles in this category yet.';
+      list.appendChild(empty);
+      return;
+    }
+    items.forEach(function(it, idx){
+      var row = document.createElement('div');
+      row.className = 'tile-item';
+
+      var sw = document.createElement('div');
+      sw.className = 'tile-swatch';
+      sw.style.background = it.accentColor || '#38bdf8';
+      row.appendChild(sw);
+
+      var meta = document.createElement('div');
+      meta.className = 'tile-meta';
+      var titleEl = document.createElement('div');
+      titleEl.className = 'tile-title';
+      titleEl.textContent = it.title || 'App';
+      var bdg = document.createElement('span');
+      bdg.className = 'badge';
+      bdg.textContent = (it.kind || 'app') + ' · ' + (it.tileSize || '1x1');
+      titleEl.appendChild(bdg);
+      meta.appendChild(titleEl);
+
+      var subEl = document.createElement('div');
+      subEl.className = 'tile-sub';
+      subEl.textContent = it.pwaUrl || it.subtitle || '';
+      meta.appendChild(subEl);
+      row.appendChild(meta);
+
+      var actions = document.createElement('div');
+      actions.className = 'row';
+      actions.style.gap = '4px';
+
+      var upBtn = document.createElement('button');
+      upBtn.className = 'sm';
+      upBtn.textContent = '▲';
+      upBtn.disabled = idx === 0;
+      upBtn.addEventListener('click', function(){
+        api('/api/editor/tile-move', { tabIndex: selTab, fromIndex: idx, toIndex: idx - 1 }).then(function(){ setTimeout(refreshState, 220); });
+      });
+      actions.appendChild(upBtn);
+
+      var dnBtn = document.createElement('button');
+      dnBtn.className = 'sm';
+      dnBtn.textContent = '▼';
+      dnBtn.disabled = idx === items.length - 1;
+      dnBtn.addEventListener('click', function(){
+        api('/api/editor/tile-move', { tabIndex: selTab, fromIndex: idx, toIndex: idx + 1 }).then(function(){ setTimeout(refreshState, 220); });
+      });
+      actions.appendChild(dnBtn);
+
+      var covBtn = document.createElement('button');
+      covBtn.className = 'sm';
+      covBtn.textContent = '🖼';
+      covBtn.addEventListener('click', function(){
+        coverUploadTarget = { tabIndex: selTab, itemId: it.id };
+        $('coverFile').value = '';
+        $('coverFile').click();
+      });
+      actions.appendChild(covBtn);
+
+      var edBtn = document.createElement('button');
+      edBtn.className = 'sm';
+      edBtn.textContent = '✎';
+      edBtn.addEventListener('click', function(){ openTileForm(it); });
+      actions.appendChild(edBtn);
+
+      var delBtn = document.createElement('button');
+      delBtn.className = 'sm danger';
+      delBtn.textContent = '✕';
+      delBtn.addEventListener('click', function(){
+        if (delBtn.getAttribute('data-arm') !== '1') {
+          delBtn.setAttribute('data-arm', '1');
+          delBtn.textContent = '?';
+          setTimeout(function(){ delBtn.removeAttribute('data-arm'); delBtn.textContent = '✕'; }, 3000);
+          return;
+        }
+        api('/api/editor/tile-delete', { tabIndex: selTab, itemId: it.id }).then(function(){
+          showToast(T.saved);
+          setTimeout(refreshState, 240);
+        });
+      });
+      actions.appendChild(delBtn);
+
+      row.appendChild(actions);
+      list.appendChild(row);
+    });
+  }
+
+  function openTileForm(item){
+    editingTileId = item ? item.id : '';
+    editingTileKind = item ? (item.kind || 'pwa') : 'pwa';
+    $('fTitle').value = item ? (item.title || '') : '';
+    $('fSub').value = item ? (item.subtitle || '') : '';
+    $('fUrl').value = item ? (item.pwaUrl || '') : 'https://';
+    $('fSize').value = item ? (item.tileSize || '1x1') : '1x1';
+    $('fIso').value = (item && item.pwaIsolatedProfile === false) ? '0' : '1';
+    chosenAccent = (item && item.accentColor) ? item.accentColor : '#38bdf8';
+    var isPwa = editingTileKind === 'pwa';
+    $('urlField').classList.toggle('hidden', !isPwa);
+    $('isoField').classList.toggle('hidden', !isPwa);
+    buildSwatches();
+    $('tileForm').classList.remove('hidden');
+    $('fTitle').focus();
+  }
+
+  $('btnAddTile').addEventListener('click', function(){ openTileForm(null); });
+  $('btnTileCancel').addEventListener('click', function(){ $('tileForm').classList.add('hidden'); });
+  $('btnTileSave').addEventListener('click', function(){
+    var title = ($('fTitle').value || '').trim();
+    if (!title) return;
+    var payload = {
+      tabIndex: selTab,
+      itemId: editingTileId,
+      title: title,
+      subtitle: ($('fSub').value || '').trim(),
+      tileSize: $('fSize').value,
+      accentColor: chosenAccent,
+      pwaUrl: editingTileKind === 'pwa' ? ($('fUrl').value || '').trim() : '',
+      pwaIsolatedProfile: $('fIso').value === '1'
+    };
+    api('/api/editor/tile', payload).then(function(r){
+      if (r && r.ok) {
+        $('tileForm').classList.add('hidden');
+        showToast(T.saved);
+        setTimeout(refreshState, 260);
+      } else if (r && r.error) {
+        showToast(r.error);
+      }
+    });
+  });
+
+  // Category editor actions
+  $('btnAddCat').addEventListener('click', function(){
+    catFormMode = 'add';
+    $('catNameInput').value = '';
+    $('catForm').classList.remove('hidden');
+    $('catNameInput').focus();
+  });
+  $('btnCatRename').addEventListener('click', function(){
+    var cur = (state.tabs || [])[selTab];
+    if (!cur) return;
+    catFormMode = 'rename';
+    $('catNameInput').value = cur.label || '';
+    $('catForm').classList.remove('hidden');
+    $('catNameInput').focus();
+  });
+  $('btnCatCancel').addEventListener('click', function(){ $('catForm').classList.add('hidden'); });
+  $('btnCatSave').addEventListener('click', function(){
+    var name = ($('catNameInput').value || '').trim();
+    if (!name) return;
+    api('/api/editor/tab', { mode: catFormMode, tabIndex: selTab, label: name }).then(function(r){
+      if (r && r.ok) {
+        $('catForm').classList.add('hidden');
+        showToast(T.saved);
+        if (catFormMode === 'add') selTab = (state.tabs || []).length;
+        setTimeout(refreshState, 260);
+      }
+    });
+  });
+  $('btnCatLeft').addEventListener('click', function(){
+    if (selTab <= 0) return;
+    api('/api/editor/tab-move', { fromIndex: selTab, toIndex: selTab - 1 }).then(function(){
+      selTab -= 1; setTimeout(refreshState, 240);
+    });
+  });
+  $('btnCatRight').addEventListener('click', function(){
+    if (selTab >= (state.tabs || []).length - 1) return;
+    api('/api/editor/tab-move', { fromIndex: selTab, toIndex: selTab + 1 }).then(function(){
+      selTab += 1; setTimeout(refreshState, 240);
+    });
+  });
+  $('btnCatDel').addEventListener('click', function(){
+    if ((state.tabs || []).length <= 1) return;
+    if ($('btnCatDel').getAttribute('data-arm') !== '1') {
+      $('btnCatDel').setAttribute('data-arm', '1');
+      $('btnCatDel').textContent = T.confirmDel;
+      setTimeout(function(){ $('btnCatDel').removeAttribute('data-arm'); $('btnCatDel').textContent = 'Delete'; }, 3000);
+      return;
+    }
+    $('btnCatDel').removeAttribute('data-arm');
+    $('btnCatDel').textContent = 'Delete';
+    api('/api/editor/tab-delete', { tabIndex: selTab }).then(function(){
+      if (selTab > 0) selTab -= 1;
+      showToast(T.saved);
+      setTimeout(refreshState, 260);
+    });
+  });
+
+  // Image upload helper (resizes large camera photos client-side into crisp JPEG/PNG < 2MB)
+  function uploadImageFile(file, target, extra){
+    if (!file) return;
+    var reader = new FileReader();
+    reader.onload = function(){
+      var img = new Image();
+      img.onload = function(){
+        var maxDim = target === 'wallpaper' ? 1920 : 1024;
+        var w = img.naturalWidth || img.width, h = img.naturalHeight || img.height;
+        if (w > maxDim || h > maxDim) {
+          var ratio = Math.min(maxDim / w, maxDim / h);
+          w = Math.max(1, Math.round(w * ratio));
+          h = Math.max(1, Math.round(h * ratio));
+        }
+        var canvas = document.createElement('canvas');
+        canvas.width = w; canvas.height = h;
+        var ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0, w, h);
+        var isPng = file.type === 'image/png' && target === 'cover';
+        var dataUrl = isPng ? canvas.toDataURL('image/png') : canvas.toDataURL('image/jpeg', 0.88);
+        var comma = dataUrl.indexOf(',');
+        var b64 = comma >= 0 ? dataUrl.slice(comma + 1) : dataUrl;
+        var payload = Object.assign({ target: target, dataBase64: b64 }, extra || {});
+        api('/api/upload', payload).then(function(r){
+          if (r && r.ok) {
+            showToast(T.uploaded);
+            setTimeout(refreshState, 350);
+          } else if (r && r.error) {
+            showToast(r.error);
+          }
+        }).catch(function(){});
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  }
+
+  $('btnPickWall').addEventListener('click', function(){ $('wallFile').value = ''; $('wallFile').click(); });
+  $('wallFile').addEventListener('change', function(){
+    if (this.files && this.files[0]) uploadImageFile(this.files[0], 'wallpaper', {});
+  });
+  $('coverFile').addEventListener('change', function(){
+    if (this.files && this.files[0] && coverUploadTarget) {
+      uploadImageFile(this.files[0], 'cover', coverUploadTarget);
+    }
+  });
+
+  // Boot
+  applyLocale();
+  api('/api/info').then(function(info){
+    if (info && info.authenticated) {
+      showApp();
+    } else {
+      showLogin('');
+    }
+  }).catch(function(){ showLogin(''); });
+})();
+</script>
+</body>
+</html>
