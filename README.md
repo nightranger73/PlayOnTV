@@ -4,26 +4,34 @@
 https://github.com/user-attachments/assets/8a573e35-94ee-4014-92ce-c1dc55a8edd5
 
 
-A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for living-room navigation with TV remotes, gamepads, and keyboards.
+A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for the living room to run full-screen PWAs, games, and native apps.
+
+## Supported Controls
+- Keyboard and mouse
+- Bluetooth/IR Remote controls
+- TV Remote with HDMI/CEC compliant devices
+- Gamepad
+- Smartphone or another PC through local network via web
 
 ## Features
-- **3 Switchable 10-Foot TV Layouts**: Switch anytime in Settings between **Bento Grid** (dense resizable `1x1`, `2x1`, `1x2`, `2x2` tiles with 2D spatial navigation), **Android TV** (horizontal category carousels with hero backdrop), and **Side Rail** (collapsible left category icon rail with full Bento grid), complete with custom category icons, submenus, wallpapers, tile scale, accent color, target TV monitor, and discreet header status indicators.
-- **Right-Side Quick Menu & HTPC Telemetry**: Collapsible slide-out drawer accessible both in the launcher and over active PWAs — switch OS audio outputs, adjust master volume/mute, monitor CPU/GPU temperature & load, network, gamepad, and clock, launch the Virtual Keyboard, or close the active Web App.
-- **Full-Bleed Cover Art & Online Image Search Studio**: Displays edge-to-edge cover artwork with gradient scrims directly on tiles; browse a 3×2 visual thumbnail preview grid with dedicated **Logo** (`<name> logo`), **Banner** (`<name> banner`), **Icon** (`<name> icon`), and **Gallery** tabs (all navigable via gamepad D-Pad/LB/RB, keyboard arrows/Q/E, and mouse), or import local PNG/JPG images from inside the 10-foot editor.
-- **Built-in Gamepad & TV Remote (CEC/IR) Mouse Emulation**: Native 60 Hz mouse & keyboard engine built directly into PlayOnTV (Windows `SendInput`, Linux X11 `XTest` & Wayland `/dev/uinput`) with **zero external mapper dependencies** — controls Web Apps / PWAs (and opt-in Native Apps) smoothly with either a **Gamepad** (sticks + clicks) or a **TV Remote** (CEC/IR arrows move mouse by **16 px** with hold acceleration, **CH+ / CH-** scroll vertically, **OK** clicks).
-- **Native App & Store Discovery**: Discovers installed applications on Linux and Windows (including Microsoft Store, Xbox, and PC Game Pass titles).
-- **Web Apps (PWA) in Fullscreen Kiosk Mode**: Launches web streaming apps in fullscreen kiosk mode with optional isolated or shared browser profiles and seamless built-in gamepad & remote cursor control.
-- **10-Foot Virtual Keyboard & Synthesized UI Audio**: Built-in on-screen keyboard for typing logins, passwords, and URLs without leaving the couch, paired with lightweight synthesized UI navigation sound effects (toggleable in Settings).
-- **Remote, Gamepad & HDMI-CEC**: Supports USB/Bluetooth/air-mouse remotes, XInput/Linux gamepads, and optional TV remote control via HDMI-CEC (`libcec`).
-- **Power Management, Sleep Timer & Screen Sleep Inhibit**: Built-in Power Menu with scheduled **Sleep / Shutdown Timer**, automatic **Screen Sleep & Screensaver Inhibit** while active, optional **Autostart at Boot**, and **Auto-Suspend on Display Off** (per-output connector detection or HDMI-CEC TV standby with cancellable grace countdown).
-- **GitHub Releases Auto-Updater**: Checks GitHub Releases at startup or on demand in Settings, with one-click verified download & install on Windows and package-manager update guidance on Linux.
-- **Full Backup & Quick Restore**: Export and restore all settings, categories, tiles, wallpapers, covers, and custom icons in a single `.zip` (Windows) or `.tar.gz` (Linux) archive directly from Settings, with one-click quick restore of recent backups.
-- **Multi-Language UI**: Automatic system language detection with support for English, Italian, French, German, Spanish, and Portuguese (Portugal).
+- **3 grid layouts** (Bento, Android TV, Side Rail)
+- **Apps, Games and PWA** presented as tiles with their own customizable cover (Cover Studio with image search available in app)
+- **Mouse emulation** (via remote and gamepad) with built-in virtual keyboard
+- **Quick Menu Overlay** to switch audio outputs, adjust volume, view system stats, or close active PWAs
+- **Built-in Mouse Emulation & Virtual Keyboard** (control PWAs via TV remote or gamepad with zero external tools)
+- **PWA in kiosk mode** with installed browser run with shared or isolated profile (You can have your plugins or have different profile per PWA)
+- **Power Off, Suspend and Sleep Timer** (With monitors or TV with HDMI/CEC suspend on display turned off)
+- **Update notification** (and auto-update on Windows)
+- **Full Backup/restore** of settings and tile configuration
+- **Multi-Language UI** (English, Italian, French, German, Spanish and Portuguese)
 
-<img width="480" height="300" alt="screenshot_20261201_163853" src="https://github.com/user-attachments/assets/94774d8a-bd1f-4a7a-a05b-400aa2ca8075" />
-<img width="480" height="300" alt="Screenshot 2026-12-21 071327" src="https://github.com/user-attachments/assets/2b17d88b-9913-4bcb-a568-93cc66d4a346" />
-<img width="480" height="300" alt="screenshot_20261201_164324" src="https://github.com/user-attachments/assets/5ee3b1c2-3256-412c-9a12-9d063e8bf208" />
-<img width="480" height="300" alt="screenshot_20261201_164916" src="https://github.com/user-attachments/assets/91ac2014-903d-4e74-93f2-2f654136991b" />
+## Screenshots
+| | |
+| :---: | :---: |
+| <img width="480" height="300" alt="screenshot_20261201_163853" src="https://github.com/user-attachments/assets/94774d8a-bd1f-4a7a-a05b-400aa2ca8075" /><br>**Tile & PWA Configuration** | <img width="480" height="300" alt="Screenshot 2026-12-21 071327" src="https://github.com/user-attachments/assets/2b17d88b-9913-4bcb-a568-93cc66d4a346" /><br>**Quick Menu Overlay over Active PWA** |
+| <img width="480" height="300" alt="screenshot_20261201_164324" src="https://github.com/user-attachments/assets/5ee3b1c2-3256-412c-9a12-9d063e8bf208" /><br>**Built-in 10-Foot Virtual Keyboard** | <img width="480" height="300" alt="screenshot_20261201_164916" src="https://github.com/user-attachments/assets/91ac2014-903d-4e74-93f2-2f654136991b" /><br>**System Settings & Categories** |
+
+
 
 ## Installation
 Download the latest package for your system from the **Releases** page:
