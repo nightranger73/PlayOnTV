@@ -30,7 +30,7 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 | :---: | :---: |
 | <img width="480" height="300" alt="screenshot_20261201_163853" src="https://github.com/user-attachments/assets/94774d8a-bd1f-4a7a-a05b-400aa2ca8075" /><br>**Tile & PWA Configuration** | <img width="480" height="300" alt="Screenshot 2026-12-21 071327" src="https://github.com/user-attachments/assets/2b17d88b-9913-4bcb-a568-93cc66d4a346" /><br>**Quick Menu Overlay over Active PWA** |
 | <img width="480" height="300" alt="screenshot_20261201_164324" src="https://github.com/user-attachments/assets/5ee3b1c2-3256-412c-9a12-9d063e8bf208" /><br>**Built-in 10-Foot Virtual Keyboard** | <img width="480" height="300" alt="screenshot_20261201_164916" src="https://github.com/user-attachments/assets/91ac2014-903d-4e74-93f2-2f654136991b" /><br>**System Settings & Categories** |
-
+| <img width="480" height="300" alt="screenshot_20261223_064135" src="https://github.com/user-attachments/assets/22c4a31b-9324-4e8a-9a78-f49beac897bd" /><br>**Web Companion Login info** | <img width="100" height="300" alt="FireShot Capture 001 - PlayOnTV Companion -  192 168 1 28" src="https://github.com/user-attachments/assets/d3c2f6c0-bac3-4fc9-942f-a44de9cd03d1" /><br>**Web Companion on smartphone** |
 
 
 ## Installation
