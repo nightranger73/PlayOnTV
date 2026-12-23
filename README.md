@@ -25,6 +25,11 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - **Full Backup/restore** of settings and tile configuration
 - **Multi-Language UI** (English, Italian, French, German, Spanish and Portuguese)
 
+
+https://github.com/user-attachments/assets/d08b8122-b1e2-4f87-8454-874d97af59a7
+
+
+
 ## Screenshots
 | | |
 | :---: | :---: |
