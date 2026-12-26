@@ -3,7 +3,8 @@
     "streaming": "Streaming",
     "games": "Jogos",
     "apps": "Aplicações",
-    "social": "Social"
+    "social": "Social",
+    "favoritesRecent": "Favoritos e Recentes"
   },
   "languages": {
     "auto": "Auto (Sistema)",
@@ -85,7 +86,13 @@
     "layoutSwitchedToast": "Disposição alterada para {mode}",
     "quickPanelBtn": "Rápido [O]",
     "displaySuspendToast": "Ecrã desligado — a suspender o PC em {sec}s (prima uma tecla para cancelar)",
-    "displaySuspendCancelled": "Suspensão automática cancelada"
+    "displaySuspendCancelled": "Suspensão automática cancelada",
+    "ctxAddFavorite": "Adicionar aos Favoritos",
+    "ctxRemoveFavorite": "Remover dos Favoritos",
+    "favAddedToast": "\"{title}\" adicionado aos Favoritos",
+    "favRemovedToast": "\"{title}\" removido dos Favoritos",
+    "favRecentEmptyHint": "Sem favoritos nem apps recentes — inicie uma app ou prima [I] num mosaico para o fixar",
+    "favRecentReadOnlyToast": "Favoritos e Recentes é uma categoria automática só de leitura"
   },
   "keyboard": {
     "titlePrefix": "Teclado: ",
@@ -284,7 +291,11 @@
     "companionQrHint": "[Enter: QR e Palavra-passe  ·  Esq/Dir: Porta]",
     "companionQrVal": "Mostrar QR e Palavra-passe  ·  Porta {port}",
     "companionPortOnlyVal": "Porta {port} (ative o Companion acima)",
-    "companionStartErr": "Não foi possível iniciar o servidor Companion Web: {err}"
+    "companionStartErr": "Não foi possível iniciar o servidor Companion Web: {err}",
+    "tileCornersLabel": "Estilo dos cantos dos mosaicos:",
+    "tileCornersRounded": "Arredondados",
+    "tileCornersSquare": "Quadrados",
+    "showFavRecentTabLabel": "Separador Favoritos e Recentes:"
   },
   "update": {
     "headerBadge": "Atualização v{ver} [U]",

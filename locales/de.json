@@ -3,7 +3,8 @@
     "streaming": "Streaming",
     "games": "Spiele",
     "apps": "Apps",
-    "social": "Soziales"
+    "social": "Soziales",
+    "favoritesRecent": "Favoriten & Zuletzt"
   },
   "languages": {
     "auto": "Auto (System)",
@@ -85,7 +86,13 @@
     "layoutSwitchedToast": "Layout gewechselt zu {mode}",
     "quickPanelBtn": "Schnell [O]",
     "displaySuspendToast": "Bildschirm aus — PC-Ruhezustand in {sec}s (beliebige Taste zum Abbrechen)",
-    "displaySuspendCancelled": "Automatischer Ruhezustand abgebrochen"
+    "displaySuspendCancelled": "Automatischer Ruhezustand abgebrochen",
+    "ctxAddFavorite": "Zu Favoriten hinzufügen",
+    "ctxRemoveFavorite": "Aus Favoriten entfernen",
+    "favAddedToast": "\"{title}\" zu Favoriten hinzugefügt",
+    "favRemovedToast": "\"{title}\" aus Favoriten entfernt",
+    "favRecentEmptyHint": "Noch keine Favoriten oder zuletzt genutzten Apps — starte eine App oder drücke [I] für Favoriten",
+    "favRecentReadOnlyToast": "Favoriten & Zuletzt ist eine automatische, schreibgeschützte Kategorie"
   },
   "keyboard": {
     "titlePrefix": "Tastatur: ",
@@ -284,7 +291,11 @@
     "companionQrHint": "[Enter: QR & Passwort  ·  Links/Rechts: Port]",
     "companionQrVal": "QR & Passwort anzeigen  ·  Port {port}",
     "companionPortOnlyVal": "Port {port} (Companion oben aktivieren)",
-    "companionStartErr": "Web-Companion-Server konnte nicht gestartet werden: {err}"
+    "companionStartErr": "Web-Companion-Server konnte nicht gestartet werden: {err}",
+    "tileCornersLabel": "Eckenstil der Kacheln:",
+    "tileCornersRounded": "Abgerundet",
+    "tileCornersSquare": "Eckig",
+    "showFavRecentTabLabel": "Kategorie Favoriten & Zuletzt:"
   },
   "update": {
     "headerBadge": "Update v{ver} [U]",

@@ -94,6 +94,8 @@ type
     IconPath: string;
     AccentColorHex: string;
     InputPolicy: TInputPolicy;
+    IsFavorite: Boolean;
+    LastLaunchedUnix: Int64;
     CachedBitmap: TBitmap;
     CachedIconPath: string;
     CachedIconSize: Integer;
@@ -107,6 +109,7 @@ type
     constructor Create;
     destructor Destroy; override;
     procedure InvalidateCachedIcon;
+    procedure InvalidateCachedCover;
     procedure AddChild(Child: TLauncherItem);
     procedure RemoveChild(Index: Integer);
     procedure MoveChild(FromIdx, ToIdx: Integer);
@@ -137,6 +140,8 @@ type
     AutoSuspendOnFocusLoss: Boolean;
     StartOnBoot: Boolean;
     TileScale: string;
+    TileRoundedCorners: Boolean;
+    ShowFavoritesRecentTab: Boolean;
     LayoutMode: string;
     SideRailCompact: Boolean;
     TargetMonitorIndex: Integer;
@@ -163,6 +168,7 @@ type
     destructor Destroy; override;
     procedure Clear;
     procedure EnsureDefaults;
+    procedure InvalidateAllCachedCovers;
     function AddTab(const ALabel: string): TLauncherTab;
     procedure RemoveTab(Index: Integer);
     procedure MoveTab(FromIdx, ToIdx: Integer);
@@ -846,6 +852,8 @@ begin
   Result.Add('iconPath', Item.IconPath);
   Result.Add('accentColor', Item.AccentColorHex);
   Result.Add('inputPolicy', PolicyToStr(Item.InputPolicy));
+  Result.Add('isFavorite', Item.IsFavorite);
+  Result.Add('lastLaunchedUnix', Item.LastLaunchedUnix);
 
   ChildArr := TJSONArray.Create;
   for I := 0 to High(Item.Children) do
@@ -876,6 +884,8 @@ begin
   Result.IconPath := Obj.Get('iconPath', '');
   Result.AccentColorHex := Obj.Get('accentColor', '#38bdf8');
   Result.InputPolicy := ParsePolicy(Obj.Get('inputPolicy', 'suspend'));
+  Result.IsFavorite := Obj.Get('isFavorite', False);
+  Result.LastLaunchedUnix := Obj.Get('lastLaunchedUnix', Int64(0));
 
   // Use safe type checks instead of "as" casts so hand-edited/corrupt JSON never raises EInvalidCast
   ChildNode := Obj.Find('children');
@@ -905,6 +915,8 @@ begin
   PwaBrowser := 'chromium';
   PwaIsolatedProfile := True;
   InputPolicy := ipSuspendInput;
+  IsFavorite := False;
+  LastLaunchedUnix := 0;
   CachedBitmap := nil;
   CachedIconPath := '';
   CachedIconSize := 0;
@@ -933,6 +945,11 @@ begin
   CachedIconPath := '';
   CachedIconSize := 0;
   IconLoadTried := False;
+  InvalidateCachedCover;
+end;
+
+procedure TLauncherItem.InvalidateCachedCover;
+begin
   FreeAndNil(CachedCoverBitmap);
   CachedCoverPath := '';
   CachedCoverW := 0;
@@ -1100,6 +1117,8 @@ begin
   Settings.AutoSuspendOnFocusLoss := True;
   Settings.StartOnBoot := False;
   Settings.TileScale := 'medium';
+  Settings.TileRoundedCorners := True;
+  Settings.ShowFavoritesRecentTab := True;
   Settings.LayoutMode := 'bento';
   Settings.SideRailCompact := False;
   Settings.TargetMonitorIndex := -1;
@@ -1201,6 +1220,25 @@ begin
   T := AddTab('Social');    T.ID := 'tab-social';    T.IconId := 'social';
 end;
 
+procedure TLauncherConfig.InvalidateAllCachedCovers;
+  procedure InvalidateRecursive(Item: TLauncherItem);
+  var
+    K: Integer;
+  begin
+    if not Assigned(Item) then Exit;
+    Item.InvalidateCachedCover;
+    for K := 0 to High(Item.Children) do
+      InvalidateRecursive(Item.Children[K]);
+  end;
+var
+  I, J: Integer;
+begin
+  for I := 0 to High(Tabs) do
+    if Assigned(Tabs[I]) then
+      for J := 0 to High(Tabs[I].Items) do
+        InvalidateRecursive(Tabs[I].Items[J]);
+end;
+
 function TLauncherConfig.LoadSingleFile(const AFileName: string): Boolean;
 var
   SL: TStringList;
@@ -1245,6 +1283,8 @@ begin
           Settings.TileScale := LowerCase(Trim(SetObj.Get('tileScale', 'medium')));
           if (Settings.TileScale <> 'small') and (Settings.TileScale <> 'large') then
             Settings.TileScale := 'medium';
+          Settings.TileRoundedCorners := SetObj.Get('tileRoundedCorners', True);
+          Settings.ShowFavoritesRecentTab := SetObj.Get('showFavoritesRecentTab', True);
           Settings.LayoutMode := NormalizeLayoutMode(SetObj.Get('layoutMode', 'bento'));
           Settings.SideRailCompact := SetObj.Get('sideRailCompact', False);
           Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
@@ -1371,6 +1411,8 @@ begin
       SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
       SetObj.Add('startOnBoot', Settings.StartOnBoot);
       SetObj.Add('tileScale', Settings.TileScale);
+      SetObj.Add('tileRoundedCorners', Settings.TileRoundedCorners);
+      SetObj.Add('showFavoritesRecentTab', Settings.ShowFavoritesRecentTab);
       SetObj.Add('layoutMode', NormalizeLayoutMode(Settings.LayoutMode));
       SetObj.Add('sideRailCompact', Settings.SideRailCompact);
       SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);

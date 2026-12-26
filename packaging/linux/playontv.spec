@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.2.5}
+%{!?pkg_version: %define pkg_version 1.3.0}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -76,5 +76,8 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Sat Dec 26 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.3.0-1
+- PlayOnTV 1.3.0 release (Qt6)
+
 * Sun Dec 21 2025 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.2.5-1
 - PlayOnTV 1.2.5 release (Qt6)

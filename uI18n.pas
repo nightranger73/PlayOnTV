@@ -600,6 +600,17 @@ begin
   SetTranslation('companion.passwordLabel', 'PASSWORD');
   SetTranslation('companion.trustedNote', 'Devices with this password stay trusted permanently');
   SetTranslation('companion.changePassword', 'Change Password');
+  SetTranslation('tabs.favoritesRecent', 'Favorites & Recent');
+  SetTranslation('main.ctxAddFavorite', 'Add to Favorites');
+  SetTranslation('main.ctxRemoveFavorite', 'Remove from Favorites');
+  SetTranslation('main.favAddedToast', 'Added "{title}" to Favorites');
+  SetTranslation('main.favRemovedToast', 'Removed "{title}" from Favorites');
+  SetTranslation('main.favRecentEmptyHint', 'No favorites or recent apps yet — launch an app or press [I] on any tile to pin it as a favorite');
+  SetTranslation('main.favRecentReadOnlyToast', 'Favorites & Recent is an automatic read-only category');
+  SetTranslation('settings.tileCornersLabel', 'Tile Corners Style:');
+  SetTranslation('settings.tileCornersRounded', 'Rounded');
+  SetTranslation('settings.tileCornersSquare', 'Square');
+  SetTranslation('settings.showFavRecentTabLabel', 'Favorites & Recent Category Tab:');
 end;
 
 procedure TI18nManager.LoadLanguage(const APreferredLang: string);

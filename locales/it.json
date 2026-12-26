@@ -3,7 +3,8 @@
     "streaming": "Streaming",
     "games": "Giochi",
     "apps": "App",
-    "social": "Social"
+    "social": "Social",
+    "favoritesRecent": "Preferiti e Recenti"
   },
   "languages": {
     "auto": "Automatica (Sistema)",
@@ -85,7 +86,13 @@
     "layoutSwitchedToast": "Layout cambiato in {mode}",
     "quickPanelBtn": "Rapido [O]",
     "displaySuspendToast": "Schermo spento — sospensione PC tra {sec}s (premi un tasto per annullare)",
-    "displaySuspendCancelled": "Sospensione automatica annullata"
+    "displaySuspendCancelled": "Sospensione automatica annullata",
+    "ctxAddFavorite": "Aggiungi ai Preferiti",
+    "ctxRemoveFavorite": "Rimuovi dai Preferiti",
+    "favAddedToast": "\"{title}\" aggiunto ai Preferiti",
+    "favRemovedToast": "\"{title}\" rimosso dai Preferiti",
+    "favRecentEmptyHint": "Nessun preferito o app recente — avvia un'app o premi [I] su una tile per aggiungerla ai Preferiti",
+    "favRecentReadOnlyToast": "Preferiti e Recenti è una categoria automatica non modificabile"
   },
   "keyboard": {
     "titlePrefix": "Tastiera: ",
@@ -284,7 +291,11 @@
     "companionQrHint": "[Invio: QR & Password  ·  Sx/Dx: Porta]",
     "companionQrVal": "Mostra QR & Password  ·  Porta {port}",
     "companionPortOnlyVal": "Porta {port} (attiva Companion sopra)",
-    "companionStartErr": "Impossibile avviare il server Companion Web: {err}"
+    "companionStartErr": "Impossibile avviare il server Companion Web: {err}",
+    "tileCornersLabel": "Stile angoli riquadri:",
+    "tileCornersRounded": "Arrotondati",
+    "tileCornersSquare": "Squadrati",
+    "showFavRecentTabLabel": "Scheda Preferiti e Recenti:"
   },
   "update": {
     "headerBadge": "Aggiorna v{ver} [U]",

@@ -3,7 +3,8 @@
     "streaming": "Streaming",
     "games": "Jeux",
     "apps": "Applications",
-    "social": "Social"
+    "social": "Social",
+    "favoritesRecent": "Favoris et Récents"
   },
   "languages": {
     "auto": "Auto (Système)",
@@ -85,7 +86,13 @@
     "layoutSwitchedToast": "Disposition : {mode}",
     "quickPanelBtn": "Rapide [O]",
     "displaySuspendToast": "Écran éteint — mise en veille du PC dans {sec}s (appuyez sur une touche pour annuler)",
-    "displaySuspendCancelled": "Mise en veille automatique annulée"
+    "displaySuspendCancelled": "Mise en veille automatique annulée",
+    "ctxAddFavorite": "Ajouter aux Favoris",
+    "ctxRemoveFavorite": "Retirer des Favoris",
+    "favAddedToast": "\"{title}\" ajouté aux Favoris",
+    "favRemovedToast": "\"{title}\" retiré des Favoris",
+    "favRecentEmptyHint": "Aucun favori ni application récente — lancez une app ou appuyez sur [I] pour l'épingler",
+    "favRecentReadOnlyToast": "Favoris et Récents est une catégorie automatique en lecture seule"
   },
   "keyboard": {
     "titlePrefix": "Clavier : ",
@@ -284,7 +291,11 @@
     "companionQrHint": "[Entrée : QR & Mot de passe  ·  G/D : Port]",
     "companionQrVal": "Afficher QR & Mot de passe  ·  Port {port}",
     "companionPortOnlyVal": "Port {port} (activez le Compagnon ci-dessus)",
-    "companionStartErr": "Impossible de démarrer le serveur Compagnon Web : {err}"
+    "companionStartErr": "Impossible de démarrer le serveur Compagnon Web : {err}",
+    "tileCornersLabel": "Style des coins des tuiles :",
+    "tileCornersRounded": "Arrondis",
+    "tileCornersSquare": "Carrés",
+    "showFavRecentTabLabel": "Onglet Favoris et Récents :"
   },
   "update": {
     "headerBadge": "MàJ v{ver} [U]",

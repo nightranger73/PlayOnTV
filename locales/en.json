@@ -3,7 +3,8 @@
     "streaming": "Streaming",
     "games": "Games",
     "apps": "Apps",
-    "social": "Social"
+    "social": "Social",
+    "favoritesRecent": "Favorites & Recent"
   },
   "languages": {
     "auto": "Auto (System)",
@@ -85,7 +86,13 @@
     "layoutSwitchedToast": "Layout switched to {mode}",
     "quickPanelBtn": "Quick [O]",
     "displaySuspendToast": "Display turned off — suspending PC in {sec}s (press any button to cancel)",
-    "displaySuspendCancelled": "Auto-suspend cancelled"
+    "displaySuspendCancelled": "Auto-suspend cancelled",
+    "ctxAddFavorite": "Add to Favorites",
+    "ctxRemoveFavorite": "Remove from Favorites",
+    "favAddedToast": "Added \"{title}\" to Favorites",
+    "favRemovedToast": "Removed \"{title}\" from Favorites",
+    "favRecentEmptyHint": "No favorites or recent apps yet — launch an app or press [I] on any tile to pin it as a favorite",
+    "favRecentReadOnlyToast": "Favorites & Recent is an automatic read-only category"
   },
   "keyboard": {
     "titlePrefix": "Keyboard: ",
@@ -284,7 +291,11 @@
     "companionQrHint": "[Enter: QR & Password  ·  Left/Right: Port]",
     "companionQrVal": "Show QR & Password  ·  Port {port}",
     "companionPortOnlyVal": "Port {port} (enable Companion above)",
-    "companionStartErr": "Could not start Web Companion server: {err}"
+    "companionStartErr": "Could not start Web Companion server: {err}",
+    "tileCornersLabel": "Tile Corners Style:",
+    "tileCornersRounded": "Rounded",
+    "tileCornersSquare": "Square",
+    "showFavRecentTabLabel": "Favorites & Recent Category Tab:"
   },
   "update": {
     "headerBadge": "Update v{ver} [U]",

@@ -12,7 +12,7 @@ unit uMainForm;
 interface
 
 uses
-  Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
+  Classes, SysUtils, Types, DateUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
   LCLType, IntfGraphics, GraphType, FPImage, fpjson,
   uTypes, uInputManager, uAppDiscovery, uSystemPower, uScreenInhibit, uUiAudio,
   uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel, uWebCompanion;
@@ -77,6 +77,7 @@ type
     FReorderMode: Boolean;
     FDesignMode: Boolean;
     FSubmenuStack: array of TLauncherItem;
+    FFavRecentItems: array of TLauncherItem;
     FRunningProcess: TProcess;
     FRunningProcessPid: Integer;
     FRunningCommandLine: string;
@@ -155,6 +156,21 @@ type
     function GetTileSize: Integer;
     function GetTileGap: Integer;
     function GetTileIconSize: Integer;
+    function GetTileCornerRadius(ABasePx: Integer = 22; AMinPx: Integer = 10): Integer;
+    function HasFavRecentTab: Boolean;
+    function GetTotalTabCount: Integer;
+    function IsFavRecentTabIndex(AVisTabIdx: Integer): Boolean;
+    function IsCurrentTabVirtual: Boolean;
+    function ToRealTabIndex(AVisTabIdx: Integer): Integer;
+    function GetTabDisplayLabel(AVisTabIdx: Integer): string;
+    function GetTabIconId(AVisTabIdx: Integer): string;
+    function GetTabItemsCount(AVisTabIdx: Integer): Integer;
+    function GetTabItem(AVisTabIdx, AItemIdx: Integer): TLauncherItem;
+    procedure RebuildFavRecentList;
+    procedure ToggleSelectedFavorite;
+    function HasSelectableGridTile: Boolean;
+    procedure SyncFocusForEmptyTab;
+    function GetContextMenuCount: Integer;
     function ActiveLayoutMode: string;
     function GetSideRailWidth: Integer;
     procedure SetLayoutModeAndSave(const ANewMode: string);
@@ -398,6 +414,7 @@ begin
   FScrollRow := 0;
   FAtvScrollY := 0;
   SetLength(FAtvRowScrollX, 0);
+  SyncFocusForEmptyTab;
   ResetScrollAndFocusAnim(True);
   RebuildTileGlassIfNeeded;
   FConfig.SaveToFile(FConfigFile);
@@ -444,6 +461,239 @@ function TMainForm.GetTileIconSize: Integer;
 begin
   Result := Round(GetTileSize * 0.50);
   if Result < 56 then Result := 56;
+end;
+
+function TMainForm.GetTileCornerRadius(ABasePx: Integer = 22; AMinPx: Integer = 10): Integer;
+begin
+  if Assigned(FConfig) and (not FConfig.Settings.TileRoundedCorners) then
+    Exit(0);
+  Result := Sc(ABasePx);
+  if Result < AMinPx then Result := AMinPx;
+end;
+
+function TMainForm.HasFavRecentTab: Boolean;
+begin
+  Result := Assigned(FConfig) and FConfig.Settings.ShowFavoritesRecentTab;
+end;
+
+function TMainForm.GetTotalTabCount: Integer;
+begin
+  if not Assigned(FConfig) then Exit(0);
+  Result := Length(FConfig.Tabs) + Ord(HasFavRecentTab);
+end;
+
+function TMainForm.IsFavRecentTabIndex(AVisTabIdx: Integer): Boolean;
+begin
+  Result := HasFavRecentTab and (AVisTabIdx = 0);
+end;
+
+function TMainForm.IsCurrentTabVirtual: Boolean;
+begin
+  Result := (Length(FSubmenuStack) = 0) and IsFavRecentTabIndex(FActiveTabIndex);
+end;
+
+function TMainForm.ToRealTabIndex(AVisTabIdx: Integer): Integer;
+begin
+  if HasFavRecentTab then
+    Result := AVisTabIdx - 1
+  else
+    Result := AVisTabIdx;
+end;
+
+function TMainForm.GetTabDisplayLabel(AVisTabIdx: Integer): string;
+var
+  RealIdx: Integer;
+begin
+  if IsFavRecentTabIndex(AVisTabIdx) then
+    Exit(I18n.T('tabs.favoritesRecent'));
+  RealIdx := ToRealTabIndex(AVisTabIdx);
+  if Assigned(FConfig) and (RealIdx >= 0) and (RealIdx < Length(FConfig.Tabs)) then
+    Result := FConfig.Tabs[RealIdx].DisplayLabel
+  else
+    Result := '';
+end;
+
+function TMainForm.GetTabIconId(AVisTabIdx: Integer): string;
+var
+  RealIdx: Integer;
+begin
+  if IsFavRecentTabIndex(AVisTabIdx) then
+    Exit('favorites');
+  RealIdx := ToRealTabIndex(AVisTabIdx);
+  if Assigned(FConfig) and (RealIdx >= 0) and (RealIdx < Length(FConfig.Tabs)) then
+    Result := FConfig.Tabs[RealIdx].ResolvedIconId
+  else
+    Result := 'folder';
+end;
+
+function TMainForm.GetTabItemsCount(AVisTabIdx: Integer): Integer;
+var
+  RealIdx: Integer;
+begin
+  if IsFavRecentTabIndex(AVisTabIdx) then
+    Exit(Length(FFavRecentItems));
+  RealIdx := ToRealTabIndex(AVisTabIdx);
+  if Assigned(FConfig) and (RealIdx >= 0) and (RealIdx < Length(FConfig.Tabs)) then
+    Result := Length(FConfig.Tabs[RealIdx].Items)
+  else
+    Result := 0;
+end;
+
+function TMainForm.GetTabItem(AVisTabIdx, AItemIdx: Integer): TLauncherItem;
+var
+  RealIdx: Integer;
+begin
+  if IsFavRecentTabIndex(AVisTabIdx) then
+  begin
+    if (AItemIdx >= 0) and (AItemIdx <= High(FFavRecentItems)) then
+      Exit(FFavRecentItems[AItemIdx])
+    else
+      Exit(nil);
+  end;
+  RealIdx := ToRealTabIndex(AVisTabIdx);
+  if Assigned(FConfig) and (RealIdx >= 0) and (RealIdx < Length(FConfig.Tabs)) and
+     (AItemIdx >= 0) and (AItemIdx < Length(FConfig.Tabs[RealIdx].Items)) then
+    Result := FConfig.Tabs[RealIdx].Items[AItemIdx]
+  else
+    Result := nil;
+end;
+
+procedure TMainForm.RebuildFavRecentList;
+const
+  MAX_RECENT_NON_FAV = 12;
+  MAX_TOTAL_ITEMS = 24;
+var
+  Favs, Recents: array of TLauncherItem;
+  I, J, K: Integer;
+  Tmp: TLauncherItem;
+
+  procedure CollectRecursive(Item: TLauncherItem);
+  var
+    CIdx, N: Integer;
+  begin
+    if not Assigned(Item) then Exit;
+    if Item.IsFavorite then
+    begin
+      N := Length(Favs);
+      SetLength(Favs, N + 1);
+      Favs[N] := Item;
+    end
+    else if (Item.LastLaunchedUnix > 0) and (Item.Kind <> likSubmenu) then
+    begin
+      N := Length(Recents);
+      SetLength(Recents, N + 1);
+      Recents[N] := Item;
+    end;
+    for CIdx := 0 to High(Item.Children) do
+      CollectRecursive(Item.Children[CIdx]);
+  end;
+
+begin
+  SetLength(FFavRecentItems, 0);
+  if not Assigned(FConfig) then Exit;
+  SetLength(Favs, 0);
+  SetLength(Recents, 0);
+
+  for I := 0 to High(FConfig.Tabs) do
+    if Assigned(FConfig.Tabs[I]) then
+      for J := 0 to High(FConfig.Tabs[I].Items) do
+        CollectRecursive(FConfig.Tabs[I].Items[J]);
+
+  // Stable insertion sort: most recently launched favorites first (preserving natural order on ties)
+  for I := 1 to High(Favs) do
+  begin
+    Tmp := Favs[I];
+    J := I - 1;
+    while (J >= 0) and (Favs[J].LastLaunchedUnix < Tmp.LastLaunchedUnix) do
+    begin
+      Favs[J + 1] := Favs[J];
+      Dec(J);
+    end;
+    Favs[J + 1] := Tmp;
+  end;
+
+  // Sort non-favorite recent launches descending by LastLaunchedUnix
+  for I := 1 to High(Recents) do
+  begin
+    Tmp := Recents[I];
+    J := I - 1;
+    while (J >= 0) and (Recents[J].LastLaunchedUnix < Tmp.LastLaunchedUnix) do
+    begin
+      Recents[J + 1] := Recents[J];
+      Dec(J);
+    end;
+    Recents[J + 1] := Tmp;
+  end;
+
+  K := Length(Recents);
+  if K > MAX_RECENT_NON_FAV then K := MAX_RECENT_NON_FAV;
+  I := Length(Favs) + K;
+  if I > MAX_TOTAL_ITEMS then I := MAX_TOTAL_ITEMS;
+  SetLength(FFavRecentItems, I);
+
+  J := 0;
+  for I := 0 to High(Favs) do
+  begin
+    if J >= Length(FFavRecentItems) then Break;
+    FFavRecentItems[J] := Favs[I];
+    Inc(J);
+  end;
+  for I := 0 to K - 1 do
+  begin
+    if J >= Length(FFavRecentItems) then Break;
+    FFavRecentItems[J] := Recents[I];
+    Inc(J);
+  end;
+end;
+
+procedure TMainForm.ToggleSelectedFavorite;
+var
+  Item: TLauncherItem;
+  Cnt: Integer;
+begin
+  if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= GetCurrentItemsCount) then Exit;
+  Item := GetCurrentItem(FSelectedTileIndex);
+  if not Assigned(Item) then Exit;
+  Item.IsFavorite := not Item.IsFavorite;
+  FConfig.SaveToFile(FConfigFile);
+  RebuildFavRecentList;
+  Cnt := GetCurrentItemsCount;
+  if Cnt <= 0 then
+    FSelectedTileIndex := 0
+  else if FSelectedTileIndex >= Cnt then
+    FSelectedTileIndex := Cnt - 1;
+  EnsureSelectedRowVisible;
+  if Item.IsFavorite then
+    ShowToast(I18n.Fmt('main.favAddedToast', ['title', Item.Title]), False, 2400)
+  else
+    ShowToast(I18n.Fmt('main.favRemovedToast', ['title', Item.Title]), False, 2400);
+  SyncFocusForEmptyTab;
+  PaintBoxUI.Invalidate;
+end;
+
+function TMainForm.HasSelectableGridTile: Boolean;
+begin
+  Result := (GetCurrentItemsCount > 0) or (FDesignMode and (not IsCurrentTabVirtual));
+end;
+
+procedure TMainForm.SyncFocusForEmptyTab;
+begin
+  if (ActiveLayoutMode = 'android-tv') or (Length(FSubmenuStack) > 0) then Exit;
+  if GetTotalTabCount <= 0 then Exit;
+  if not HasSelectableGridTile then
+    FFocusOnTabs := True;
+end;
+
+function TMainForm.GetContextMenuCount: Integer;
+begin
+  if IsCurrentTabVirtual then
+  begin
+    if FContextHasTile then Result := 3 else Result := 2;
+  end
+  else
+  begin
+    if FContextHasTile then Result := 7 else Result := 3;
+  end;
 end;
 
 function TMainForm.GetGridStartX: Integer;
@@ -497,12 +747,11 @@ var
 begin
   WantSz := GetTileSize;
   WantGp := GetTileGap;
-  ScaleKey := Sc(100) * 1000 + WantGp;
+  ScaleKey := Sc(100) * 10000 + WantGp * 10 + Ord((not Assigned(FConfig)) or FConfig.Settings.TileRoundedCorners);
   DoubleSz := WantSz * 2 + WantGp;
   if (FTileGlass1x1 = nil) or (FTileGlassSize <> WantSz) or (FTileGlassScaleKey <> ScaleKey) then
   begin
-    RadTile := Sc(22);
-    if RadTile < 10 then RadTile := 10;
+    RadTile := GetTileCornerRadius(22, 10);
     RadBtn := Sc(10);
     if RadBtn < 6 then RadBtn := 6;
     RadOvl := Sc(20);
@@ -623,6 +872,7 @@ begin
   FLaunchGlass := nil;
   FTileGlassSize := 0;
   FTileGlassScaleKey := 0;
+  RebuildFavRecentList;
   RebuildTileGlassIfNeeded;
 
   FActiveTabIndex := 0;
@@ -638,6 +888,7 @@ begin
   FFocusOnTabs := False;
   FReorderMode := False;
   FDesignMode := False;
+  SyncFocusForEmptyTab;
   FDesignBadgeRect := Rect(0, 0, 0, 0);
   FQuickPanelRect := Rect(0, 0, 0, 0);
   FRunningProcessPid := 0;
@@ -917,6 +1168,8 @@ begin
   FreeAndNil(FTopBtnGlass);
   FreeAndNil(FOverlayGlass);
   FreeAndNil(FLaunchGlass);
+  SetLength(FSubmenuStack, 0);
+  SetLength(FFavRecentItems, 0);
   FreeAndNil(FConfig);
 end;
 
@@ -1285,10 +1538,8 @@ function TMainForm.GetCurrentItemsCount: Integer;
 begin
   if Length(FSubmenuStack) > 0 then
     Result := Length(FSubmenuStack[High(FSubmenuStack)].Children)
-  else if (FActiveTabIndex >= 0) and (FActiveTabIndex < Length(FConfig.Tabs)) then
-    Result := Length(FConfig.Tabs[FActiveTabIndex].Items)
   else
-    Result := 0;
+    Result := GetTabItemsCount(FActiveTabIndex);
 end;
 
 function TMainForm.GetCurrentItem(aIdx: Integer): TLauncherItem;
@@ -1296,7 +1547,7 @@ begin
   if Length(FSubmenuStack) > 0 then
     Result := FSubmenuStack[High(FSubmenuStack)].Children[aIdx]
   else
-    Result := FConfig.Tabs[FActiveTabIndex].Items[aIdx];
+    Result := GetTabItem(FActiveTabIndex, aIdx);
 end;
 
 function TMainForm.GetGridCols: Integer;
@@ -1345,7 +1596,7 @@ begin
   SetLength(Sizes, TotalItems);
   for I := 0 to TotalItems - 1 do
     Sizes[I] := GetCurrentItem(I).TileSize;
-  Result := ComputeBentoLayoutForSizes(Sizes, Cols, FDesignMode, TotalRows);
+  Result := ComputeBentoLayoutForSizes(Sizes, Cols, FDesignMode and (not IsCurrentTabVirtual), TotalRows);
 end;
 
 function TMainForm.FindSpatialNeighbor(const Placements: TBentoPlacementArray;
@@ -1387,6 +1638,11 @@ var
   Item: TLauncherItem;
 begin
   if FFocusOnTabs or FReorderMode then Exit;
+  if IsCurrentTabVirtual then
+  begin
+    ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400);
+    Exit;
+  end;
   if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= GetCurrentItemsCount) then Exit;
   Item := GetCurrentItem(FSelectedTileIndex);
   Item.TileSize := CycleTileSize(Item.TileSize, 1);
@@ -1494,6 +1750,22 @@ begin
   FShowContextMenu := False;
   PaintBoxUI.Invalidate;
 
+  if IsCurrentTabVirtual then
+  begin
+    if FContextHasTile then
+    begin
+      case aIdx of
+        0: ToggleSelectedFavorite;
+        1: OpenSettingsDialog;
+      end;
+    end
+    else
+    begin
+      if aIdx = 0 then OpenSettingsDialog;
+    end;
+    Exit;
+  end;
+
   if not FContextHasTile then
   begin
     case aIdx of
@@ -1504,20 +1776,22 @@ begin
   end;
 
   case aIdx of
-    0: // Edit tile
+    0: // Add / Remove Favorite
+      ToggleSelectedFavorite;
+    1: // Edit tile
       OpenAddOrEditDialog(True);
-    1: // Reorder tile (works directly even from locked daily view)
+    2: // Reorder tile (works directly even from locked daily view)
       if (FSelectedTileIndex >= 0) and (FSelectedTileIndex < GetCurrentItemsCount) then
       begin
         FFocusOnTabs := False;
         FReorderMode := True;
         PaintBoxUI.Invalidate;
       end;
-    2: // Delete tile with confirmation
+    3: // Delete tile with confirmation
       DeleteSelectedWithConfirm;
-    3: // Enter / Exit Design Mode
+    4: // Enter / Exit Design Mode
       SetDesignMode(not FDesignMode);
-    4: // Settings
+    5: // Settings
       OpenSettingsDialog;
     else
       ; // Cancel
@@ -1527,7 +1801,13 @@ end;
 procedure TMainForm.DeleteSelectedWithConfirm;
 var
   Item: TLauncherItem;
+  RealTab: Integer;
 begin
+  if IsCurrentTabVirtual then
+  begin
+    ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400);
+    Exit;
+  end;
   if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= GetCurrentItemsCount) then Exit;
   CancelStartupFocusGuard;
   Item := GetCurrentItem(FSelectedTileIndex);
@@ -1540,11 +1820,18 @@ begin
          mtConfirmation, True
        ) then
     begin
+      SetLength(FFavRecentItems, 0);
       if Length(FSubmenuStack) > 0 then
         FSubmenuStack[High(FSubmenuStack)].RemoveChild(FSelectedTileIndex)
       else
-        FConfig.Tabs[FActiveTabIndex].RemoveItem(FSelectedTileIndex);
+      begin
+        RealTab := ToRealTabIndex(FActiveTabIndex);
+        if (RealTab >= 0) and (RealTab < Length(FConfig.Tabs)) then
+          FConfig.Tabs[RealTab].RemoveItem(FSelectedTileIndex);
+      end;
       if FSelectedTileIndex > 0 then Dec(FSelectedTileIndex);
+      RebuildFavRecentList;
+      SyncFocusForEmptyTab;
       FConfig.SaveToFile(FConfigFile);
     end;
   finally
@@ -1558,7 +1845,13 @@ procedure TMainForm.OpenAddOrEditDialog(aEditSelected: Boolean);
 var
   Item: TLauncherItem;
   IsNew, DeleteReq: Boolean;
+  RealTab: Integer;
 begin
+  if IsCurrentTabVirtual then
+  begin
+    ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400);
+    Exit;
+  end;
   CancelStartupFocusGuard;
   IsNew := not aEditSelected;
   if aEditSelected and (FSelectedTileIndex < GetCurrentItemsCount) then
@@ -1573,12 +1866,17 @@ begin
   try
     if ShowItemEditorDialog(Self, Item, IsNew, DeleteReq) then
     begin
+      SetLength(FFavRecentItems, 0);
       if DeleteReq then
       begin
         if Length(FSubmenuStack) > 0 then
           FSubmenuStack[High(FSubmenuStack)].RemoveChild(FSelectedTileIndex)
         else
-          FConfig.Tabs[FActiveTabIndex].RemoveItem(FSelectedTileIndex);
+        begin
+          RealTab := ToRealTabIndex(FActiveTabIndex);
+          if (RealTab >= 0) and (RealTab < Length(FConfig.Tabs)) then
+            FConfig.Tabs[RealTab].RemoveItem(FSelectedTileIndex);
+        end;
         if FSelectedTileIndex > 0 then Dec(FSelectedTileIndex);
       end
       else if IsNew and Assigned(Item) then
@@ -1586,8 +1884,14 @@ begin
         if Length(FSubmenuStack) > 0 then
           FSubmenuStack[High(FSubmenuStack)].AddChild(Item)
         else
-          FConfig.Tabs[FActiveTabIndex].AddItem(Item);
+        begin
+          RealTab := ToRealTabIndex(FActiveTabIndex);
+          if (RealTab >= 0) and (RealTab < Length(FConfig.Tabs)) then
+            FConfig.Tabs[RealTab].AddItem(Item);
+        end;
       end;
+      RebuildFavRecentList;
+      SyncFocusForEmptyTab;
       FConfig.SaveToFile(FConfigFile);
     end;
   finally
@@ -1599,11 +1903,15 @@ end;
 
 procedure TMainForm.OpenSettingsDialog;
 var
-  ReqExit: Boolean;
+  ReqExit, PrevRounded, PrevFavTab: Boolean;
+  TotTabs: Integer;
 begin
   CancelStartupFocusGuard;
   ReqExit := False;
   FReorderMode := False;
+  PrevRounded := FConfig.Settings.TileRoundedCorners;
+  PrevFavTab := FConfig.Settings.ShowFavoritesRecentTab;
+  SetLength(FFavRecentItems, 0);
   FInputMgr.PausePolling(True);
   try
     if ShowSettingsAndTabsDialog(Self, FConfig, FUpdateInfo, ReqExit) then
@@ -1612,13 +1920,21 @@ begin
       SetLength(FSubmenuStack, 0);
       I18n.LoadLanguage(FConfig.Settings.Language);
       ReloadWallpaper;
+      if PrevRounded <> FConfig.Settings.TileRoundedCorners then
+        FConfig.InvalidateAllCachedCovers;
+      RebuildFavRecentList;
       RebuildTileGlassIfNeeded;
       ApplyTargetMonitorBounds;
-      if FActiveTabIndex >= Length(FConfig.Tabs) then
-        FActiveTabIndex := High(FConfig.Tabs);
+      if (not PrevFavTab) and FConfig.Settings.ShowFavoritesRecentTab then
+        FActiveTabIndex := 0
+      else if PrevFavTab and (not FConfig.Settings.ShowFavoritesRecentTab) and (FActiveTabIndex > 0) then
+        Dec(FActiveTabIndex);
+      TotTabs := GetTotalTabCount;
+      if FActiveTabIndex >= TotTabs then
+        FActiveTabIndex := TotTabs - 1;
       if FActiveTabIndex < 0 then
         FActiveTabIndex := 0;
-      if FDesignMode then
+      if FDesignMode and (not IsCurrentTabVirtual) then
       begin
         if FSelectedTileIndex > GetCurrentItemsCount then
           FSelectedTileIndex := 0;
@@ -1632,6 +1948,7 @@ begin
       FAtvScrollY := 0;
       SetLength(FAtvRowScrollX, 0);
       FFocusOnTabs := False;
+      SyncFocusForEmptyTab;
       ResetScrollAndFocusAnim(True);
       FConfig.SaveToFile(FConfigFile);
       SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
@@ -1639,7 +1956,9 @@ begin
       if FHasUpdateNotice and
          (NormalizeVersionStr(FConfig.Settings.SkippedUpdateVersion) = FUpdateInfo.LatestVersion) then
         FHasUpdateNotice := False;
-    end;
+    end
+    else
+      RebuildFavRecentList;
     SyncWebCompanionState;
     if ReqExit then
     begin
@@ -1711,11 +2030,17 @@ begin
       FSelectedTileIndex := 0
     else if FSelectedTileIndex >= TotalItems then
       FSelectedTileIndex := TotalItems - 1;
+    SyncFocusForEmptyTab;
     PlaySfx(uskBack);
     ShowToast(I18n.T('main.designModeOffToast'), False, 2400);
   end
   else
   begin
+    if (GetCurrentItemsCount = 0) and (not IsCurrentTabVirtual) then
+    begin
+      FFocusOnTabs := False;
+      FSelectedTileIndex := 0;
+    end;
     PlaySfx(uskSelect);
     ShowToast(I18n.T('main.designModeOnToast'), False, 2800);
   end;
@@ -1737,9 +2062,10 @@ begin
       if NewName <> '' then
       begin
         FConfig.AddTab(NewName);
-        FActiveTabIndex := High(FConfig.Tabs);
+        FActiveTabIndex := GetTotalTabCount - 1;
         SetLength(FSubmenuStack, 0);
         FSelectedTileIndex := 0;
+        FFocusOnTabs := not HasSelectableGridTile;
         FConfig.SaveToFile(FConfigFile);
       end;
     end;
@@ -1752,7 +2078,7 @@ end;
 
 procedure TMainForm.HandleNavAction(Sender: TObject; aAction: TNavAction);
 var
-  Cols, TotalItems, TotalRows, NewIdx, TargetTabIdx, MaxIdx, StepDir, CandTab: Integer;
+  Cols, TotalItems, TotalRows, TotalTabs, NewIdx, RealTab, TargetRealTab, MaxIdx, StepDir, CandTab: Integer;
   MovedItem: TLauncherItem;
   Placements: TBentoPlacementArray;
   LayoutModeStr: string;
@@ -1871,7 +2197,7 @@ begin
 
   if FShowContextMenu then
   begin
-    if FContextHasTile then NewIdx := 6 else NewIdx := 3;
+    NewIdx := GetContextMenuCount;
     case aAction of
       naUp, naLeft:
         begin
@@ -1921,6 +2247,7 @@ begin
 
   Cols := GetGridCols;
   TotalItems := GetCurrentItemsCount;
+  TotalTabs := GetTotalTabCount;
   LayoutModeStr := ActiveLayoutMode;
   if LayoutModeStr = 'android-tv' then
     FFocusOnTabs := False;
@@ -1929,21 +2256,28 @@ begin
   begin
     if FReorderMode then
     begin
+      if IsFavRecentTabIndex(FActiveTabIndex) then
+      begin
+        FReorderMode := False;
+        PaintBoxUI.Invalidate;
+        Exit;
+      end;
+      RealTab := ToRealTabIndex(FActiveTabIndex);
       if LayoutModeStr = 'side-rail' then
       begin
         case aAction of
           naUp, naLeft, naPrevTab:
-            if FActiveTabIndex > 0 then
+            if RealTab > 0 then
             begin
-              FConfig.MoveTab(FActiveTabIndex, FActiveTabIndex - 1);
+              FConfig.MoveTab(RealTab, RealTab - 1);
               Dec(FActiveTabIndex);
               FConfig.SaveToFile(FConfigFile);
               PlaySfx(uskNav);
             end;
           naDown, naRight, naNextTab:
-            if FActiveTabIndex < High(FConfig.Tabs) then
+            if RealTab < High(FConfig.Tabs) then
             begin
-              FConfig.MoveTab(FActiveTabIndex, FActiveTabIndex + 1);
+              FConfig.MoveTab(RealTab, RealTab + 1);
               Inc(FActiveTabIndex);
               FConfig.SaveToFile(FConfigFile);
               PlaySfx(uskNav);
@@ -1959,17 +2293,17 @@ begin
       begin
         case aAction of
           naLeft, naPrevTab:
-            if FActiveTabIndex > 0 then
+            if RealTab > 0 then
             begin
-              FConfig.MoveTab(FActiveTabIndex, FActiveTabIndex - 1);
+              FConfig.MoveTab(RealTab, RealTab - 1);
               Dec(FActiveTabIndex);
               FConfig.SaveToFile(FConfigFile);
               PlaySfx(uskNav);
             end;
           naRight, naNextTab:
-            if FActiveTabIndex < High(FConfig.Tabs) then
+            if RealTab < High(FConfig.Tabs) then
             begin
-              FConfig.MoveTab(FActiveTabIndex, FActiveTabIndex + 1);
+              FConfig.MoveTab(RealTab, RealTab + 1);
               Inc(FActiveTabIndex);
               FConfig.SaveToFile(FConfigFile);
               PlaySfx(uskNav);
@@ -1989,9 +2323,9 @@ begin
     begin
       case aAction of
         naUp, naPrevTab:
-          if Length(FConfig.Tabs) > 0 then
+          if TotalTabs > 0 then
           begin
-            FActiveTabIndex := (FActiveTabIndex - 1 + Length(FConfig.Tabs)) mod Length(FConfig.Tabs);
+            FActiveTabIndex := (FActiveTabIndex - 1 + TotalTabs) mod TotalTabs;
             SetLength(FSubmenuStack, 0);
             FSelectedTileIndex := 0;
             FScrollRow := 0;
@@ -1999,9 +2333,9 @@ begin
             PlaySfx(uskTab);
           end;
         naDown, naNextTab:
-          if Length(FConfig.Tabs) > 0 then
+          if TotalTabs > 0 then
           begin
-            FActiveTabIndex := (FActiveTabIndex + 1) mod Length(FConfig.Tabs);
+            FActiveTabIndex := (FActiveTabIndex + 1) mod TotalTabs;
             SetLength(FSubmenuStack, 0);
             FSelectedTileIndex := 0;
             FScrollRow := 0;
@@ -2009,22 +2343,31 @@ begin
             PlaySfx(uskTab);
           end;
         naRight, naConfirm:
+          if HasSelectableGridTile then
           begin
             FFocusOnTabs := False;
             FFocusZoom := 1.0;
             PlaySfx(uskNav);
           end;
         naBack:
+          if HasSelectableGridTile then
           begin
             FFocusOnTabs := False;
             FFocusZoom := 1.0;
             PlaySfx(uskBack);
-          end;
+          end
+          else if FDesignMode then
+            SetDesignMode(False);
         naReorder:
           if FDesignMode and (Length(FConfig.Tabs) > 1) then
           begin
-            FReorderMode := True;
-            PlaySfx(uskSelect);
+            if IsFavRecentTabIndex(FActiveTabIndex) then
+              ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400)
+            else
+            begin
+              FReorderMode := True;
+              PlaySfx(uskSelect);
+            end;
           end;
         naNewCategory:
           if FDesignMode then
@@ -2049,9 +2392,9 @@ begin
     begin
       case aAction of
         naLeft, naPrevTab:
-          if Length(FConfig.Tabs) > 0 then
+          if TotalTabs > 0 then
           begin
-            FActiveTabIndex := (FActiveTabIndex - 1 + Length(FConfig.Tabs)) mod Length(FConfig.Tabs);
+            FActiveTabIndex := (FActiveTabIndex - 1 + TotalTabs) mod TotalTabs;
             SetLength(FSubmenuStack, 0);
             FSelectedTileIndex := 0;
             FScrollRow := 0;
@@ -2059,9 +2402,9 @@ begin
             PlaySfx(uskTab);
           end;
         naRight, naNextTab:
-          if Length(FConfig.Tabs) > 0 then
+          if TotalTabs > 0 then
           begin
-            FActiveTabIndex := (FActiveTabIndex + 1) mod Length(FConfig.Tabs);
+            FActiveTabIndex := (FActiveTabIndex + 1) mod TotalTabs;
             SetLength(FSubmenuStack, 0);
             FSelectedTileIndex := 0;
             FScrollRow := 0;
@@ -2071,21 +2414,30 @@ begin
         naReorder:
           if FDesignMode and (Length(FConfig.Tabs) > 1) then
           begin
-            FReorderMode := True;
-            PlaySfx(uskSelect);
+            if IsFavRecentTabIndex(FActiveTabIndex) then
+              ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400)
+            else
+            begin
+              FReorderMode := True;
+              PlaySfx(uskSelect);
+            end;
           end;
         naDown, naConfirm:
+          if HasSelectableGridTile then
           begin
             FFocusOnTabs := False;
             FFocusZoom := 1.0;
             PlaySfx(uskNav);
           end;
         naBack:
+          if HasSelectableGridTile then
           begin
             FFocusOnTabs := False;
             FFocusZoom := 1.0;
             PlaySfx(uskBack);
-          end;
+          end
+          else if FDesignMode then
+            SetDesignMode(False);
         naNewCategory:
           if FDesignMode then
           begin
@@ -2111,7 +2463,7 @@ begin
 
   if FReorderMode then
   begin
-    if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= TotalItems) then
+    if IsCurrentTabVirtual or (FSelectedTileIndex < 0) or (FSelectedTileIndex >= TotalItems) then
     begin
       FReorderMode := False;
       PaintBoxUI.Invalidate;
@@ -2133,7 +2485,11 @@ begin
             if Length(FSubmenuStack) > 0 then
               FSubmenuStack[High(FSubmenuStack)].MoveChild(FSelectedTileIndex, NewIdx)
             else
-              FConfig.Tabs[FActiveTabIndex].MoveItem(FSelectedTileIndex, NewIdx);
+            begin
+              RealTab := ToRealTabIndex(FActiveTabIndex);
+              if (RealTab >= 0) and (RealTab < Length(FConfig.Tabs)) then
+                FConfig.Tabs[RealTab].MoveItem(FSelectedTileIndex, NewIdx);
+            end;
             FSelectedTileIndex := NewIdx;
             FConfig.SaveToFile(FConfigFile);
             PlaySfx(uskNav);
@@ -2142,20 +2498,24 @@ begin
       naPrevTab, naNextTab:
         if (Length(FSubmenuStack) = 0) and (Length(FConfig.Tabs) > 1) then
         begin
-          if aAction = naPrevTab then
-            TargetTabIdx := (FActiveTabIndex - 1 + Length(FConfig.Tabs)) mod Length(FConfig.Tabs)
-          else
-            TargetTabIdx := (FActiveTabIndex + 1) mod Length(FConfig.Tabs);
-          MovedItem := FConfig.Tabs[FActiveTabIndex].ExtractItem(FSelectedTileIndex);
-          if Assigned(MovedItem) then
+          RealTab := ToRealTabIndex(FActiveTabIndex);
+          if (RealTab >= 0) and (RealTab < Length(FConfig.Tabs)) then
           begin
-            FConfig.Tabs[TargetTabIdx].AddItem(MovedItem);
-            FActiveTabIndex := TargetTabIdx;
-            FSelectedTileIndex := High(FConfig.Tabs[TargetTabIdx].Items);
-            FScrollRow := 0;
-            ResetScrollAndFocusAnim(True);
-            FConfig.SaveToFile(FConfigFile);
-            PlaySfx(uskTab);
+            if aAction = naPrevTab then
+              TargetRealTab := (RealTab - 1 + Length(FConfig.Tabs)) mod Length(FConfig.Tabs)
+            else
+              TargetRealTab := (RealTab + 1) mod Length(FConfig.Tabs);
+            MovedItem := FConfig.Tabs[RealTab].ExtractItem(FSelectedTileIndex);
+            if Assigned(MovedItem) then
+            begin
+              FConfig.Tabs[TargetRealTab].AddItem(MovedItem);
+              FActiveTabIndex := TargetRealTab + Ord(HasFavRecentTab);
+              FSelectedTileIndex := High(FConfig.Tabs[TargetRealTab].Items);
+              FScrollRow := 0;
+              ResetScrollAndFocusAnim(True);
+              FConfig.SaveToFile(FConfigFile);
+              PlaySfx(uskTab);
+            end;
           end;
         end;
       naConfirm, naBack, naReorder:
@@ -2174,7 +2534,7 @@ begin
       if LayoutModeStr = 'android-tv' then
       begin
         MaxIdx := TotalItems - 1;
-        if FDesignMode then MaxIdx := TotalItems;
+        if FDesignMode and (not IsCurrentTabVirtual) then MaxIdx := TotalItems;
         if MaxIdx < 0 then MaxIdx := 0;
         case aAction of
           naLeft:
@@ -2190,21 +2550,22 @@ begin
               PlaySfx(uskNav);
             end;
           naUp, naDown:
-            if Length(FConfig.Tabs) > 1 then
+            if TotalTabs > 1 then
             begin
               if aAction = naUp then StepDir := -1 else StepDir := 1;
               CandTab := FActiveTabIndex + StepDir;
-              while (CandTab >= 0) and (CandTab < Length(FConfig.Tabs)) do
+              while (CandTab >= 0) and (CandTab < TotalTabs) do
               begin
-                if FDesignMode or (Length(FConfig.Tabs[CandTab].Items) > 0) then
+                if (FDesignMode and (not IsFavRecentTabIndex(CandTab))) or (GetTabItemsCount(CandTab) > 0) then
                   Break;
                 CandTab := CandTab + StepDir;
               end;
-              if (CandTab >= 0) and (CandTab < Length(FConfig.Tabs)) and (CandTab <> FActiveTabIndex) then
+              if (CandTab >= 0) and (CandTab < TotalTabs) and (CandTab <> FActiveTabIndex) then
               begin
                 FActiveTabIndex := CandTab;
-                MaxIdx := Length(FConfig.Tabs[FActiveTabIndex].Items) - 1;
-                if FDesignMode then MaxIdx := Length(FConfig.Tabs[FActiveTabIndex].Items);
+                MaxIdx := GetTabItemsCount(FActiveTabIndex) - 1;
+                if FDesignMode and (not IsFavRecentTabIndex(FActiveTabIndex)) then
+                  MaxIdx := GetTabItemsCount(FActiveTabIndex);
                 if MaxIdx < 0 then MaxIdx := 0;
                 if FSelectedTileIndex > MaxIdx then
                   FSelectedTileIndex := MaxIdx;
@@ -2217,7 +2578,7 @@ begin
       begin
         Placements := ComputeBentoLayout(Cols, TotalRows);
         if (LayoutModeStr = 'side-rail') and (aAction = naLeft) and (Length(FSubmenuStack) = 0) and
-           (Length(FConfig.Tabs) > 0) and
+           (TotalTabs > 0) and
            ((Length(Placements) = 0) or (FSelectedTileIndex < 0) or (FSelectedTileIndex > High(Placements)) or
             (Placements[FSelectedTileIndex].Col = 0)) then
         begin
@@ -2229,7 +2590,7 @@ begin
           NewIdx := FindSpatialNeighbor(Placements, FSelectedTileIndex, aAction);
           if NewIdx = -1 then
           begin
-            if (LayoutModeStr <> 'side-rail') and (Length(FSubmenuStack) = 0) and (Length(FConfig.Tabs) > 0) then
+            if (LayoutModeStr <> 'side-rail') and (Length(FSubmenuStack) = 0) and (TotalTabs > 0) then
             begin
               FFocusOnTabs := True;
               PlaySfx(uskNav);
@@ -2254,29 +2615,31 @@ begin
         Exit;
       end;
     naPrevTab:
-      if Length(FConfig.Tabs) > 0 then
+      if TotalTabs > 0 then
       begin
         SetLength(FSubmenuStack, 0);
         FFocusOnTabs := False;
-        FActiveTabIndex := (FActiveTabIndex - 1 + Length(FConfig.Tabs)) mod Length(FConfig.Tabs);
+        FActiveTabIndex := (FActiveTabIndex - 1 + TotalTabs) mod TotalTabs;
         FSelectedTileIndex := 0;
         FScrollRow := 0;
+        SyncFocusForEmptyTab;
         ResetScrollAndFocusAnim(True);
         PlaySfx(uskTab);
       end;
     naNextTab:
-      if Length(FConfig.Tabs) > 0 then
+      if TotalTabs > 0 then
       begin
         SetLength(FSubmenuStack, 0);
         FFocusOnTabs := False;
-        FActiveTabIndex := (FActiveTabIndex + 1) mod Length(FConfig.Tabs);
+        FActiveTabIndex := (FActiveTabIndex + 1) mod TotalTabs;
         FSelectedTileIndex := 0;
         FScrollRow := 0;
+        SyncFocusForEmptyTab;
         ResetScrollAndFocusAnim(True);
         PlaySfx(uskTab);
       end;
     naConfirm:
-      if FDesignMode and (FSelectedTileIndex = TotalItems) then
+      if FDesignMode and (not IsCurrentTabVirtual) and (FSelectedTileIndex = TotalItems) then
       begin
         PlaySfx(uskSelect);
         OpenAddOrEditDialog(False);
@@ -2289,20 +2652,35 @@ begin
     naOptions:
       if FDesignMode then
       begin
-        PlaySfx(uskSelect);
-        OpenAddOrEditDialog(FSelectedTileIndex < TotalItems);
+        if IsCurrentTabVirtual then
+          ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400)
+        else
+        begin
+          PlaySfx(uskSelect);
+          OpenAddOrEditDialog(FSelectedTileIndex < TotalItems);
+        end;
       end;
     naReorder:
       if FDesignMode and (FSelectedTileIndex < TotalItems) then
       begin
-        FReorderMode := True;
-        PlaySfx(uskSelect);
+        if IsCurrentTabVirtual then
+          ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400)
+        else
+        begin
+          FReorderMode := True;
+          PlaySfx(uskSelect);
+        end;
       end;
     naDelete:
       if FDesignMode then
       begin
-        PlaySfx(uskBack);
-        DeleteSelectedWithConfirm;
+        if IsCurrentTabVirtual then
+          ShowToast(I18n.T('main.favRecentReadOnlyToast'), False, 2400)
+        else
+        begin
+          PlaySfx(uskBack);
+          DeleteSelectedWithConfirm;
+        end;
       end;
     naNewCategory:
       if FDesignMode then
@@ -2321,6 +2699,7 @@ begin
         SetLength(FSubmenuStack, Length(FSubmenuStack) - 1);
         FSelectedTileIndex := 0;
         FScrollRow := 0;
+        SyncFocusForEmptyTab;
         ResetScrollAndFocusAnim(True);
         PlaySfx(uskBack);
       end
@@ -2402,6 +2781,11 @@ begin
     ShowToast(I18n.Fmt('main.launchMissingCmdToast', ['title', Item.Title]), True, 5500);
     Exit;
   end;
+
+  // Record launch timestamp for the Favorites & Recent tab
+  Item.LastLaunchedUnix := DateTimeToUnix(Now);
+  RebuildFavRecentList;
+  FConfig.SaveToFile(FConfigFile);
 
   if Assigned(FRunningProcess) then FreeAndNil(FRunningProcess);
   FRunningProcessPid := 0;
@@ -3227,19 +3611,22 @@ begin
             Break;
           end;
         if FoundIdx < 0 then Exit;
-        // Clear submenu stack BEFORE freeing the item so FSubmenuStack never holds a dangling pointer
-        if (Length(FSubmenuStack) > 0) and (Cmd.IntVal1 = FActiveTabIndex) then
+        // Clear submenu stack and virtual fav/recent pointers BEFORE freeing the item
+        SetLength(FFavRecentItems, 0);
+        if (Length(FSubmenuStack) > 0) and (Cmd.IntVal1 = ToRealTabIndex(FActiveTabIndex)) then
         begin
           SetLength(FSubmenuStack, 0);
           FScrollRow := 0;
           ResetScrollAndFocusAnim(True);
         end;
         FConfig.Tabs[Cmd.IntVal1].RemoveItem(FoundIdx);
+        RebuildFavRecentList;
         if FSelectedTileIndex >= GetCurrentItemsCount then
         begin
           FSelectedTileIndex := GetCurrentItemsCount - 1;
           if FSelectedTileIndex < 0 then FSelectedTileIndex := 0;
         end;
+        SyncFocusForEmptyTab;
         FConfig.SaveToFile(FConfigFile);
         PaintBoxUI.Invalidate;
         PushCompanionStateSnapshot;
@@ -3268,16 +3655,20 @@ begin
       begin
         if ModalActive then Exit;
         if (Length(FConfig.Tabs) <= 1) or (Cmd.IntVal1 < 0) or (Cmd.IntVal1 > High(FConfig.Tabs)) then Exit;
-        // Clear submenu stack BEFORE freeing the tab and its child items
+        // Clear submenu stack and virtual fav/recent pointers BEFORE freeing the tab
         SetLength(FSubmenuStack, 0);
+        SetLength(FFavRecentItems, 0);
         FConfig.RemoveTab(Cmd.IntVal1);
-        if FActiveTabIndex >= Length(FConfig.Tabs) then
-          FActiveTabIndex := High(FConfig.Tabs);
+        RebuildFavRecentList;
+        if FActiveTabIndex >= GetTotalTabCount then
+          FActiveTabIndex := GetTotalTabCount - 1;
         if FActiveTabIndex < 0 then FActiveTabIndex := 0;
         FSelectedTileIndex := 0;
         FScrollRow := 0;
         FAtvScrollY := 0;
         SetLength(FAtvRowScrollX, 0);
+        FFocusOnTabs := False;
+        SyncFocusForEmptyTab;
         ResetScrollAndFocusAnim(True);
         FConfig.SaveToFile(FConfigFile);
         PaintBoxUI.Invalidate;
@@ -3290,12 +3681,17 @@ begin
            (Cmd.IntVal2 < 0) or (Cmd.IntVal2 > High(FConfig.Tabs)) or
            (Cmd.IntVal1 = Cmd.IntVal2) then Exit;
         FConfig.MoveTab(Cmd.IntVal1, Cmd.IntVal2);
-        if FActiveTabIndex = Cmd.IntVal1 then
-          FActiveTabIndex := Cmd.IntVal2
-        else if (Cmd.IntVal1 < FActiveTabIndex) and (Cmd.IntVal2 >= FActiveTabIndex) then
-          Dec(FActiveTabIndex)
-        else if (Cmd.IntVal1 > FActiveTabIndex) and (Cmd.IntVal2 <= FActiveTabIndex) then
-          Inc(FActiveTabIndex);
+        FoundIdx := ToRealTabIndex(FActiveTabIndex);
+        if FoundIdx >= 0 then
+        begin
+          if FoundIdx = Cmd.IntVal1 then
+            FoundIdx := Cmd.IntVal2
+          else if (Cmd.IntVal1 < FoundIdx) and (Cmd.IntVal2 >= FoundIdx) then
+            Dec(FoundIdx)
+          else if (Cmd.IntVal1 > FoundIdx) and (Cmd.IntVal2 <= FoundIdx) then
+            Inc(FoundIdx);
+          FActiveTabIndex := FoundIdx + Ord(HasFavRecentTab);
+        end;
         FConfig.SaveToFile(FConfigFile);
         PaintBoxUI.Invalidate;
         PushCompanionStateSnapshot;
@@ -3713,12 +4109,12 @@ begin
   if FShowContextMenu then
   begin
     if Button <> mbLeft then Exit;
-    if FContextHasTile then TotalRows := 6 else TotalRows := 3;
+    TotalRows := GetContextMenuCount;
     OvlHalfW := Sc(260);
     OvlPad := Sc(28);
-    OvlTopOff := Sc(84);
-    OvlRowStep := Sc(62);
-    OvlRowH := Sc(52);
+    OvlTopOff := Sc(76);
+    OvlRowStep := Sc(54);
+    OvlRowH := Sc(46);
     OvlHalfH := (OvlTopOff + TotalRows * OvlRowStep + Sc(18)) div 2;
     BoxR := Rect(W div 2 - OvlHalfW, H div 2 - OvlHalfH, W div 2 + OvlHalfW, H div 2 + OvlHalfH);
     for I := 0 to TotalRows - 1 do
@@ -3810,6 +4206,7 @@ begin
           FFocusOnTabs := False;
           FSelectedTileIndex := 0;
           FScrollRow := 0;
+          SyncFocusForEmptyTab;
           ResetScrollAndFocusAnim(True);
           PlaySfx(uskTab);
           PaintBoxUI.Invalidate;
@@ -3834,7 +4231,7 @@ begin
         if (FSelectedTileIndex >= 0) and (FSelectedTileIndex < GetCurrentItemsCount) then
           OpenTileContextMenu;
       end
-      else if FDesignMode and (FSelectedTileIndex = GetCurrentItemsCount) then
+      else if FDesignMode and (not IsCurrentTabVirtual) and (FSelectedTileIndex = GetCurrentItemsCount) then
       begin
         PlaySfx(uskSelect);
         OpenAddOrEditDialog(False);
@@ -3972,8 +4369,8 @@ procedure TMainForm.DrawSingleTile(aCanvas: TCanvas; const aP: TBentoPlacement; 
   aIsSelected: Boolean; aTileSz, aTileGp, aIconSz, aTitleFontSz, aIconTopPad, aTitleBottomOff: Integer;
   aFocusCol, aReorderCol: TColor);
 var
-  R, GlowR, IconR: TRect;
-  TileW, TileH, BaseW, BaseH, GrowPx, RadTile, RadIcon, IconX, IconY, EffIconSz, TextX, BorderW, Pad18: Integer;
+  R, GlowR, IconR, FavR, StarR: TRect;
+  TileW, TileH, BaseW, BaseH, GrowPx, RadTile, RadIcon, FavSz, FavRad, IconX, IconY, EffIconSz, TextX, BorderW, Pad18: Integer;
   Item: TLauncherItem;
   HasCover, IsZoomed: Boolean;
   DisplayTitle, SubStr, GlyphStr: string;
@@ -3983,10 +4380,14 @@ var
 begin
   BaseW := aBaseR.Right - aBaseR.Left;
   BaseH := aBaseR.Bottom - aBaseR.Top;
-  RadTile := Sc(22);
-  if RadTile < 10 then RadTile := 10;
-  RadIcon := Sc(20);
-  if RadIcon < 8 then RadIcon := 8;
+  RadTile := GetTileCornerRadius(22, 10);
+  if RadTile = 0 then
+    RadIcon := 0
+  else
+  begin
+    RadIcon := Sc(20);
+    if RadIcon < 8 then RadIcon := 8;
+  end;
   Pad18 := Sc(18);
 
   if aIsSelected and (FFocusZoom > 1.001) then
@@ -4017,12 +4418,18 @@ begin
     aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, RGBToColor(14, 14, 20), 0.16 + 0.08 * Pulse);
     aCanvas.Pen.Width := Sc(2);
     if aCanvas.Pen.Width < 1 then aCanvas.Pen.Width := 1;
-    aCanvas.RoundRect(GlowR, RadTile + Sc(3), RadTile + Sc(3));
+    if RadTile > 0 then
+      aCanvas.RoundRect(GlowR, RadTile + Sc(3), RadTile + Sc(3))
+    else
+      aCanvas.Rectangle(GlowR);
 
     GlowR := Rect(R.Left - Sc(1), R.Top - Sc(1), R.Right + Sc(1), R.Bottom + Sc(1));
     aCanvas.Pen.Color := BlendRgbColor(GlowBaseCol, RGBToColor(24, 24, 32), 0.42 + 0.10 * Pulse);
     aCanvas.Pen.Width := 1;
-    aCanvas.RoundRect(GlowR, RadTile + Sc(1), RadTile + Sc(1));
+    if RadTile > 0 then
+      aCanvas.RoundRect(GlowR, RadTile + Sc(1), RadTile + Sc(1))
+    else
+      aCanvas.Rectangle(GlowR);
   end;
 
   if aP.IsAddTile then
@@ -4038,7 +4445,10 @@ begin
     aCanvas.Brush.Style := bsClear;
     aCanvas.Pen.Color := $52525B;
     aCanvas.Pen.Width := 1;
-    aCanvas.RoundRect(IconR, RadIcon, RadIcon);
+    if RadIcon > 0 then
+      aCanvas.RoundRect(IconR, RadIcon, RadIcon)
+    else
+      aCanvas.Rectangle(IconR);
 
     aCanvas.Font.Size := ScF(38);
     aCanvas.Font.Style := [fsBold];
@@ -4068,11 +4478,15 @@ begin
       aCanvas.Pen.Color := $52525B;
       aCanvas.Pen.Width := 1;
     end;
-    aCanvas.RoundRect(R, RadTile, RadTile);
+    if RadTile > 0 then
+      aCanvas.RoundRect(R, RadTile, RadTile)
+    else
+      aCanvas.Rectangle(R);
     Exit;
   end;
 
   Item := GetCurrentItem(aP.Index);
+  if not Assigned(Item) then Exit;
   HasCover := False;
 
   if Trim(Item.CoverPath) <> '' then
@@ -4136,7 +4550,10 @@ begin
         aCanvas.Brush.Style := bsSolid;
         aCanvas.Brush.Color := HexToColorDef(Item.AccentColorHex, aFocusCol);
         aCanvas.Pen.Style := psClear;
-        aCanvas.RoundRect(IconR, RadIcon, RadIcon);
+        if RadIcon > 0 then
+          aCanvas.RoundRect(IconR, RadIcon, RadIcon)
+        else
+          aCanvas.Rectangle(IconR);
         aCanvas.Pen.Style := psSolid;
         aCanvas.Font.Size := ScF(32);
         aCanvas.Font.Style := [fsBold];
@@ -4151,6 +4568,25 @@ begin
         );
       end;
     end;
+  end;
+
+  // Discreet golden star badge on top-right of pinned Favorite tiles
+  if Item.IsFavorite then
+  begin
+    FavSz := Sc(28);
+    if FavSz < 20 then FavSz := 20;
+    FavR := Rect(R.Right - FavSz - Sc(10), R.Top + Sc(10), R.Right - Sc(10), R.Top + Sc(10) + FavSz);
+    if RadTile > 0 then FavRad := Sc(8) else FavRad := 0;
+    aCanvas.Brush.Style := bsSolid;
+    aCanvas.Brush.Color := RGBToColor(14, 16, 24);
+    aCanvas.Pen.Color := RGBToColor(250, 204, 21);
+    aCanvas.Pen.Width := 1;
+    if FavRad > 0 then
+      aCanvas.RoundRect(FavR, FavRad, FavRad)
+    else
+      aCanvas.Rectangle(FavR);
+    StarR := Rect(FavR.Left + Sc(5), FavR.Top + Sc(5), FavR.Right - Sc(5), FavR.Bottom - Sc(5));
+    DrawCategoryIconVector(aCanvas, StarR, 'favorites', RGBToColor(250, 204, 21), 2);
   end;
 
   // Tile title (and subtitle on wide/large cover tiles)
@@ -4210,7 +4646,10 @@ begin
     aCanvas.Pen.Color := $52525B;
     aCanvas.Pen.Width := 1;
   end;
-  aCanvas.RoundRect(R, RadTile, RadTile);
+  if RadTile > 0 then
+    aCanvas.RoundRect(R, RadTile, RadTile)
+  else
+    aCanvas.Rectangle(R);
 end;
 
 procedure TMainForm.PaintSideRail(aCanvas: TCanvas; aW, aH: Integer; aFocusCol, aReorderCol: TColor);
@@ -4263,7 +4702,7 @@ begin
   aCanvas.RoundRect(PanelRect, RadPanel, RadPanel);
   aCanvas.Pen.Width := 1;
 
-  TabCount := Length(FConfig.Tabs);
+  TabCount := GetTotalTabCount;
   SetLength(FTabRects, TabCount);
   for I := 0 to TabCount - 1 do
     FTabRects[I] := Rect(0, 0, 0, 0);
@@ -4330,7 +4769,10 @@ begin
     end
     else
     begin
-      IconCol := $A1A1AA;
+      if IsFavRecentTabIndex(I) then
+        IconCol := RGBToColor(250, 204, 21)
+      else
+        IconCol := $A1A1AA;
       TextCol := $D4D4D8;
     end;
 
@@ -4343,7 +4785,7 @@ begin
         RowR.Left + ((RowR.Right - RowR.Left) + IconSz) div 2,
         RowR.Top + (RowH + IconSz) div 2
       );
-      DrawCategoryIconVector(aCanvas, IconR, FConfig.Tabs[I].ResolvedIconId, IconCol, IconStroke);
+      DrawCategoryIconVector(aCanvas, IconR, GetTabIconId(I), IconCol, IconStroke);
     end
     else
     begin
@@ -4354,17 +4796,17 @@ begin
         RowR.Left + Sc(16) + IconSz,
         RowR.Top + (RowH + IconSz) div 2
       );
-      DrawCategoryIconVector(aCanvas, IconR, FConfig.Tabs[I].ResolvedIconId, IconCol, IconStroke);
+      DrawCategoryIconVector(aCanvas, IconR, GetTabIconId(I), IconCol, IconStroke);
 
       aCanvas.Font.Name := 'Outfit';
       aCanvas.Font.Size := ScF(13);
       aCanvas.Font.Style := [fsBold];
-      CountStr := IntToStr(Length(FConfig.Tabs[I].Items));
-      LabelStr := FConfig.Tabs[I].DisplayLabel;
+      CountStr := IntToStr(GetTabItemsCount(I));
+      LabelStr := GetTabDisplayLabel(I);
       while (Length(LabelStr) > 3) and
             (aCanvas.TextWidth(LabelStr + '...') > (RowR.Right - IconR.Right - Sc(44))) do
         Delete(LabelStr, Length(LabelStr), 1);
-      if LabelStr <> FConfig.Tabs[I].DisplayLabel then
+      if LabelStr <> GetTabDisplayLabel(I) then
         LabelStr := LabelStr + '...';
 
       DrawOutlinedText(
@@ -4415,13 +4857,12 @@ end;
 
 procedure TMainForm.PaintAndroidTvLayout(aCanvas: TCanvas; aW, aH: Integer; aFocusCol, aReorderCol: TColor);
 var
-  MarginX, HeroTop, HeroBot, HeroH, RadHero, RadCard, RadIcon: Integer;
+  MarginX, HeroTop, HeroBot, HeroH, RadHero, RadCard, RadIcon, FavSz, FavRad: Integer;
   RailsTop, RailsBot, RowH, RowHeaderH, CardW, CardH, CardGap: Integer;
-  I, J, K, VisRowCount, ActiveVisRow, TargetY, MaxScrollY: Integer;
+  I, J, K, TotalTabs, TabItemCnt, VisRowCount, ActiveVisRow, TargetY, MaxScrollY: Integer;
   RowY, CardsY, CardX, RowCount, HitCount, EffIconSz, IconStroke: Integer;
-  Tab: TLauncherTab;
   HeroItem, CardItem: TLauncherItem;
-  HeroR, HeroArtR, BadgeR, BadgeIconR, CtaR, CardR, IconR, HeaderIconR: TRect;
+  HeroR, HeroArtR, BadgeR, BadgeIconR, CtaR, CardR, IconR, HeaderIconR, FavR, StarR: TRect;
   VisTabs: array of Integer;
   BadgeStr, HeroTitle, HeroSub, CtaStr, RowLabel, CardTitle, GlyphStr: string;
   IsActiveRow, IsFocusedCard, HasCover: Boolean;
@@ -4431,10 +4872,14 @@ begin
   MarginX := GetGridStartX;
   RadHero := Sc(22);
   if RadHero < 10 then RadHero := 10;
-  RadCard := Sc(16);
-  if RadCard < 8 then RadCard := 8;
-  RadIcon := Sc(14);
-  if RadIcon < 6 then RadIcon := 6;
+  RadCard := GetTileCornerRadius(16, 8);
+  if RadCard = 0 then
+    RadIcon := 0
+  else
+  begin
+    RadIcon := Sc(14);
+    if RadIcon < 6 then RadIcon := 6;
+  end;
   IconStroke := Sc(2);
   if IconStroke < 2 then IconStroke := 2;
 
@@ -4442,14 +4887,14 @@ begin
   CardH := Sc(138);
   CardGap := Sc(18);
 
-  if Length(FConfig.Tabs) = 0 then Exit;
-  if (FActiveTabIndex < 0) or (FActiveTabIndex >= Length(FConfig.Tabs)) then
+  TotalTabs := GetTotalTabCount;
+  if TotalTabs = 0 then Exit;
+  if (FActiveTabIndex < 0) or (FActiveTabIndex >= TotalTabs) then
     FActiveTabIndex := 0;
-  Tab := FConfig.Tabs[FActiveTabIndex];
 
   HeroItem := nil;
-  if (FSelectedTileIndex >= 0) and (FSelectedTileIndex < Length(Tab.Items)) then
-    HeroItem := Tab.Items[FSelectedTileIndex];
+  if (FSelectedTileIndex >= 0) and (FSelectedTileIndex < GetTabItemsCount(FActiveTabIndex)) then
+    HeroItem := GetTabItem(FActiveTabIndex, FSelectedTileIndex);
 
   HeroTop := Sc(86);
   HeroH := Sc(212);
@@ -4515,7 +4960,10 @@ begin
           aCanvas.Brush.Style := bsSolid;
           aCanvas.Brush.Color := HexToColorDef(HeroItem.AccentColorHex, aFocusCol);
           aCanvas.Pen.Style := psClear;
-          aCanvas.RoundRect(IconR, RadIcon, RadIcon);
+          if RadIcon > 0 then
+            aCanvas.RoundRect(IconR, RadIcon, RadIcon)
+          else
+            aCanvas.Rectangle(IconR);
           aCanvas.Pen.Style := psSolid;
           aCanvas.Font.Size := ScF(28);
           aCanvas.Font.Style := [fsBold];
@@ -4527,14 +4975,17 @@ begin
       aCanvas.Brush.Style := bsClear;
       aCanvas.Pen.Color := $3F3F46;
       aCanvas.Pen.Width := 1;
-      aCanvas.RoundRect(HeroArtR, RadCard, RadCard);
+      if RadCard > 0 then
+        aCanvas.RoundRect(HeroArtR, RadCard, RadCard)
+      else
+        aCanvas.Rectangle(HeroArtR);
     end;
   end;
 
   aCanvas.Font.Name := 'Outfit';
   aCanvas.Font.Size := ScF(11);
   aCanvas.Font.Style := [fsBold];
-  BadgeStr := UpperCase(Tab.DisplayLabel);
+  BadgeStr := UpperCase(GetTabDisplayLabel(FActiveTabIndex));
   BadgeR := Rect(HeroR.Left + Sc(28), HeroR.Top + Sc(22), HeroR.Left + Sc(64) + aCanvas.TextWidth(BadgeStr) + Sc(16), HeroR.Top + Sc(52));
   aCanvas.Brush.Style := bsSolid;
   aCanvas.Brush.Color := BlendRgbColor(aFocusCol, RGBToColor(16, 16, 22), 0.22);
@@ -4542,7 +4993,7 @@ begin
   aCanvas.Pen.Width := 1;
   aCanvas.RoundRect(BadgeR, Sc(8), Sc(8));
   BadgeIconR := Rect(BadgeR.Left + Sc(10), BadgeR.Top + Sc(6), BadgeR.Left + Sc(28), BadgeR.Top + Sc(24));
-  DrawCategoryIconVector(aCanvas, BadgeIconR, Tab.ResolvedIconId, aFocusCol, IconStroke);
+  DrawCategoryIconVector(aCanvas, BadgeIconR, GetTabIconId(FActiveTabIndex), aFocusCol, IconStroke);
   DrawOutlinedText(aCanvas, BadgeIconR.Right + Sc(8),
     BadgeR.Top + ((BadgeR.Bottom - BadgeR.Top) - aCanvas.TextHeight(BadgeStr)) div 2, BadgeStr, clWhite);
 
@@ -4557,7 +5008,7 @@ begin
       else if HeroItem.Kind = likPwa then
         HeroSub := HeroItem.PwaURL
       else
-        HeroSub := Tab.DisplayLabel;
+        HeroSub := GetTabDisplayLabel(FActiveTabIndex);
     end;
     if HeroItem.Kind = likSubmenu then
       CtaStr := I18n.T('layout.heroOpenFolder')
@@ -4566,8 +5017,11 @@ begin
   end
   else
   begin
-    HeroTitle := Tab.DisplayLabel;
-    HeroSub := I18n.T('main.emptyCategoryHint');
+    HeroTitle := GetTabDisplayLabel(FActiveTabIndex);
+    if IsFavRecentTabIndex(FActiveTabIndex) then
+      HeroSub := I18n.T('main.favRecentEmptyHint')
+    else
+      HeroSub := I18n.T('main.emptyCategoryHint');
     CtaStr := I18n.T('main.addApp');
   end;
 
@@ -4583,17 +5037,20 @@ begin
     Delete(HeroSub, Length(HeroSub), 1);
   DrawOutlinedText(aCanvas, HeroR.Left + Sc(28), HeroR.Top + Sc(114), HeroSub, $D4D4D8);
 
-  aCanvas.Font.Name := 'Outfit';
-  aCanvas.Font.Size := ScF(12);
-  aCanvas.Font.Style := [fsBold];
-  CtaR := Rect(HeroR.Left + Sc(28), HeroR.Bottom - Sc(56), HeroR.Left + Sc(28) + aCanvas.TextWidth(CtaStr) + Sc(34), HeroR.Bottom - Sc(20));
-  aCanvas.Brush.Style := bsSolid;
-  aCanvas.Brush.Color := aFocusCol;
-  aCanvas.Pen.Style := psClear;
-  aCanvas.RoundRect(CtaR, Sc(10), Sc(10));
-  aCanvas.Pen.Style := psSolid;
-  DrawOutlinedText(aCanvas, CtaR.Left + ((CtaR.Right - CtaR.Left) - aCanvas.TextWidth(CtaStr)) div 2,
-    CtaR.Top + ((CtaR.Bottom - CtaR.Top) - aCanvas.TextHeight(CtaStr)) div 2, CtaStr, clWhite);
+  if Assigned(HeroItem) or (not IsFavRecentTabIndex(FActiveTabIndex)) then
+  begin
+    aCanvas.Font.Name := 'Outfit';
+    aCanvas.Font.Size := ScF(12);
+    aCanvas.Font.Style := [fsBold];
+    CtaR := Rect(HeroR.Left + Sc(28), HeroR.Bottom - Sc(56), HeroR.Left + Sc(28) + aCanvas.TextWidth(CtaStr) + Sc(34), HeroR.Bottom - Sc(20));
+    aCanvas.Brush.Style := bsSolid;
+    aCanvas.Brush.Color := aFocusCol;
+    aCanvas.Pen.Style := psClear;
+    aCanvas.RoundRect(CtaR, Sc(10), Sc(10));
+    aCanvas.Pen.Style := psSolid;
+    DrawOutlinedText(aCanvas, CtaR.Left + ((CtaR.Right - CtaR.Left) - aCanvas.TextWidth(CtaStr)) div 2,
+      CtaR.Top + ((CtaR.Bottom - CtaR.Top) - aCanvas.TextHeight(CtaStr)) div 2, CtaStr, clWhite);
+  end;
 
   RailsTop := HeroBot + Sc(22);
   RailsBot := aH - Sc(56);
@@ -4601,9 +5058,9 @@ begin
   RowH := RowHeaderH + CardH + Sc(22);
 
   SetLength(VisTabs, 0);
-  for I := 0 to High(FConfig.Tabs) do
+  for I := 0 to TotalTabs - 1 do
   begin
-    if FDesignMode or (Length(FConfig.Tabs[I].Items) > 0) or (I = FActiveTabIndex) then
+    if (FDesignMode and (not IsFavRecentTabIndex(I))) or (GetTabItemsCount(I) > 0) or (I = FActiveTabIndex) then
     begin
       VisRowCount := Length(VisTabs);
       SetLength(VisTabs, VisRowCount + 1);
@@ -4612,9 +5069,9 @@ begin
   end;
   if Length(VisTabs) = 0 then Exit;
 
-  if Length(FAtvRowScrollX) <> Length(FConfig.Tabs) then
+  if Length(FAtvRowScrollX) <> TotalTabs then
   begin
-    SetLength(FAtvRowScrollX, Length(FConfig.Tabs));
+    SetLength(FAtvRowScrollX, TotalTabs);
     for I := 0 to High(FAtvRowScrollX) do FAtvRowScrollX[I] := 0;
   end;
 
@@ -4642,7 +5099,7 @@ begin
   for K := 0 to High(VisTabs) do
   begin
     I := VisTabs[K];
-    Tab := FConfig.Tabs[I];
+    TabItemCnt := GetTabItemsCount(I);
     RowY := RailsTop + K * RowH - FAtvScrollY;
     if (RowY + RowH < RailsTop - Sc(10)) or (RowY > RailsBot + Sc(10)) then
       Continue;
@@ -4651,21 +5108,23 @@ begin
 
     HeaderIconR := Rect(MarginX, RowY + Sc(4), MarginX + Sc(20), RowY + Sc(24));
     if IsActiveRow then
-      DrawCategoryIconVector(aCanvas, HeaderIconR, Tab.ResolvedIconId, aFocusCol, IconStroke)
+      DrawCategoryIconVector(aCanvas, HeaderIconR, GetTabIconId(I), aFocusCol, IconStroke)
+    else if IsFavRecentTabIndex(I) then
+      DrawCategoryIconVector(aCanvas, HeaderIconR, GetTabIconId(I), RGBToColor(250, 204, 21), IconStroke)
     else
-      DrawCategoryIconVector(aCanvas, HeaderIconR, Tab.ResolvedIconId, $A1A1AA, IconStroke);
+      DrawCategoryIconVector(aCanvas, HeaderIconR, GetTabIconId(I), $A1A1AA, IconStroke);
 
     aCanvas.Font.Name := 'Outfit';
     aCanvas.Font.Size := ScF(15);
     aCanvas.Font.Style := [fsBold];
-    RowLabel := Tab.DisplayLabel + '  (' + IntToStr(Length(Tab.Items)) + ')';
+    RowLabel := GetTabDisplayLabel(I) + '  (' + IntToStr(TabItemCnt) + ')';
     if IsActiveRow then
       DrawOutlinedText(aCanvas, HeaderIconR.Right + Sc(10), RowY + Sc(1), RowLabel, clWhite)
     else
       DrawOutlinedText(aCanvas, HeaderIconR.Right + Sc(10), RowY + Sc(1), RowLabel, $D4D4D8);
 
-    RowCount := Length(Tab.Items);
-    if FDesignMode then Inc(RowCount);
+    RowCount := TabItemCnt;
+    if FDesignMode and (not IsFavRecentTabIndex(I)) then Inc(RowCount);
 
     if IsActiveRow and (RowCount > 0) then
     begin
@@ -4695,10 +5154,10 @@ begin
       SetLength(FAtvCardHits, HitCount + 1);
       FAtvCardHits[HitCount].TabIdx := I;
       FAtvCardHits[HitCount].ItemIdx := J;
-      FAtvCardHits[HitCount].IsAdd := (J >= Length(Tab.Items));
+      FAtvCardHits[HitCount].IsAdd := (J >= TabItemCnt);
       FAtvCardHits[HitCount].Rect := CardR;
 
-      if J >= Length(Tab.Items) then
+      if J >= TabItemCnt then
       begin
         aCanvas.StretchDraw(CardR, FTileGlass2x1);
         aCanvas.Font.Name := 'Outfit';
@@ -4713,7 +5172,8 @@ begin
       end
       else
       begin
-        CardItem := Tab.Items[J];
+        CardItem := GetTabItem(I, J);
+        if not Assigned(CardItem) then Continue;
         HasCover := False;
         if Trim(CardItem.CoverPath) <> '' then
         begin
@@ -4764,7 +5224,10 @@ begin
               aCanvas.Brush.Style := bsSolid;
               aCanvas.Brush.Color := HexToColorDef(CardItem.AccentColorHex, aFocusCol);
               aCanvas.Pen.Style := psClear;
-              aCanvas.RoundRect(IconR, RadIcon, RadIcon);
+              if RadIcon > 0 then
+                aCanvas.RoundRect(IconR, RadIcon, RadIcon)
+              else
+                aCanvas.Rectangle(IconR);
               aCanvas.Pen.Style := psSolid;
               aCanvas.Font.Size := ScF(22);
               aCanvas.Font.Style := [fsBold];
@@ -4773,6 +5236,24 @@ begin
                 IconR.Top + (EffIconSz - aCanvas.TextHeight(GlyphStr)) div 2, GlyphStr, clWhite);
             end;
           end;
+        end;
+
+        if CardItem.IsFavorite then
+        begin
+          FavSz := Sc(24);
+          if FavSz < 18 then FavSz := 18;
+          FavR := Rect(CardR.Right - FavSz - Sc(8), CardR.Top + Sc(8), CardR.Right - Sc(8), CardR.Top + Sc(8) + FavSz);
+          if RadCard > 0 then FavRad := Sc(6) else FavRad := 0;
+          aCanvas.Brush.Style := bsSolid;
+          aCanvas.Brush.Color := RGBToColor(14, 16, 24);
+          aCanvas.Pen.Color := RGBToColor(250, 204, 21);
+          aCanvas.Pen.Width := 1;
+          if FavRad > 0 then
+            aCanvas.RoundRect(FavR, FavRad, FavRad)
+          else
+            aCanvas.Rectangle(FavR);
+          StarR := Rect(FavR.Left + Sc(4), FavR.Top + Sc(4), FavR.Right - Sc(4), FavR.Bottom - Sc(4));
+          DrawCategoryIconVector(aCanvas, StarR, 'favorites', RGBToColor(250, 204, 21), 2);
         end;
 
         aCanvas.Font.Name := 'Outfit';
@@ -4798,7 +5279,10 @@ begin
         aCanvas.Pen.Color := $52525B;
         aCanvas.Pen.Width := 1;
       end;
-      aCanvas.RoundRect(CardR, RadCard, RadCard);
+      if RadCard > 0 then
+        aCanvas.RoundRect(CardR, RadCard, RadCard)
+      else
+        aCanvas.Rectangle(CardR);
       aCanvas.Pen.Width := 1;
     end;
   end;
@@ -5075,7 +5559,7 @@ begin
       begin
         C.Font.Size := ScF(14);
         C.Font.Style := [fsBold];
-        HeaderHint := FConfig.Tabs[FActiveTabIndex].DisplayLabel + '  /  ' +
+        HeaderHint := GetTabDisplayLabel(FActiveTabIndex) + '  /  ' +
           FSubmenuStack[High(FSubmenuStack)].Title + '   ' + I18n.T('main.goBackHint');
         DrawOutlinedText(C, MarginX + GetSideRailWidth, Sc(96), HeaderHint, clWhite);
       end;
@@ -5101,13 +5585,13 @@ begin
 
       C.Font.Size := ScF(17);
       C.Font.Style := [fsBold];
-      TabCount := Length(FConfig.Tabs);
+      TabCount := GetTotalTabCount;
       SetLength(FTabRects, TabCount);
       SetLength(TabWidths, TabCount);
       for I := 0 to TabCount - 1 do
       begin
         FTabRects[I] := Rect(0, 0, 0, 0);
-        TabW := C.TextWidth(FConfig.Tabs[I].DisplayLabel) + TabIconSz + Sc(42);
+        TabW := C.TextWidth(GetTabDisplayLabel(I)) + TabIconSz + Sc(42);
         if TabW < Sc(124) then TabW := Sc(124);
         TabWidths[I] := TabW;
       end;
@@ -5198,6 +5682,8 @@ begin
           end;
           TabIconCol := FocusCol;
         end
+        else if IsFavRecentTabIndex(I) then
+          TabIconCol := RGBToColor(250, 204, 21)
         else
           TabIconCol := $A1A1AA;
 
@@ -5207,11 +5693,11 @@ begin
           R.Left + Sc(14) + TabIconSz,
           R.Top + ((R.Bottom - R.Top) + TabIconSz) div 2
         );
-        DrawCategoryIconVector(C, TabIconR, FConfig.Tabs[I].ResolvedIconId, TabIconCol, TabIconStroke);
+        DrawCategoryIconVector(C, TabIconR, GetTabIconId(I), TabIconCol, TabIconStroke);
         if I = FActiveTabIndex then
-          DrawOutlinedText(C, TabIconR.Right + Sc(9), TabTxtY, FConfig.Tabs[I].DisplayLabel, clWhite)
+          DrawOutlinedText(C, TabIconR.Right + Sc(9), TabTxtY, GetTabDisplayLabel(I), clWhite)
         else
-          DrawOutlinedText(C, TabIconR.Right + Sc(9), TabTxtY, FConfig.Tabs[I].DisplayLabel, $D4D4D8);
+          DrawOutlinedText(C, TabIconR.Right + Sc(9), TabTxtY, GetTabDisplayLabel(I), $D4D4D8);
         CurX := CurX + TabW + Sc(10);
       end;
 
@@ -5242,7 +5728,7 @@ begin
       begin
         C.Font.Size := ScF(14);
         C.Font.Style := [fsBold];
-        HeaderHint := FConfig.Tabs[FActiveTabIndex].DisplayLabel + '  /  ' +
+        HeaderHint := GetTabDisplayLabel(FActiveTabIndex) + '  /  ' +
           FSubmenuStack[High(FSubmenuStack)].Title + '   ' + I18n.T('main.goBackHint');
         DrawOutlinedText(C, MarginX, Sc(148), HeaderHint, clWhite);
       end;
@@ -5261,7 +5747,10 @@ begin
       C.Font.Name := 'Segoe UI';
       C.Font.Size := ScF(15);
       C.Font.Style := [fsBold];
-      EmptyHintStr := I18n.T('main.emptyCategoryHint');
+      if IsCurrentTabVirtual then
+        EmptyHintStr := I18n.T('main.favRecentEmptyHint')
+      else
+        EmptyHintStr := I18n.T('main.emptyCategoryHint');
       DrawOutlinedText(C, StartX + ((W - StartX - MarginX) - C.TextWidth(EmptyHintStr)) div 2,
         StartY + (H - StartY - Sc(100)) div 2, EmptyHintStr, $D4D4D8);
     end
@@ -5542,42 +6031,73 @@ end;
 
 procedure TMainForm.DrawContextMenuOverlay(aCanvas: TCanvas; aW, aH: Integer);
 var
-  Labels: array[0..5] of string;
+  Labels: array[0..6] of string;
   BoxR, RowR: TRect;
   I, ItemCount, OvlHalfW, OvlHalfH, OvlPad, OvlTopOff, OvlRowStep, OvlRowH, RadOvl, RadRow, MaxTitleW: Integer;
-  TitleStr, DesignLabel: string;
+  TitleStr, DesignLabel, FavLabel: string;
   FocusCol, TextCol: TColor;
+  SelItem: TLauncherItem;
+  IsFavIdx, IsDelIdx, IsDesignIdx: Boolean;
 begin
   if FDesignMode then
     DesignLabel := I18n.T('main.ctxExitDesign')
   else
     DesignLabel := I18n.T('main.ctxEnterDesign');
 
+  SelItem := nil;
   if FContextHasTile and (FSelectedTileIndex >= 0) and (FSelectedTileIndex < GetCurrentItemsCount) then
+    SelItem := GetCurrentItem(FSelectedTileIndex);
+
+  if Assigned(SelItem) then
   begin
-    TitleStr := GetCurrentItem(FSelectedTileIndex).Title;
-    ItemCount := 6;
-    Labels[0] := I18n.T('main.ctxEdit');
-    Labels[1] := I18n.T('main.ctxReorder');
-    Labels[2] := I18n.T('main.ctxDelete');
-    Labels[3] := DesignLabel;
-    Labels[4] := I18n.T('main.ctxSettings');
-    Labels[5] := I18n.T('main.ctxCancel');
+    TitleStr := SelItem.Title;
+    if SelItem.IsFavorite then
+      FavLabel := I18n.T('main.ctxRemoveFavorite')
+    else
+      FavLabel := I18n.T('main.ctxAddFavorite');
+
+    if IsCurrentTabVirtual then
+    begin
+      ItemCount := 3;
+      Labels[0] := FavLabel;
+      Labels[1] := I18n.T('main.ctxSettings');
+      Labels[2] := I18n.T('main.ctxCancel');
+    end
+    else
+    begin
+      ItemCount := 7;
+      Labels[0] := FavLabel;
+      Labels[1] := I18n.T('main.ctxEdit');
+      Labels[2] := I18n.T('main.ctxReorder');
+      Labels[3] := I18n.T('main.ctxDelete');
+      Labels[4] := DesignLabel;
+      Labels[5] := I18n.T('main.ctxSettings');
+      Labels[6] := I18n.T('main.ctxCancel');
+    end;
   end
   else
   begin
     TitleStr := I18n.T('main.ctxTitleFallback');
-    ItemCount := 3;
-    Labels[0] := DesignLabel;
-    Labels[1] := I18n.T('main.ctxSettings');
-    Labels[2] := I18n.T('main.ctxCancel');
+    if IsCurrentTabVirtual then
+    begin
+      ItemCount := 2;
+      Labels[0] := I18n.T('main.ctxSettings');
+      Labels[1] := I18n.T('main.ctxCancel');
+    end
+    else
+    begin
+      ItemCount := 3;
+      Labels[0] := DesignLabel;
+      Labels[1] := I18n.T('main.ctxSettings');
+      Labels[2] := I18n.T('main.ctxCancel');
+    end;
   end;
 
   OvlHalfW := Sc(260);
   OvlPad := Sc(28);
-  OvlTopOff := Sc(84);
-  OvlRowStep := Sc(62);
-  OvlRowH := Sc(52);
+  OvlTopOff := Sc(76);
+  OvlRowStep := Sc(54);
+  OvlRowH := Sc(46);
   OvlHalfH := (OvlTopOff + ItemCount * OvlRowStep + Sc(18)) div 2;
   RadOvl := Sc(20);
   if RadOvl < 12 then RadOvl := 12;
@@ -5602,20 +6122,27 @@ begin
       Delete(TitleStr, Length(TitleStr), 1);
     TitleStr := TitleStr + '...';
   end;
-  DrawOutlinedText(aCanvas, BoxR.Left + OvlPad, BoxR.Top + Sc(24), TitleStr, clWhite);
+  DrawOutlinedText(aCanvas, BoxR.Left + OvlPad, BoxR.Top + Sc(22), TitleStr, clWhite);
 
-  aCanvas.Font.Size := ScF(15);
+  aCanvas.Font.Size := ScF(14);
   aCanvas.Font.Style := [fsBold];
   for I := 0 to ItemCount - 1 do
   begin
+    IsFavIdx := Assigned(SelItem) and (I = 0);
+    IsDelIdx := Assigned(SelItem) and (not IsCurrentTabVirtual) and (I = 3);
+    IsDesignIdx := ((Assigned(SelItem) and (not IsCurrentTabVirtual) and (I = 4)) or
+                   ((not Assigned(SelItem)) and (not IsCurrentTabVirtual) and (I = 0)));
+
     RowR := Rect(BoxR.Left + OvlPad, BoxR.Top + OvlTopOff + I * OvlRowStep, BoxR.Right - OvlPad, BoxR.Top + OvlTopOff + I * OvlRowStep + OvlRowH);
     aCanvas.Brush.Style := bsSolid;
     if I = FContextSelection then
     begin
       aCanvas.Brush.Color := $27272A;
-      if (FContextHasTile and (I = 2)) then
+      if IsFavIdx then
+        aCanvas.Pen.Color := RGBToColor(250, 204, 21)
+      else if IsDelIdx then
         aCanvas.Pen.Color := RGBToColor(244, 63, 94)
-      else if ((FContextHasTile and (I = 3)) or ((not FContextHasTile) and (I = 0))) then
+      else if IsDesignIdx then
         aCanvas.Pen.Color := RGBToColor(245, 158, 11)
       else
         aCanvas.Pen.Color := FocusCol;
@@ -5629,9 +6156,11 @@ begin
     if aCanvas.Pen.Width < 2 then aCanvas.Pen.Width := 2;
     aCanvas.RoundRect(RowR, RadRow, RadRow);
 
-    if FContextHasTile and (I = 2) then
+    if IsFavIdx then
+      TextCol := RGBToColor(253, 224, 71)
+    else if IsDelIdx then
       TextCol := RGBToColor(251, 113, 133)
-    else if ((FContextHasTile and (I = 3)) or ((not FContextHasTile) and (I = 0))) then
+    else if IsDesignIdx then
       TextCol := RGBToColor(251, 191, 36)
     else
       TextCol := clWhite;

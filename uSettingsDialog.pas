@@ -56,6 +56,8 @@ type
     procedure CycleLanguage(Delta: Integer);
     procedure CycleAccentColor(Delta: Integer);
     procedure CycleTileScale(Delta: Integer);
+    procedure ToggleTileRoundedCorners;
+    procedure ToggleShowFavRecentTab;
     procedure CycleDefaultBrowser(Delta: Integer);
     procedure CycleTargetMonitor(Delta: Integer);
     procedure ToggleHeaderStatus;
@@ -111,12 +113,14 @@ const
   SETTINGS_MAX_VIS_TABS = 8;
 
   // Row IDs per section tab (maps cleanly to each setting handler)
-  SETTINGS_TAB0_COUNT = 7;
+  SETTINGS_TAB0_COUNT = 9;
   SETTINGS_TAB0_ROWS: array[0..SETTINGS_TAB0_COUNT - 1] of Integer = (
     14, // Launcher Layout Mode (Bento / Android TV / Side Rail)
     0,  // Wallpaper
     2,  // Accent Color
     3,  // Tile Grid Size
+    20, // Tile Corners Style (Rounded / Square)
+    21, // Favorites & Recent Virtual Category Tab
     5,  // Target TV Monitor
     6,  // Header Status Indicators
     1   // Interface Language
@@ -352,6 +356,20 @@ begin
     end;
   CurIdx := (CurIdx + Delta + 3) mod 3;
   FConfig.Settings.TileScale := Scales[CurIdx];
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleTileRoundedCorners;
+begin
+  FConfig.Settings.TileRoundedCorners := not FConfig.Settings.TileRoundedCorners;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleShowFavRecentTab;
+begin
+  FConfig.Settings.ShowFavoritesRecentTab := not FConfig.Settings.ShowFavoritesRecentTab;
   FChanged := True;
   FPaintBox.Invalidate;
 end;
@@ -867,6 +885,8 @@ begin
     1: CycleLanguage(1);
     2: CycleAccentColor(1);
     3: CycleTileScale(1);
+    20: ToggleTileRoundedCorners;
+    21: ToggleShowFavRecentTab;
     4: CycleDefaultBrowser(1);
     5: CycleTargetMonitor(1);
     6: ToggleHeaderStatus;
@@ -951,6 +971,8 @@ begin
             1: CycleLanguage(-1);
             2: CycleAccentColor(-1);
             3: CycleTileScale(-1);
+            20: ToggleTileRoundedCorners;
+            21: ToggleShowFavRecentTab;
             4: CycleDefaultBrowser(-1);
             5: CycleTargetMonitor(-1);
             6: ToggleHeaderStatus;
@@ -989,6 +1011,8 @@ begin
             1: CycleLanguage(1);
             2: CycleAccentColor(1);
             3: CycleTileScale(1);
+            20: ToggleTileRoundedCorners;
+            21: ToggleShowFavRecentTab;
             4: CycleDefaultBrowser(1);
             5: CycleTargetMonitor(1);
             6: ToggleHeaderStatus;
@@ -1433,6 +1457,30 @@ begin
             if ScaleCode = 'small' then ValTxt := I18n.T('settings.tileScaleSmall')
             else if ScaleCode = 'large' then ValTxt := I18n.T('settings.tileScaleLarge')
             else ValTxt := I18n.T('settings.tileScaleMedium');
+          end;
+        20:
+          begin
+            LabelTxt := I18n.T('settings.tileCornersLabel');
+            if FConfig.Settings.TileRoundedCorners then
+              ValTxt := I18n.T('settings.tileCornersRounded')
+            else
+              ValTxt := I18n.T('settings.tileCornersSquare');
+            StateCol := FocusCol;
+          end;
+        21:
+          begin
+            LabelTxt := I18n.T('settings.showFavRecentTabLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.ShowFavoritesRecentTab then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
           end;
         4:
           begin
