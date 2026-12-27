@@ -21,7 +21,8 @@ unit uIptvManager;
 interface
 
 uses
-  Classes, SysUtils, DateUtils, Process, zstream,
+  Classes, SysUtils, DateUtils, Process, SyncObjs, Math, zstream,
+  FPImage, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadGIF,
   uTypes, uI18n;
 
 type
@@ -65,6 +66,44 @@ type
   TIptvProgrammeArray = array of TIptvProgramme;
 
   TIptvManager = class;
+
+  TIptvLogoReq = record
+    Url: string;
+    W: Integer;
+    H: Integer;
+  end;
+
+  TIptvLogoCache = class;
+
+  TIptvLogoWorker = class(TThread)
+  private
+    FOwner: TIptvLogoCache;
+    FCancelReq: Boolean;
+  protected
+    procedure Execute; override;
+  public
+    constructor Create(AOwner: TIptvLogoCache);
+    procedure RequestCancel;
+  end;
+
+  TIptvLogoCache = class
+  private
+    FLock: TCriticalSection;
+    FQueue: array of TIptvLogoReq;
+    FFailedUrls: TStringList;
+    FReadyKeys: TStringList;
+    FHasUpdates: Boolean;
+    FWorker: TIptvLogoWorker;
+    FLogoDir: string;
+    function PopNextRequest(out AReq: TIptvLogoReq): Boolean;
+    procedure MarkFailed(const AUrl: string);
+    procedure MarkReady(const AKey: string);
+  public
+    constructor Create;
+    destructor Destroy; override;
+    function TryGetLogoBgra(const AUrl: string; AW, AH: Integer; out ABgraPath: string): Boolean;
+    function ConsumeUpdates: Boolean;
+  end;
 
   TIptvFetchThread = class(TThread)
   private
@@ -310,7 +349,7 @@ function NormalizeIptvMatchKey(const S: string): string;
 function ParseM3uPlaylistFileEx(const AFilePath: string; out AHeaderEpgUrl: string): TIptvChannelArray;
 function ParseM3uPlaylistFile(const AFilePath: string): TIptvChannelArray;
 procedure ParseXmltvFileForChannels(const AXmlFilePath: string; const AChannels: TIptvChannelArray;
-  var AEpgOut: array of TIptvProgrammeArray; AMergeOnlyEmpty: Boolean = False);
+  var AEpgOut: array of TIptvProgrammeArray; AMergeOnlyEmpty: Boolean = False; ACancelFlag: PBoolean = nil);
 function UtcNowUnix: Int64;
 function FormatLocalTimeHHMM(AUtcSec: Int64): string;
 
@@ -321,10 +360,17 @@ uses
 
 const
   CACHE_TTL_HOURS = 6.0;
+  LOGO_CACHE_TTL_HOURS = 168.0; // 7 days for channel logos
 
 function GetIptvCacheDir: string;
 begin
   Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'iptv_cache' + PathDelim;
+  ForceDirectories(ExcludeTrailingPathDelimiter(Result));
+end;
+
+function GetIptvLogoCacheDir: string;
+begin
+  Result := GetIptvCacheDir + 'logos' + PathDelim;
   ForceDirectories(ExcludeTrailingPathDelimiter(Result));
 end;
 
@@ -1008,7 +1054,7 @@ begin
 end;
 
 procedure ParseXmltvFileForChannels(const AXmlFilePath: string; const AChannels: TIptvChannelArray;
-  var AEpgOut: array of TIptvProgrammeArray; AMergeOnlyEmpty: Boolean = False);
+  var AEpgOut: array of TIptvProgrammeArray; AMergeOnlyEmpty: Boolean = False; ACancelFlag: PBoolean = nil);
 var
   FS: TFileStream;
   RawXml: RawByteString;
@@ -1127,6 +1173,7 @@ begin
     CurPos := 1;
     while True do
     begin
+      if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
       CurPos := PosEx('<channel ', RawXml, CurPos);
       if CurPos <= 0 then Break;
       TagEnd := PosEx('>', RawXml, CurPos);
@@ -1150,6 +1197,7 @@ begin
     CurPos := 1;
     while True do
     begin
+      if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
       CurPos := PosEx('<programme ', RawXml, CurPos);
       if CurPos <= 0 then Break;
       TagEnd := PosEx('>', RawXml, CurPos);
@@ -1191,8 +1239,11 @@ begin
     end;
 
     for I := 0 to High(AEpgOut) do
+    begin
+      if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
       if (not LockedExisting[I]) and (Length(AEpgOut[I]) > 1) then
         SortProgrammes(AEpgOut[I]);
+    end;
   finally
     FreeAndNil(FS);
     XmlIdHash.Free;
@@ -1208,6 +1259,7 @@ var
 begin
   Result := False;
   if (Trim(AUrl) = '') or (Trim(ADestFile) = '') then Exit;
+  if not IsRemoteUrl(AUrl) then Exit;
   if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   TmpFile := ADestFile + '.tmp';
   if FileExists(TmpFile) then SysUtils.DeleteFile(TmpFile);
@@ -1225,6 +1277,7 @@ begin
       Proc.Parameters.Add('--max-time'); Proc.Parameters.Add(IntToStr(ATimeoutSec));
       Proc.Parameters.Add('-A'); Proc.Parameters.Add('PlayOnTV/' + APP_VERSION);
       Proc.Parameters.Add('-o'); Proc.Parameters.Add(TmpFile);
+      Proc.Parameters.Add('--');
       Proc.Parameters.Add(AUrl);
       SanitizeAppImageChildEnvironment(Proc);
       Proc.Options := [poNoConsole];
@@ -1282,7 +1335,7 @@ begin
   end;
 end;
 
-function DecompressGzipToFile(const AGzFile, ADestFile: string): Boolean;
+function DecompressGzipToFile(const AGzFile, ADestFile: string; ACancelFlag: PBoolean = nil): Boolean;
 var
   GZ: TGZFileStream;
   OutF: TFileStream;
@@ -1292,6 +1345,7 @@ var
 begin
   Result := False;
   if not FileExists(AGzFile) then Exit;
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   TmpFile := ADestFile + '.tmp';
   if FileExists(TmpFile) then SysUtils.DeleteFile(TmpFile);
   GZ := nil;
@@ -1301,6 +1355,13 @@ begin
       GZ := TGZFileStream.Create(AGzFile, gzopenread);
       OutF := TFileStream.Create(TmpFile, fmCreate);
       repeat
+        if (ACancelFlag <> nil) and ACancelFlag^ then
+        begin
+          FreeAndNil(OutF);
+          FreeAndNil(GZ);
+          if FileExists(TmpFile) then SysUtils.DeleteFile(TmpFile);
+          Exit(False);
+        end;
         N := GZ.Read(Buf[0], SizeOf(Buf));
         if N > 0 then
           OutF.WriteBuffer(Buf[0], N);
@@ -1347,7 +1408,7 @@ begin
   begin
     if not FileExists(ASourceUrlOrFile) then Exit;
     if IsGzipFile(ASourceUrlOrFile) then
-      Result := DecompressGzipToFile(ASourceUrlOrFile, ADestXmlFile)
+      Result := DecompressGzipToFile(ASourceUrlOrFile, ADestXmlFile, ACancelFlag)
     else
       Result := True; // caller can read ASourceUrlOrFile directly
     Exit;
@@ -1361,7 +1422,7 @@ begin
   if DownloadUrlToFile(ASourceUrlOrFile, RawTmp, ATimeoutSec, ACancelFlag) then
   begin
     if IsGzipFile(RawTmp) then
-      Result := DecompressGzipToFile(RawTmp, ADestXmlFile)
+      Result := DecompressGzipToFile(RawTmp, ADestXmlFile, ACancelFlag)
     else
     begin
       if FileExists(ADestXmlFile) then SysUtils.DeleteFile(ADestXmlFile);
@@ -1744,7 +1805,7 @@ begin
             EffectiveXmlPath := FCustomEpgUrl
           else
             EffectiveXmlPath := CustomEpgCache;
-          ParseXmltvFileForChannels(EffectiveXmlPath, FChannels, FEpgByChannel, False);
+          ParseXmltvFileForChannels(EffectiveXmlPath, FChannels, FEpgByChannel, False, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1753,7 +1814,7 @@ begin
         HeaderEpgCache := CacheDir + 'epg_hdr_' + SimpleHash8(CustomHeaderEpg) + '.xml';
         if FetchEpgXmlToCache(CustomHeaderEpg, HeaderEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(HeaderEpgCache, FChannels, FEpgByChannel, FEpgReady);
+          ParseXmltvFileForChannels(HeaderEpgCache, FChannels, FEpgByChannel, FEpgReady, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1762,7 +1823,7 @@ begin
       begin
         if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].EpgUrl, CountryEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpgByChannel, FEpgReady);
+          ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpgByChannel, FEpgReady, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1770,7 +1831,7 @@ begin
       begin
         if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].PlutoEpgUrl, PlutoEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpgByChannel, FEpgReady);
+          ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpgByChannel, FEpgReady, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1778,7 +1839,7 @@ begin
       begin
         if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].SamsungEpgUrl, SamsungEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpgByChannel, FEpgReady);
+          ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpgByChannel, FEpgReady, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1789,7 +1850,7 @@ begin
       begin
         if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].EpgUrl, CountryEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpgByChannel, False);
+          ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpgByChannel, False, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1797,7 +1858,7 @@ begin
       begin
         if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].PlutoEpgUrl, PlutoEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpgByChannel, FEpgReady);
+          ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpgByChannel, FEpgReady, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -1805,7 +1866,7 @@ begin
       begin
         if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].SamsungEpgUrl, SamsungEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
-          ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpgByChannel, FEpgReady);
+          ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpgByChannel, FEpgReady, @FCancelReq);
           FEpgReady := True;
         end;
       end;
@@ -2052,6 +2113,375 @@ begin
       SetLength(Result, N + 1);
       Result[N] := FEpg[AIdx][I];
     end;
+  end;
+end;
+
+{ --- Async Channel Logo Downloader & Premultiplied BGRA Converter --- }
+
+function GetFileByteSize(const APath: string): Int64;
+var
+  FS: TFileStream;
+begin
+  Result := -1;
+  if not FileExists(APath) then Exit;
+  FS := nil;
+  try
+    try
+      FS := TFileStream.Create(APath, fmOpenRead or fmShareDenyNone);
+      Result := FS.Size;
+    except
+      Result := -1;
+    end;
+  finally
+    FreeAndNil(FS);
+  end;
+end;
+
+function ConvertLogoImageToBgraFile(const AImgFile, ADestBgra: string; ADestW, ADestH: Integer): Boolean;
+var
+  FS: TFileStream;
+  Hdr: array[0..11] of Byte;
+  GotHdr: LongInt;
+  Reader: TFPCustomImageReader;
+  Img: TFPMemoryImage;
+  SrcW, SrcH, FitW, FitH, OffX, OffY, DX, DY: Integer;
+  Scale, SX, SY, FX, FY, W00, W10, W01, W11: Double;
+  X0, Y0, X1, Y1: Integer;
+  C00, C10, C01, C11: TFPColor;
+  R, G, B, A: Double;
+  RB, GB, BB, AB: Byte;
+  Buf: array of Byte;
+  OutIdx: Integer;
+  OutF: TFileStream;
+  TmpPath: string;
+begin
+  Result := False;
+  if (not FileExists(AImgFile)) or (ADestW < 8) or (ADestH < 8) or (ADestW > 512) or (ADestH > 512) then Exit;
+
+  // Sniff magic bytes to pick exact FCL image reader (PNG / JPEG / GIF / BMP)
+  FillChar(Hdr, SizeOf(Hdr), 0);
+  GotHdr := 0;
+  FS := nil;
+  try
+    try
+      FS := TFileStream.Create(AImgFile, fmOpenRead or fmShareDenyNone);
+      if (FS.Size < 16) or (FS.Size > 8 * 1024 * 1024) then Exit;
+      GotHdr := FS.Read(Hdr[0], SizeOf(Hdr));
+    except
+      Exit;
+    end;
+  finally
+    FreeAndNil(FS);
+  end;
+  if GotHdr < 8 then Exit;
+
+  Reader := nil;
+  if (Hdr[0] = $89) and (Hdr[1] = $50) and (Hdr[2] = $4E) and (Hdr[3] = $47) then
+    Reader := TFPReaderPNG.Create
+  else if (Hdr[0] = $FF) and (Hdr[1] = $D8) and (Hdr[2] = $FF) then
+    Reader := TFPReaderJPEG.Create
+  else if (Hdr[0] = Ord('G')) and (Hdr[1] = Ord('I')) and (Hdr[2] = Ord('F')) then
+    Reader := TFPReaderGIF.Create
+  else if (Hdr[0] = Ord('B')) and (Hdr[1] = Ord('M')) then
+    Reader := TFPReaderBMP.Create
+  else
+    Exit; // Skip SVG/WebP/HTML cleanly without stalling
+
+  Img := TFPMemoryImage.Create(0, 0);
+  try
+    try
+      Img.LoadFromFile(AImgFile, Reader);
+    except
+      Exit;
+    end;
+    SrcW := Img.Width;
+    SrcH := Img.Height;
+    if (SrcW <= 0) or (SrcH <= 0) or (SrcW > 4096) or (SrcH > 4096) then Exit;
+
+    // Aspect-preserving contain inside (ADestW, ADestH)
+    Scale := Math.Min(ADestW / SrcW, ADestH / SrcH);
+    FitW := Math.Max(1, Math.Min(ADestW, Round(SrcW * Scale)));
+    FitH := Math.Max(1, Math.Min(ADestH, Round(SrcH * Scale)));
+    OffX := (ADestW - FitW) div 2;
+    OffY := (ADestH - FitH) div 2;
+
+    SetLength(Buf, ADestW * ADestH * 4);
+    FillChar(Buf[0], Length(Buf), 0);
+
+    for DY := 0 to FitH - 1 do
+    begin
+      SY := ((DY + 0.5) * SrcH / FitH) - 0.5;
+      if SY < 0 then SY := 0;
+      if SY > SrcH - 1 then SY := SrcH - 1;
+      Y0 := Trunc(SY);
+      Y1 := Math.Min(SrcH - 1, Y0 + 1);
+      FY := SY - Y0;
+
+      for DX := 0 to FitW - 1 do
+      begin
+        SX := ((DX + 0.5) * SrcW / FitW) - 0.5;
+        if SX < 0 then SX := 0;
+        if SX > SrcW - 1 then SX := SrcW - 1;
+        X0 := Trunc(SX);
+        X1 := Math.Min(SrcW - 1, X0 + 1);
+        FX := SX - X0;
+
+        C00 := Img.Colors[X0, Y0];
+        C10 := Img.Colors[X1, Y0];
+        C01 := Img.Colors[X0, Y1];
+        C11 := Img.Colors[X1, Y1];
+
+        W00 := (1.0 - FX) * (1.0 - FY);
+        W10 := FX * (1.0 - FY);
+        W01 := (1.0 - FX) * FY;
+        W11 := FX * FY;
+
+        A := (C00.alpha * W00 + C10.alpha * W10 + C01.alpha * W01 + C11.alpha * W11) / 257.0;
+        R := (C00.red   * W00 + C10.red   * W10 + C01.red   * W01 + C11.red   * W11) / 257.0;
+        G := (C00.green * W00 + C10.green * W10 + C01.green * W01 + C11.green * W11) / 257.0;
+        B := (C00.blue  * W00 + C10.blue  * W10 + C01.blue  * W01 + C11.blue  * W11) / 257.0;
+
+        AB := Byte(EnsureRange(Round(A), 0, 255));
+        // Premultiplied BGRA required by mpv overlay-add
+        BB := Byte(EnsureRange(Round((B * AB) / 255.0), 0, 255));
+        GB := Byte(EnsureRange(Round((G * AB) / 255.0), 0, 255));
+        RB := Byte(EnsureRange(Round((R * AB) / 255.0), 0, 255));
+
+        OutIdx := ((OffY + DY) * ADestW + (OffX + DX)) * 4;
+        Buf[OutIdx]     := BB;
+        Buf[OutIdx + 1] := GB;
+        Buf[OutIdx + 2] := RB;
+        Buf[OutIdx + 3] := AB;
+      end;
+    end;
+
+    TmpPath := ADestBgra + '.tmp';
+    if FileExists(TmpPath) then SysUtils.DeleteFile(TmpPath);
+    OutF := nil;
+    try
+      try
+        OutF := TFileStream.Create(TmpPath, fmCreate);
+        OutF.WriteBuffer(Buf[0], Length(Buf));
+        FreeAndNil(OutF);
+        if FileExists(ADestBgra) then SysUtils.DeleteFile(ADestBgra);
+        Result := RenameFile(TmpPath, ADestBgra);
+      except
+        FreeAndNil(OutF);
+        if FileExists(TmpPath) then SysUtils.DeleteFile(TmpPath);
+        Result := False;
+      end;
+    finally
+      FreeAndNil(OutF);
+    end;
+  finally
+    Img.Free;
+    Reader.Free;
+  end;
+end;
+
+{ TIptvLogoWorker }
+
+constructor TIptvLogoWorker.Create(AOwner: TIptvLogoCache);
+begin
+  inherited Create(True);
+  FreeOnTerminate := False;
+  FOwner := AOwner;
+  FCancelReq := False;
+  Start;
+end;
+
+procedure TIptvLogoWorker.RequestCancel;
+begin
+  FCancelReq := True;
+  Terminate;
+end;
+
+procedure TIptvLogoWorker.Execute;
+var
+  Req: TIptvLogoReq;
+  Hash, RawImgPath, BgraPath, Key: string;
+  HaveImg, Ok: Boolean;
+begin
+  while (not Terminated) and (not FCancelReq) do
+  begin
+    if not FOwner.PopNextRequest(Req) then
+    begin
+      Sleep(50);
+      Continue;
+    end;
+    if Terminated or FCancelReq then Break;
+
+    Hash := SimpleHash8(Req.Url);
+    RawImgPath := FOwner.FLogoDir + 'logo_' + Hash + '.img';
+    BgraPath := FOwner.FLogoDir + 'logo_' + Hash + '_' + IntToStr(Req.W) + 'x' + IntToStr(Req.H) + '.bgra';
+    Key := Hash + '_' + IntToStr(Req.W) + 'x' + IntToStr(Req.H);
+
+    // Already ready on disk?
+    if IsCacheFresh(BgraPath, LOGO_CACHE_TTL_HOURS) and
+       (GetFileByteSize(BgraPath) = Int64(Req.W) * Req.H * 4) then
+    begin
+      FOwner.MarkReady(Key);
+      Continue;
+    end;
+
+    HaveImg := IsCacheFresh(RawImgPath, LOGO_CACHE_TTL_HOURS) and (GetFileByteSize(RawImgPath) >= 16);
+    if not HaveImg then
+      HaveImg := DownloadUrlToFile(Req.Url, RawImgPath, 8, @FCancelReq);
+    if Terminated or FCancelReq then Break;
+
+    Ok := False;
+    if HaveImg then
+      Ok := ConvertLogoImageToBgraFile(RawImgPath, BgraPath, Req.W, Req.H);
+
+    if Ok then
+      FOwner.MarkReady(Key)
+    else
+      FOwner.MarkFailed(Req.Url);
+  end;
+end;
+
+{ TIptvLogoCache }
+
+constructor TIptvLogoCache.Create;
+begin
+  inherited Create;
+  FLock := TCriticalSection.Create;
+  FFailedUrls := TStringList.Create;
+  FFailedUrls.Sorted := True;
+  FFailedUrls.Duplicates := dupIgnore;
+  FReadyKeys := TStringList.Create;
+  FReadyKeys.Sorted := True;
+  FReadyKeys.Duplicates := dupIgnore;
+  FHasUpdates := False;
+  FLogoDir := GetIptvLogoCacheDir;
+  FWorker := TIptvLogoWorker.Create(Self);
+end;
+
+destructor TIptvLogoCache.Destroy;
+begin
+  if Assigned(FWorker) then
+  begin
+    FWorker.RequestCancel;
+    FWorker.WaitFor;
+    FreeAndNil(FWorker);
+  end;
+  FreeAndNil(FReadyKeys);
+  FreeAndNil(FFailedUrls);
+  FreeAndNil(FLock);
+  inherited Destroy;
+end;
+
+function TIptvLogoCache.PopNextRequest(out AReq: TIptvLogoReq): Boolean;
+var
+  I, LastIdx: Integer;
+begin
+  Result := False;
+  FLock.Enter;
+  try
+    if Length(FQueue) = 0 then Exit;
+    // LIFO so the most recently scrolled/visible channels are fetched first!
+    LastIdx := High(FQueue);
+    AReq := FQueue[LastIdx];
+    SetLength(FQueue, LastIdx);
+    // Avoid unused warning
+    I := LastIdx;
+    if I < 0 then ;
+    Result := True;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TIptvLogoCache.MarkFailed(const AUrl: string);
+begin
+  FLock.Enter;
+  try
+    FFailedUrls.Add(AUrl);
+  finally
+    FLock.Leave;
+  end;
+end;
+
+procedure TIptvLogoCache.MarkReady(const AKey: string);
+begin
+  FLock.Enter;
+  try
+    FReadyKeys.Add(AKey);
+    FHasUpdates := True;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TIptvLogoCache.TryGetLogoBgra(const AUrl: string; AW, AH: Integer; out ABgraPath: string): Boolean;
+var
+  CleanUrl, Hash, Key: string;
+  I, N: Integer;
+begin
+  Result := False;
+  ABgraPath := '';
+  CleanUrl := Trim(AUrl);
+  if (CleanUrl = '') or (not IsRemoteUrl(CleanUrl)) then Exit;
+  if (AW < 8) or (AH < 8) or (AW > 512) or (AH > 512) then Exit;
+
+  Hash := SimpleHash8(CleanUrl);
+  Key := Hash + '_' + IntToStr(AW) + 'x' + IntToStr(AH);
+  ABgraPath := FLogoDir + 'logo_' + Key + '.bgra';
+
+  FLock.Enter;
+  try
+    if FReadyKeys.IndexOf(Key) >= 0 then
+    begin
+      if FileExists(ABgraPath) then Exit(True);
+    end;
+    if FFailedUrls.IndexOf(CleanUrl) >= 0 then Exit(False);
+  finally
+    FLock.Leave;
+  end;
+
+  // Fast disk-cache hit across restarts (7-day TTL)
+  if IsCacheFresh(ABgraPath, LOGO_CACHE_TTL_HOURS) and
+     (GetFileByteSize(ABgraPath) = Int64(AW) * AH * 4) then
+  begin
+    FLock.Enter;
+    try
+      FReadyKeys.Add(Key);
+    finally
+      FLock.Leave;
+    end;
+    Exit(True);
+  end;
+
+  // Enqueue async fetch (deduplicated, capped at 24 pending items)
+  FLock.Enter;
+  try
+    for I := 0 to High(FQueue) do
+      if (FQueue[I].Url = CleanUrl) and (FQueue[I].W = AW) and (FQueue[I].H = AH) then
+        Exit(False);
+    N := Length(FQueue);
+    if N >= 24 then
+    begin
+      for I := 0 to N - 2 do
+        FQueue[I] := FQueue[I + 1];
+      N := 23;
+    end;
+    SetLength(FQueue, N + 1);
+    FQueue[N].Url := CleanUrl;
+    FQueue[N].W := AW;
+    FQueue[N].H := AH;
+  finally
+    FLock.Leave;
+  end;
+end;
+
+function TIptvLogoCache.ConsumeUpdates: Boolean;
+begin
+  FLock.Enter;
+  try
+    Result := FHasUpdates;
+    FHasUpdates := False;
+  finally
+    FLock.Leave;
   end;
 end;
 

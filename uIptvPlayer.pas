@@ -53,6 +53,8 @@ type
     FConfigFile: string;
     FInputMgr: TInputManager;
     FManager: TIptvManager;
+    FLogoCache: TIptvLogoCache;
+    FActiveLogoSig: array[0..31] of string;
     FMpvProc: TProcess;
     FMpvExe: string;
     FSockPath: string;
@@ -84,6 +86,10 @@ type
     FInfoBannerUntilTick: QWord;
     FStreamStatus: string; // 'loading', 'live', 'error'
     FStreamErrText: string;
+    FStreamRetryCount: Integer;
+    FStreamRetryAtTick: QWord;
+    FLastChanSavePending: Boolean;
+    FLastChanSaveAtTick: QWord;
     FLastEventCheckSec: Int64;
     FLastAnnouncedChanIdx: Integer;
     FLastAnnouncedProgStart: Int64;
@@ -136,8 +142,14 @@ type
     procedure CloseIpc;
     procedure SendIpcRaw(const AJsonLine: string);
     procedure SendMpvCommand(const AJsonArgs: string);
+    procedure SendMpvSetStringProp(const APropName, AValue: string);
+    function IsAllowedStreamUrl(const AUrl: string): Boolean;
     procedure PushAssOverlay(AId: Integer; const AAssText: string);
     procedure ClearAssOverlay(AId: Integer);
+    procedure MapVirtualRectToOsd(VX, VY, VW, VH: Integer; out PX, PY, PW, PH: Integer);
+    function SetLogoOverlay(ASlotId, VX, VY, VW, VH: Integer; const ALogoUrl: string): Boolean;
+    procedure RemoveLogoSlot(ASlotId: Integer);
+    procedure ClearLogoSlots(AFromSlot, AToSlot: Integer);
     function WriteColorTempShader(AKelvin: Integer): string;
     procedure SendGlslShaderList(const AShaderPath: string);
     procedure ApplyPictureSettings(ABrightness, AContrast, AColorTemp: Integer; ASendIpc: Boolean);
@@ -150,11 +162,15 @@ type
 
     // Core IPTV actions
     procedure PlaySfx(AKind: TUISoundKind);
-    procedure TuneChannel(AIdx: Integer; AShowInfo: Boolean = True);
+    procedure TuneChannel(AIdx: Integer; AShowInfo: Boolean = True; AIsRetry: Boolean = False);
+    procedure FlushPendingLastChannelSave;
     procedure ZapChannel(ADelta: Integer);
+    procedure PageMoveOverlay(ADir: Integer);
+    procedure ForceRefreshListAndEpg;
     procedure SwitchCountry(ADelta: Integer);
     procedure SwitchProvider(ADelta: Integer);
     procedure RebuildFilteredChannels;
+    procedure SelectInitialFilterForChannel(AChanIdx: Integer);
     function RealIdxFromFiltered(APos: Integer): Integer;
     function FindFilteredPos(ARealIdx: Integer): Integer;
     procedure SetPlatformFilter(const ACode: string; AShowPill: Boolean = True);
@@ -214,12 +230,16 @@ type
 const
   ASS_CANVAS_W = 1920;
   ASS_CANVAS_H = 1080;
+  DEFAULT_MPV_USER_AGENT = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0 Safari/537.36';
   OVL_ID_INFO  = 1;
   OVL_ID_LIST  = 2;
   OVL_ID_GUIDE = 3;
   OVL_ID_PILL  = 4;
   OVL_ID_CTX   = 5;
-  CTX_ITEM_COUNT = 5;
+  LOGO_SLOT_INFO     = 10;
+  LOGO_SLOT_DETAIL   = 11;
+  LOGO_SLOT_ROW_BASE = 12; // 12..20 for 9 visible rows
+  CTX_ITEM_COUNT = 6;
   LIST_VIS_ROWS  = 9;
   GUIDE_VIS_ROWS = 8;
   GUIDE_WINDOW_SEC = 3 * 3600; // 3-hour EPG grid window
@@ -246,6 +266,7 @@ begin
   FConfigFile := AConfigFile;
   FInputMgr := AInputMgr;
   FManager := TIptvManager.Create;
+  FLogoCache := TIptvLogoCache.Create;
   FMpvProc := nil;
   {$IFDEF UNIX}
   FSockFD := -1;
@@ -273,6 +294,10 @@ begin
   FInfoBannerUntilTick := 0;
   FStreamStatus := 'loading';
   FStreamErrText := '';
+  FStreamRetryCount := 0;
+  FStreamRetryAtTick := 0;
+  FLastChanSavePending := False;
+  FLastChanSaveAtTick := 0;
   FLastEventCheckSec := 0;
   FLastAnnouncedChanIdx := -1;
   FLastAnnouncedProgStart := 0;
@@ -329,6 +354,7 @@ begin
     SysUtils.DeleteFile(FInputConfPath);
   if (FColorTempShaderPath <> '') and FileExists(FColorTempShaderPath) then
     SysUtils.DeleteFile(FColorTempShaderPath);
+  FreeAndNil(FLogoCache);
   FreeAndNil(FManager);
   inherited Destroy;
 end;
@@ -513,7 +539,7 @@ begin
   FMpvProc.Parameters.Add('--input-vo-keyboard=yes');
   FMpvProc.Parameters.Add('--input-conf=' + FInputConfPath);
   FMpvProc.Parameters.Add('--input-ipc-server=' + FSockPath);
-  FMpvProc.Parameters.Add('--user-agent=Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/128.0 Safari/537.36');
+  FMpvProc.Parameters.Add('--user-agent=' + DEFAULT_MPV_USER_AGENT);
 
   if Assigned(FConfig) then
   begin
@@ -670,7 +696,7 @@ begin
   SendIpcRaw('{"command":[' + AJsonArgs + '],"request_id":' + IntToStr(FReqId) + '}');
 end;
 
-procedure TIptvSession.PushAssOverlay(AId: Integer; const AAssText: string);
+procedure TIptvSession.SendMpvSetStringProp(const APropName, AValue: string);
 var
   Obj: TJSONObject;
   CmdArr: TJSONArray;
@@ -679,10 +705,54 @@ begin
   Obj := TJSONObject.Create;
   try
     CmdArr := TJSONArray.Create;
+    CmdArr.Add('set_property');
+    CmdArr.Add(APropName);
+    CmdArr.Add(AValue);
+    Obj.Add('command', CmdArr);
+    Inc(FReqId);
+    Obj.Add('request_id', FReqId);
+    SendIpcRaw(Obj.AsJSON);
+  finally
+    Obj.Free;
+  end;
+end;
+
+function TIptvSession.IsAllowedStreamUrl(const AUrl: string): Boolean;
+var
+  LowUrl: string;
+begin
+  LowUrl := LowerCase(Trim(AUrl));
+  if LowUrl = '' then Exit(False);
+  Result :=
+    (Pos('http://', LowUrl) = 1) or
+    (Pos('https://', LowUrl) = 1) or
+    (Pos('rtsp://', LowUrl) = 1) or
+    (Pos('rtsps://', LowUrl) = 1) or
+    (Pos('rtmp://', LowUrl) = 1) or
+    (Pos('rtmps://', LowUrl) = 1) or
+    (Pos('rtp://', LowUrl) = 1) or
+    (Pos('udp://', LowUrl) = 1) or
+    (Pos('mms://', LowUrl) = 1) or
+    (Pos('mmsh://', LowUrl) = 1);
+end;
+
+procedure TIptvSession.PushAssOverlay(AId: Integer; const AAssText: string);
+var
+  Obj: TJSONObject;
+  CmdArr: TJSONArray;
+  CleanAss: string;
+begin
+  if not FIpcConnected then Exit;
+  // Strip Windows CR (#13) from TStringList.Text: libass splits on LF (#10) and renders
+  // trailing #13 after vector tags as stray .notdef boxes while shifting vector baselines!
+  CleanAss := StringReplace(AAssText, #13, '', [rfReplaceAll]);
+  Obj := TJSONObject.Create;
+  try
+    CmdArr := TJSONArray.Create;
     CmdArr.Add('osd-overlay');
     CmdArr.Add(AId);
     CmdArr.Add('ass-events');
-    CmdArr.Add(AAssText);
+    CmdArr.Add(CleanAss);
     CmdArr.Add(ASS_CANVAS_W);
     CmdArr.Add(ASS_CANVAS_H);
     Obj.Add('command', CmdArr);
@@ -698,6 +768,95 @@ procedure TIptvSession.ClearAssOverlay(AId: Integer);
 begin
   if not FIpcConnected then Exit;
   SendMpvCommand('"osd-overlay",' + IntToStr(AId) + ',"none","",0,0');
+  if AId = OVL_ID_INFO then
+    RemoveLogoSlot(LOGO_SLOT_INFO)
+  else if AId = OVL_ID_LIST then
+    ClearLogoSlots(LOGO_SLOT_DETAIL, LOGO_SLOT_ROW_BASE + LIST_VIS_ROWS - 1);
+end;
+
+procedure TIptvSession.MapVirtualRectToOsd(VX, VY, VW, VH: Integer; out PX, PY, PW, PH: Integer);
+var
+  Scale: Double;
+  OffX, OffY, W, H: Integer;
+begin
+  W := FOsdW;
+  H := FOsdH;
+  if W <= 0 then W := ASS_CANVAS_W;
+  if H <= 0 then H := ASS_CANVAS_H;
+  Scale := Math.Min(W / Double(ASS_CANVAS_W), H / Double(ASS_CANVAS_H));
+  OffX := Round((W - ASS_CANVAS_W * Scale) * 0.5);
+  OffY := Round((H - ASS_CANVAS_H * Scale) * 0.5);
+  PX := OffX + Round(VX * Scale);
+  PY := OffY + Round(VY * Scale);
+  PW := Math.Max(16, Round(VW * Scale));
+  PH := Math.Max(12, Round(VH * Scale));
+end;
+
+procedure TIptvSession.RemoveLogoSlot(ASlotId: Integer);
+begin
+  if (ASlotId < 0) or (ASlotId > High(FActiveLogoSig)) then Exit;
+  if FActiveLogoSig[ASlotId] = '' then Exit;
+  FActiveLogoSig[ASlotId] := '';
+  if FIpcConnected then
+    SendMpvCommand('"overlay-remove",' + IntToStr(ASlotId));
+end;
+
+procedure TIptvSession.ClearLogoSlots(AFromSlot, AToSlot: Integer);
+var
+  S: Integer;
+begin
+  for S := AFromSlot to AToSlot do
+    RemoveLogoSlot(S);
+end;
+
+function TIptvSession.SetLogoOverlay(ASlotId, VX, VY, VW, VH: Integer; const ALogoUrl: string): Boolean;
+var
+  PX, PY, PW, PH: Integer;
+  BgraPath, Sig: string;
+  Obj: TJSONObject;
+  CmdArr: TJSONArray;
+begin
+  Result := False;
+  if (ASlotId < 0) or (ASlotId > High(FActiveLogoSig)) then Exit;
+  if (not FIpcConnected) or (not Assigned(FLogoCache)) or (Trim(ALogoUrl) = '') then
+  begin
+    RemoveLogoSlot(ASlotId);
+    Exit;
+  end;
+
+  MapVirtualRectToOsd(VX, VY, VW, VH, PX, PY, PW, PH);
+  if not FLogoCache.TryGetLogoBgra(ALogoUrl, PW, PH, BgraPath) then
+  begin
+    RemoveLogoSlot(ASlotId);
+    Exit;
+  end;
+
+  Sig := BgraPath + '@' + IntToStr(PX) + ',' + IntToStr(PY) + ',' + IntToStr(PW) + 'x' + IntToStr(PH);
+  if FActiveLogoSig[ASlotId] = Sig then
+    Exit(True);
+
+  Obj := TJSONObject.Create;
+  try
+    CmdArr := TJSONArray.Create;
+    CmdArr.Add('overlay-add');
+    CmdArr.Add(ASlotId);
+    CmdArr.Add(PX);
+    CmdArr.Add(PY);
+    CmdArr.Add(BgraPath);
+    CmdArr.Add(0);
+    CmdArr.Add('bgra');
+    CmdArr.Add(PW);
+    CmdArr.Add(PH);
+    CmdArr.Add(PW * 4);
+    Obj.Add('command', CmdArr);
+    Inc(FReqId);
+    Obj.Add('request_id', FReqId);
+    SendIpcRaw(Obj.AsJSON);
+    FActiveLogoSig[ASlotId] := Sig;
+    Result := True;
+  finally
+    Obj.Free;
+  end;
 end;
 
 function TIptvSession.WriteColorTempShader(AKelvin: Integer): string;
@@ -955,6 +1114,8 @@ begin
     end
     else if (EvName = 'file-loaded') or (EvName = 'playback-restart') then
     begin
+      FStreamRetryCount := 0;
+      FStreamRetryAtTick := 0;
       if FStreamStatus <> 'live' then
       begin
         FStreamStatus := 'live';
@@ -967,10 +1128,22 @@ begin
       ReasonStr := Obj.Get('reason', '');
       if ReasonStr = 'error' then
       begin
-        FStreamStatus := 'error';
         FStreamErrText := Obj.Get('file_error', 'stream unavailable');
-        ShowInfoBannerTimed(8000);
-        FDirtyInfo := True;
+        if (FStreamRetryCount < 1) and (FCurrentChanIdx >= 0) then
+        begin
+          Inc(FStreamRetryCount);
+          FStreamStatus := 'loading';
+          FStreamRetryAtTick := GetTickCount64 + 1500;
+          ShowStatusPill(I18n.T('iptv.retrying'), 1800);
+          FDirtyInfo := True;
+        end
+        else
+        begin
+          FStreamRetryAtTick := 0;
+          FStreamStatus := 'error';
+          ShowInfoBannerTimed(9000);
+          FDirtyInfo := True;
+        end;
       end;
     end
     else if EvName = 'property-change' then
@@ -986,8 +1159,15 @@ begin
       else if (PropName = 'osd-dimensions') and (DataNode is TJSONObject) then
       begin
         SubObj := TJSONObject(DataNode);
-        if SubObj.Get('w', 0) > 0 then FOsdW := SubObj.Get('w', 1920);
-        if SubObj.Get('h', 0) > 0 then FOsdH := SubObj.Get('h', 1080);
+        if (SubObj.Get('w', 0) > 0) and (SubObj.Get('h', 0) > 0) and
+           ((SubObj.Get('w', 0) <> FOsdW) or (SubObj.Get('h', 0) <> FOsdH)) then
+        begin
+          FOsdW := SubObj.Get('w', 1920);
+          FOsdH := SubObj.Get('h', 1080);
+          ClearLogoSlots(LOGO_SLOT_INFO, LOGO_SLOT_ROW_BASE + LIST_VIS_ROWS - 1);
+          if FInfoBannerVisible then FDirtyInfo := True;
+          if FOverlayMode = iomChannelList then FDirtyList := True;
+        end;
       end;
     end
     else if EvName = 'shutdown' then
@@ -1005,8 +1185,14 @@ begin
   else if AKeyName = 'right' then HandleNavAction(Self, naRight)
   else if AKeyName = 'confirm' then HandleNavAction(Self, naConfirm)
   else if AKeyName = 'back' then HandleNavAction(Self, naBack)
-  else if AKeyName = 'ch_up' then ZapChannel(-1)
-  else if AKeyName = 'ch_down' then ZapChannel(1)
+  else if AKeyName = 'ch_up' then
+  begin
+    if FOverlayMode <> iomNone then PageMoveOverlay(-1) else ZapChannel(-1);
+  end
+  else if AKeyName = 'ch_down' then
+  begin
+    if FOverlayMode <> iomNone then PageMoveOverlay(1) else ZapChannel(1);
+  end
   else if AKeyName = 'info' then
   begin
     if FOverlayMode <> iomNone then
@@ -1033,13 +1219,7 @@ begin
   else if AKeyName = 'fav_toggle' then ToggleSelectedFavorite
   else if AKeyName = 'quick_panel' then OpenLiveTvQuickPanel
   else if AKeyName = 'refresh' then
-  begin
-    ShowStatusPill(I18n.T('iptv.refreshing'), 3000);
-    FManager.LoadSource(FManager.CountryCode, FManager.ProviderCode, FActiveIncludeFast,
-      FActiveCustomPlaylist, FActiveCustomEpg, True);
-    FDirtyList := True;
-    FDirtyGuide := True;
-  end
+    ForceRefreshListAndEpg
   else if AKeyName = 'mute' then ToggleMpvMute
   else if AKeyName = 'vol_up' then AdjustMpvVolume(5)
   else if AKeyName = 'vol_down' then AdjustMpvVolume(-5)
@@ -1071,8 +1251,8 @@ begin
     end;
     if FOverlayMode = iomChannelList then CtxX0 := 540 else CtxX0 := 640;
     CtxX1 := CtxX0 + 640;
-    CtxY0 := 280;
-    if (VX < CtxX0) or (VX > CtxX1) or (VY < CtxY0) or (VY > CtxY0 + 506) then
+    CtxY0 := 246;
+    if (VX < CtxX0) or (VX > CtxX1) or (VY < CtxY0) or (VY > CtxY0 + 574) then
     begin
       CloseContextMenu;
       Exit;
@@ -1250,14 +1430,14 @@ begin
   end;
 end;
 
-procedure TIptvSession.TuneChannel(AIdx: Integer; AShowInfo: Boolean = True);
+procedure TIptvSession.TuneChannel(AIdx: Integer; AShowInfo: Boolean = True; AIsRetry: Boolean = False);
 var
   Ch: TIptvChannel;
   NowProg, NextProg: TIptvProgramme;
   HasNow, HasNext: Boolean;
   Obj: TJSONObject;
   CmdArr: TJSONArray;
-  OptObj: TJSONObject;
+  EffUA: string;
 begin
   if (AIdx < 0) or (AIdx >= FManager.ChannelCount) then Exit;
   FCurrentChanIdx := AIdx;
@@ -1265,31 +1445,39 @@ begin
   FGuideRowIdx := FindFilteredPos(AIdx);
   Ch := FManager.GetChannel(AIdx);
 
-  // Persist last watched channel & country immediately
-  if Assigned(FConfig) then
+  if not AIsRetry then
+  begin
+    FStreamRetryCount := 0;
+    FStreamRetryAtTick := 0;
+  end;
+
+  // Debounced persistence of last watched channel (avoids disk thrash during fast zapping)
+  if Assigned(FConfig) and (FConfig.Settings.IptvLastChannelId <> Ch.Id) then
   begin
     FConfig.Settings.IptvLastChannelId := Ch.Id;
-    FConfig.SaveToFile(FConfigFile);
+    FLastChanSavePending := True;
+    FLastChanSaveAtTick := GetTickCount64 + 2500;
+  end;
+
+  if not IsAllowedStreamUrl(Ch.StreamUrl) then
+  begin
+    FStreamStatus := 'error';
+    FStreamErrText := 'Unsupported stream URL scheme';
+    if AShowInfo then ShowInfoBannerTimed(6500);
+    FDirtyInfo := True;
+    Exit;
   end;
 
   FStreamStatus := 'loading';
   FStreamErrText := '';
 
-  // Apply per-channel UA / Referer if specified, then loadfile replace
-  if Ch.UserAgent <> '' then
-  begin
-    Obj := TJSONObject.Create;
-    try
-      CmdArr := TJSONArray.Create;
-      CmdArr.Add('set_property');
-      CmdArr.Add('user-agent');
-      CmdArr.Add(Ch.UserAgent);
-      Obj.Add('command', CmdArr);
-      SendIpcRaw(Obj.AsJSON);
-    finally
-      Obj.Free;
-    end;
-  end;
+  // Always reset/apply per-channel User-Agent & Referrer via set_property so:
+  // 1) custom UA/referrer never leaks to subsequent channels
+  // 2) loadfile stays 3-arg compatible across both mpv <0.38 and mpv >=0.38 (where 4th arg is index)
+  EffUA := Trim(Ch.UserAgent);
+  if EffUA = '' then EffUA := DEFAULT_MPV_USER_AGENT;
+  SendMpvSetStringProp('user-agent', EffUA);
+  SendMpvSetStringProp('referrer', Trim(Ch.Referer));
 
   Obj := TJSONObject.Create;
   try
@@ -1297,12 +1485,6 @@ begin
     CmdArr.Add('loadfile');
     CmdArr.Add(Ch.StreamUrl);
     CmdArr.Add('replace');
-    if Ch.Referer <> '' then
-    begin
-      OptObj := TJSONObject.Create;
-      OptObj.Add('referrer', Ch.Referer);
-      CmdArr.Add(OptObj);
-    end;
     Obj.Add('command', CmdArr);
     Inc(FReqId);
     Obj.Add('request_id', FReqId);
@@ -1323,10 +1505,94 @@ begin
   if FOverlayMode = iomFullGuide then FDirtyGuide := True;
 end;
 
+procedure TIptvSession.FlushPendingLastChannelSave;
+begin
+  if FLastChanSavePending and Assigned(FConfig) and (FConfigFile <> '') then
+  begin
+    FLastChanSavePending := False;
+    FLastChanSaveAtTick := 0;
+    FConfig.SaveToFile(FConfigFile);
+  end;
+end;
+
+procedure TIptvSession.PageMoveOverlay(ADir: Integer);
+var
+  Cnt, Step: Integer;
+begin
+  Cnt := Length(FFilteredIndices);
+  if Cnt <= 0 then Exit;
+  if FOverlayMode = iomChannelList then
+  begin
+    Step := LIST_VIS_ROWS;
+    if ADir < 0 then
+    begin
+      FListCursorIdx := Max(0, FListCursorIdx - Step);
+      FListScrollTop := Max(0, FListScrollTop - Step);
+      if FListCursorIdx < FListScrollTop then FListScrollTop := FListCursorIdx;
+    end
+    else
+    begin
+      FListCursorIdx := Min(Cnt - 1, FListCursorIdx + Step);
+      if FListCursorIdx >= FListScrollTop + LIST_VIS_ROWS then
+        FListScrollTop := Max(0, Min(Cnt - LIST_VIS_ROWS, FListCursorIdx - LIST_VIS_ROWS + 1));
+    end;
+    PlaySfx(uskNav);
+    FDirtyList := True;
+  end
+  else if FOverlayMode = iomFullGuide then
+  begin
+    Step := GUIDE_VIS_ROWS;
+    if ADir < 0 then
+    begin
+      FGuideRowIdx := Max(0, FGuideRowIdx - Step);
+      FGuideScrollTop := Max(0, FGuideScrollTop - Step);
+      if FGuideRowIdx < FGuideScrollTop then FGuideScrollTop := FGuideRowIdx;
+    end
+    else
+    begin
+      FGuideRowIdx := Min(Cnt - 1, FGuideRowIdx + Step);
+      if FGuideRowIdx >= FGuideScrollTop + GUIDE_VIS_ROWS then
+        FGuideScrollTop := Max(0, Min(Cnt - GUIDE_VIS_ROWS, FGuideRowIdx - GUIDE_VIS_ROWS + 1));
+    end;
+    AlignGuideSelection;
+    PlaySfx(uskNav);
+    FDirtyGuide := True;
+  end;
+end;
+
+procedure TIptvSession.ForceRefreshListAndEpg;
+begin
+  PlaySfx(uskSelect);
+  ShowStatusPill(I18n.T('iptv.refreshing'), 3200);
+  FManager.LoadSource(FManager.CountryCode, FManager.ProviderCode, FActiveIncludeFast,
+    FActiveCustomPlaylist, FActiveCustomEpg, True);
+  if FOverlayMode = iomChannelList then FDirtyList := True;
+  if FOverlayMode = iomFullGuide then FDirtyGuide := True;
+end;
+
 procedure TIptvSession.ZapChannel(ADelta: Integer);
 var
-  Cnt, NextIdx: Integer;
+  Cnt, CurPos, NextPos, NextIdx: Integer;
 begin
+  Cnt := Length(FFilteredIndices);
+  if Cnt > 0 then
+  begin
+    CurPos := FindFilteredPos(FCurrentChanIdx);
+    if RealIdxFromFiltered(CurPos) <> FCurrentChanIdx then
+    begin
+      if ADelta >= 0 then NextPos := 0 else NextPos := Cnt - 1;
+    end
+    else
+      NextPos := ((CurPos + ADelta) mod Cnt + Cnt) mod Cnt;
+    NextIdx := RealIdxFromFiltered(NextPos);
+    if NextIdx >= 0 then
+    begin
+      PlaySfx(uskNav);
+      TuneChannel(NextIdx, True);
+      Exit;
+    end;
+  end;
+
   Cnt := FManager.ChannelCount;
   if Cnt <= 0 then Exit;
   if FCurrentChanIdx < 0 then NextIdx := 0
@@ -1515,6 +1781,23 @@ begin
   if FGuideScrollTop > FGuideRowIdx then FGuideScrollTop := FGuideRowIdx;
 end;
 
+procedure TIptvSession.SelectInitialFilterForChannel(AChanIdx: Integer);
+var
+  Ch: TIptvChannel;
+begin
+  if (AChanIdx >= 0) and (AChanIdx < FManager.ChannelCount) and Assigned(FConfig) then
+  begin
+    Ch := FManager.GetChannel(AChanIdx);
+    if FConfig.IsIptvFavorite(Ch.Id) then
+      FFilterPlatform := 'fav'
+    else
+      FFilterPlatform := '';
+  end
+  else
+    FFilterPlatform := '';
+  RebuildFilteredChannels;
+end;
+
 function TIptvSession.RealIdxFromFiltered(APos: Integer): Integer;
 begin
   if (APos >= 0) and (APos <= High(FFilteredIndices)) then
@@ -1673,6 +1956,11 @@ begin
         FDirtyCtx := True;
       end;
     4:
+      begin
+        CloseContextMenu;
+        ForceRefreshListAndEpg;
+      end;
+    5:
       begin
         CloseContextMenu;
         OpenLiveTvQuickPanel;
@@ -2033,7 +2321,7 @@ begin
     naPrevTab:
       begin
         if FOverlayMode <> iomNone then
-          CyclePlatformFilter(-1, False)
+          PageMoveOverlay(-1)
         else
           ZapChannel(-1);
         Exit;
@@ -2041,7 +2329,7 @@ begin
     naNextTab:
       begin
         if FOverlayMode <> iomNone then
-          CyclePlatformFilter(1, False)
+          PageMoveOverlay(1)
         else
           ZapChannel(1);
         Exit;
@@ -2217,7 +2505,15 @@ begin
   case aAction of
     naUp:    ZapChannel(-1);
     naDown:  ZapChannel(1);
-    naRight, naConfirm: OpenChannelList;
+    naRight: OpenChannelList;
+    naConfirm:
+      if (FStreamStatus = 'error') and FInfoBannerVisible and (FCurrentChanIdx >= 0) then
+      begin
+        PlaySfx(uskSelect);
+        TuneChannel(FCurrentChanIdx, True, False);
+      end
+      else
+        OpenChannelList;
     naLeft:  ToggleInfoBanner;
     naBack:
       if FInfoBannerVisible then
@@ -2310,10 +2606,10 @@ begin
        X0, Y0, X0, Y0, X0 + R, Y0]
     );
 
-  Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + FillBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path + '{\p0}';
+  Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + FillBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path;
   if (BorderBGR <> '') and (BorderW > 0) then
     Result := Result + #10 +
-      '{\an7\pos(0,0)\bord' + IntToStr(BorderW) + '\shad0\1a&HFF&\3c&H' + BorderBGR + '&\3a&H' + BorderAlphaHex + '&\p1}' + Path + '{\p0}';
+      '{\an7\pos(0,0)\bord' + IntToStr(BorderW) + '\shad0\1a&HFF&\3c&H' + BorderBGR + '&\3a&H' + BorderAlphaHex + '&\p1}' + Path;
 end;
 
 function TIptvSession.AssTri(CX, CY, HalfW, HalfH: Integer; PointRight: Boolean; const FillBGR: string;
@@ -2325,7 +2621,7 @@ begin
     Path := Format('m %d %d l %d %d %d %d', [CX - HalfW, CY - HalfH, CX + HalfW, CY, CX - HalfW, CY + HalfH])
   else
     Path := Format('m %d %d l %d %d %d %d', [CX + HalfW, CY - HalfH, CX - HalfW, CY, CX + HalfW, CY + HalfH]);
-  Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + FillBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path + '{\p0}';
+  Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + FillBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path;
 end;
 
 function TIptvSession.AssStar(CX, CY, OuterR: Integer; Filled: Boolean; const ColorBGR: string;
@@ -2350,9 +2646,9 @@ begin
       Path := Path + Format(' %d %d', [PX, PY]);
   end;
   if Filled then
-    Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + ColorBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path + '{\p0}'
+    Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + ColorBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path
   else
-    Result := '{\an7\pos(0,0)\bord1\shad0\1a&HFF&\3c&H' + ColorBGR + '&\3a&H' + AlphaHex + '&\p1}' + Path + '{\p0}';
+    Result := '{\an7\pos(0,0)\bord1\shad0\1a&HFF&\3c&H' + ColorBGR + '&\3a&H' + AlphaHex + '&\p1}' + Path;
 end;
 
 function TIptvSession.AssDot(CX, CY, Rad: Integer; const FillBGR: string; const AlphaHex: string = '00'): string;
@@ -2418,8 +2714,11 @@ begin
       SL.Add(AssBox(84, 848, 166, 900, TileRadius(10), Acc, '10'));
       SL.Add(AssText(125, 874, 5, 32, True, '080A10', Format('%.2d', [Ch.Number])));
 
-      // Channel name
-      SL.Add(AssText(186, 850, 7, 40, True, 'FFFFFF', TruncStr(Ch.Name, 32)));
+      // Async channel logo (mpv overlay-add) + Channel name
+      if SetLogoOverlay(LOGO_SLOT_INFO, 180, 848, 76, 48, Ch.LogoUrl) then
+        SL.Add(AssText(270, 850, 7, 40, True, 'FFFFFF', TruncStr(Ch.Name, 29)))
+      else
+        SL.Add(AssText(186, 850, 7, 40, True, 'FFFFFF', TruncStr(Ch.Name, 32)));
 
       // Provider + Country pill
       SL.Add(AssBox(1330, 852, 1656, 894, TileRadius(8), '2A2018', '20', '7A7171', 1, '40'));
@@ -2495,6 +2794,7 @@ begin
     end
     else
     begin
+      RemoveLogoSlot(LOGO_SLOT_INFO);
       if FManager.LoadingM3u then
         SL.Add(AssText(960, 935, 5, 34, True, 'FFFFFF', I18n.Fmt('iptv.loadingCountry', ['country', GetIptvCountryLabel(FManager.CountryCode)])))
       else if FManager.LastError <> '' then
@@ -2595,6 +2895,7 @@ begin
 
     if Cnt = 0 then
     begin
+      ClearLogoSlots(LOGO_SLOT_DETAIL, LOGO_SLOT_ROW_BASE + LIST_VIS_ROWS - 1);
       if FManager.LoadingM3u then
         SL.Add(AssText(1568, 460, 5, 28, True, 'FFFFFF', I18n.T('iptv.loading')))
       else if FManager.LastError <> '' then
@@ -2614,9 +2915,17 @@ begin
       for Slot := 0 to LIST_VIS_ROWS - 1 do
       begin
         I := FListScrollTop + Slot;
-        if I >= Cnt then Break;
+        if I >= Cnt then
+        begin
+          RemoveLogoSlot(LOGO_SLOT_ROW_BASE + Slot);
+          Continue;
+        end;
         RealIdx := RealIdxFromFiltered(I);
-        if RealIdx < 0 then Continue;
+        if RealIdx < 0 then
+        begin
+          RemoveLogoSlot(LOGO_SLOT_ROW_BASE + Slot);
+          Continue;
+        end;
         Ch := FManager.GetChannel(RealIdx);
         FManager.GetNowAndNext(RealIdx, NowUtc, NowProg, HasNow, NextProg, HasNext);
         RowY := 176 + Slot * 68;
@@ -2634,8 +2943,12 @@ begin
         else
           SL.Add(AssText(1274, RowY + 10, 7, 20, True, '989088', Format('%.2d', [Ch.Number])));
 
-        // Channel name (+ golden vector Favorite star indicator on right edge of row)
-        SL.Add(AssText(1316, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 28)));
+        // Async channel logo + Channel name (+ golden vector Favorite star indicator on right edge of row)
+        if SetLogoOverlay(LOGO_SLOT_ROW_BASE + Slot, 1312, RowY + 13, 44, 34, Ch.LogoUrl) then
+          CX0 := 1366
+        else
+          CX0 := 1316;
+        SL.Add(AssText(CX0, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 25)));
         if Assigned(FConfig) and FConfig.IsIptvFavorite(Ch.Id) then
           SL.Add(AssStar(1846, RowY + 20, 11, True, '24BFFA'))
         else if I = FListCursorIdx then
@@ -2644,8 +2957,8 @@ begin
         // Current EPG programme line + mini progress bar
         if HasNow then
         begin
-          SubLine := FormatLocalTimeHHMM(NowProg.StartUtc) + '  ' + TruncStr(NowProg.Title, 34);
-          SL.Add(AssText(1316, RowY + 35, 7, 18, False, 'D4C8BC', SubLine));
+          SubLine := FormatLocalTimeHHMM(NowProg.StartUtc) + '  ' + TruncStr(NowProg.Title, 31);
+          SL.Add(AssText(CX0, RowY + 35, 7, 18, False, 'D4C8BC', SubLine));
 
           BarX0 := 1770;
           BarX1 := 1852;
@@ -2660,7 +2973,7 @@ begin
         else
         begin
           if Ch.GroupTitle <> '' then SubLine := Ch.GroupTitle else SubLine := I18n.T('iptv.liveBroadcast');
-          SL.Add(AssText(1316, RowY + 35, 7, 17, False, '8E867E', TruncStr(SubLine, 36)));
+          SL.Add(AssText(CX0, RowY + 35, 7, 17, False, '8E867E', TruncStr(SubLine, 33)));
         end;
       end;
 
@@ -2678,6 +2991,7 @@ begin
       Ch := FManager.GetChannel(RealIdx);
       FManager.GetNowAndNext(RealIdx, NowUtc, NowProg, HasNow, NextProg, HasNext);
       SL.Add(AssBox(1260, 798, 1876, 1014, TileRadius(12), '201610', '18', '5A4E44', 1, '35'));
+      SetLogoOverlay(LOGO_SLOT_DETAIL, 1786, 808, 76, 46, Ch.LogoUrl);
 
       if HasNow then
       begin
@@ -2944,8 +3258,8 @@ begin
   // Position left of Channel List when Channel List is open so changes remain visible live
   if FOverlayMode = iomChannelList then X0 := 540 else X0 := 640;
   X1 := X0 + 640;
-  Y0 := 280;
-  Y1 := Y0 + 506;
+  Y0 := 246;
+  Y1 := Y0 + 574;
 
   TargetReal := GetContextTargetRealIdx;
   IsFav := False;
@@ -3013,6 +3327,8 @@ begin
             RowVal := '<  ' + TruncStr(CountryDisp, 16) + '  >';
           end;
         4:
+          RowLbl := I18n.T('iptv.ctxRefresh');
+        5:
           RowLbl := I18n.T('iptv.ctxQuickPanel');
       end;
 
@@ -3133,8 +3449,9 @@ end;
 procedure TIptvSession.OnTickTimer(Sender: TObject);
 var
   NowTick: QWord;
-  CurMin, TuneIdx: Integer;
+  CurMin, TuneIdx, ReIdx, CurReal: Integer;
   DataUpdated: Boolean;
+  PlayingChanId, CursorChanId: string;
 begin
   if not FRunning then Exit;
 
@@ -3160,6 +3477,7 @@ begin
         if Assigned(FConfig) then
           TuneIdx := FManager.FindChannelIndexById(FConfig.Settings.IptvLastChannelId);
         if TuneIdx < 0 then TuneIdx := 0;
+        SelectInitialFilterForChannel(TuneIdx);
         TuneChannel(TuneIdx, True);
       end
       else
@@ -3172,11 +3490,51 @@ begin
 
   PumpIpcMessages;
 
-  // Check background M3U / EPG download completion
+  // Check background M3U / EPG download completion (preserve playing/selected channel IDs across re-indexing)
+  PlayingChanId := '';
+  if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
+    PlayingChanId := FManager.GetChannel(FCurrentChanIdx).Id;
+  CursorChanId := '';
+  if FOverlayMode = iomChannelList then
+  begin
+    CurReal := RealIdxFromFiltered(FListCursorIdx);
+    if (CurReal >= 0) and (CurReal < FManager.ChannelCount) then
+      CursorChanId := FManager.GetChannel(CurReal).Id;
+  end
+  else if FOverlayMode = iomFullGuide then
+  begin
+    CurReal := RealIdxFromFiltered(FGuideRowIdx);
+    if (CurReal >= 0) and (CurReal < FManager.ChannelCount) then
+      CursorChanId := FManager.GetChannel(CurReal).Id;
+  end;
+
   DataUpdated := FManager.PollFetchCompletion;
   if DataUpdated then
   begin
+    if (not FPendingInitialTune) and (PlayingChanId <> '') then
+    begin
+      ReIdx := FManager.FindChannelIndexById(PlayingChanId);
+      if ReIdx >= 0 then
+      begin
+        FCurrentChanIdx := ReIdx;
+        if FLastAnnouncedChanIdx >= 0 then
+          FLastAnnouncedChanIdx := ReIdx;
+      end
+      else if FCurrentChanIdx >= FManager.ChannelCount then
+        FCurrentChanIdx := FManager.ChannelCount - 1;
+    end;
     RebuildFilteredChannels;
+    if (CursorChanId <> '') then
+    begin
+      ReIdx := FManager.FindChannelIndexById(CursorChanId);
+      if ReIdx >= 0 then
+      begin
+        if FOverlayMode = iomChannelList then
+          FListCursorIdx := FindFilteredPos(ReIdx)
+        else if FOverlayMode = iomFullGuide then
+          FGuideRowIdx := FindFilteredPos(ReIdx);
+      end;
+    end;
     if FManager.LastNotice <> '' then
       ShowStatusPill(FManager.LastNotice, 4000);
     if FPendingInitialTune and (FManager.ChannelCount > 0) then
@@ -3186,6 +3544,7 @@ begin
       if Assigned(FConfig) then
         TuneIdx := FManager.FindChannelIndexById(FConfig.Settings.IptvLastChannelId);
       if TuneIdx < 0 then TuneIdx := 0;
+      SelectInitialFilterForChannel(TuneIdx);
       TuneChannel(TuneIdx, FOverlayMode = iomNone);
     end;
     FDirtyInfo := True;
@@ -3199,6 +3558,25 @@ begin
   end;
 
   NowTick := GetTickCount64;
+
+  // Flush debounced last-channel save after user settles on a channel
+  if FLastChanSavePending and (NowTick >= FLastChanSaveAtTick) then
+    FlushPendingLastChannelSave;
+
+  // Check async channel logo downloads completed -> refresh visible overlays smoothly
+  if Assigned(FLogoCache) and FLogoCache.ConsumeUpdates then
+  begin
+    if FInfoBannerVisible and (FOverlayMode = iomNone) then FDirtyInfo := True;
+    if FOverlayMode = iomChannelList then FDirtyList := True;
+  end;
+
+  // Execute automatic single retry on transient stream failure
+  if (FStreamRetryAtTick > 0) and (NowTick >= FStreamRetryAtTick) then
+  begin
+    FStreamRetryAtTick := 0;
+    if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
+      TuneChannel(FCurrentChanIdx, False, True);
+  end;
 
   // Commit numeric channel zap after short pause
   if (FDigitBuf <> '') and (NowTick >= FDigitExpireTick) then
@@ -3315,6 +3693,7 @@ begin
     end;
     Result := True;
   finally
+    FlushPendingLastChannelSave;
     if Assigned(FTickTimer) then
     begin
       FTickTimer.Enabled := False;

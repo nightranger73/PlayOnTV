@@ -14,11 +14,11 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - Smartphone or another PC through local network via web
 
 ## Features
-- **Built-in Live TV / IPTV Player (with EPG & FAST Channels)**: Watch free Live TV directly inside PlayOnTV with translucent fullscreen overlays (**Bottom Programme Info Banner** auto-shown on zap and next show, **Collapsible Right-Side Channel List + EPG**, and **Fullscreen Multi-Channel TV Guide**). Supports **Free-TV**, **iptv-org**, **combined mode** with automatic fallback, **custom M3U/M3U8 playlists** (local file or remote URL + custom/auto XMLTV EPG), automatic inclusion of **Pluto TV**, **Samsung TV Plus**, and **Rakuten TV** regional streams with instant platform filtering (`All` · `TV` · `Pluto` · `Samsung` · `Rakuten`), and configurable **Live TV tiles** anywhere in your grid.
+- **Built-in Live TV / IPTV Player (with EPG, Channel Logos, Favorites & Picture Controls)**: Watch free Live TV directly inside PlayOnTV with translucent fullscreen overlays (**Bottom Programme Info Banner** auto-shown on zap and next show, **Collapsible Right-Side Channel List + EPG**, **Live TV Context Menu**, and **Fullscreen Multi-Channel TV Guide**), asynchronous cached **channel logos**, **Favorite Channels** (auto-selected on launch when resuming a favorite), and live **TV Picture Controls** (**Brightness**, **Contrast**, **Color Temperature**) in the Quick Menu. Supports **Free-TV**, **iptv-org**, **combined mode** with automatic fallback, **custom M3U/M3U8 playlists** (local file or remote URL + custom/auto XMLTV EPG), regional **Pluto TV**, **Samsung TV Plus**, and **Rakuten TV** streams (`★ Fav` · `All` · `TV` · `Pluto` · `Samsung` · `Rakuten`), and configurable **Live TV tiles** anywhere in your grid.
 - **3 grid layouts** (Bento, Android TV, Side Rail) with customizable **Rounded or Square tile corners** and an automatic **Favorites & Recent** category tab
 - **Apps, Games, PWAs and Live TV** presented as resizable tiles (`1x1`, `2x1`, `1x2`, `2x2`) with customizable cover artwork (built-in **Cover Studio** with online image search)
 - **Built-in Mouse Emulation & 10-Foot Virtual Keyboard** (control PWAs and desktop apps via TV remote or gamepad with zero external tools)
-- **Quick Menu Overlay** to switch audio outputs, adjust volume, view system stats, or close active PWAs
+- **Quick Menu Overlay** to switch audio outputs, adjust volume/mute, tune **Live TV Picture settings** (Brightness, Contrast, Color Temperature), view system stats, or close active PWAs / Live TV
 - **PWA in kiosk mode** with installed browser run with shared or isolated profile (keep your VPN/addons or use a dedicated profile per PWA)
 - **LAN Web Companion** to type, navigate, control Live TV, adjust volume, and manage tiles from any smartphone or PC on your local network
 - **Power Off, Suspend and Sleep Timer** (including auto-suspend on display off / HDMI-CEC TV standby)
@@ -49,14 +49,26 @@ Download the latest package for your system from the **Releases** page:
 
 ## Built-in Live TV / IPTV
 PlayOnTV includes a native fullscreen Live TV player powered by `mpv` (bundled automatically on Windows, installed via package dependencies on Linux):
-- **Add as a Tile**: Enter **Design Mode (`D`) → `+ Add App` → `Live TV` tab** to place one or more Live TV tiles anywhere in your grid (each tile can inherit global Settings or target a specific provider, country, or custom `.m3u`/`.m3u8` playlist). You can also launch Live TV anytime with **`L` / `F8`**.
-- **Providers & Automatic Fallback**: Choose between **Free-TV (Curated)**, **iptv-org**, **Free-TV + iptv-org (Combined)**, or **Custom M3U/M3U8** (local file or remote URL + optional custom XMLTV EPG) in **Settings (`S`) → System & Updates** or switch live inside the player (`P` / Gamepad `X` / CEC Green). If Free-TV or iptv-org is temporarily unreachable, PlayOnTV automatically falls back to the other source.
-- **FAST Channels & Multi-Source EPG**: With **Include FAST Channels** enabled (on by default), regional **Pluto TV**, **Samsung TV Plus**, and **Rakuten TV** streams (from both `i.mjh.nz` and `iptv-org/iptv` regional streams) are merged into your selected country along with multi-source XMLTV EPG.
-- **Translucent Overlays & Controls** (Keyboard, Mouse, Gamepad, IR/BT Remote, HDMI-CEC, and Web Companion):
-  - **Zapping**: `Up` / `Down`, `Ch+` / `Ch-`, `0–9` direct channel number, or mouse wheel.
-  - **Bottom Info Banner**: Auto-shown on launch, zap, and next EPG event transition; toggle anytime with **`I`** / `Tab` / `Space` / `Left` / Gamepad **`Y`** / Remote **Info**.
-  - **Right-Side Channel List + Platform Filters**: Open with **`Right` / `OK` / `L` / `Menu`** (or click right edge). Switch country with **`Left` / `Right`**, filter instantly by **`All` · `TV` · `Pluto` · `Samsung` · `Rakuten`** with **`F` / `LB`-`RB` / Gamepad `Y` / CEC Red** (or click any chip), and switch provider with **`P` / Gamepad `X` / CEC Green**.
-  - **Fullscreen Multi-Channel TV Guide**: Open anytime with **`G` / `F2`** / Gamepad **`Select`** / CEC **Yellow** (or the **Live TV** quick bar in the LAN Web Companion).
+- **Add as a Tile**: Enter **Design Mode (`D`) → `+ Add App` → `Live TV` tab** to place one or more Live TV tiles anywhere in your grid (each tile can inherit global Settings or target a specific provider, country, or custom `.m3u`/`.m3u8` playlist). You can also launch Live TV anytime with **`L` / `F8`** (or **Guide** in the Web Companion).
+- **Providers, FAST Channels & Multi-Source EPG**: Choose between **Free-TV (Curated)**, **iptv-org**, **Free-TV + iptv-org (Combined)**, or **Custom M3U/M3U8** (local file or remote URL + optional custom XMLTV EPG) in **Settings (`S`) → System & Updates** or from the in-player **Live TV Context Menu (`Hold X` / `Info`)**. With **Include FAST Channels** enabled (on by default), regional **Pluto TV**, **Samsung TV Plus**, and **Rakuten TV** streams are merged into your selected country along with multi-source XMLTV EPG (cached for 6 hours, auto-refreshed in the background).
+- **Favorites, Async Logos & Auto-Retry**:
+  - Pin any channel as a **Favorite** from the Live TV Context Menu (`Hold X` / `Info` / right-click, or click the star `★` / press `S`). When favorites exist, **`★ Fav`** appears as the first filter chip — and if the last watched channel is a favorite, Live TV automatically opens in **`★ Fav`** mode so zapping stays within your favorites.
+  - Channel logos (`tvg-logo`) are downloaded asynchronously on demand, cached on disk for 7 days, and rendered smoothly in the Info Banner, Channel List, and EPG detail card.
+  - Transient stream failures trigger one automatic reconnect after 1.5s; if a stream remains unavailable, press **`OK`** while the error banner is shown to retry immediately.
+- **Live TV Picture Controls (Quick Menu)**: Open the right-side Quick Menu over Live TV (**Gamepad `R3`** / Keyboard **`O` / `F9`** / Web Companion **`Menu`** / Context Menu → **Quick Menu**) to adjust **Brightness**, **Contrast**, and GPU-accelerated **Color Temperature** (`3500K` Warm → `6500K` Neutral → `9500K` Cool) with live preview over the video. Settings are saved automatically and reapplied every time Live TV starts.
+
+### Live TV Controls Reference
+| Action | Keyboard / Mouse | Gamepad | TV Remote / Web Companion |
+| :--- | :--- | :--- | :--- |
+| **Zap Channel** *(within active filter)* | `Up` / `Down`, `Ch+` / `Ch-`, `0–9`, Mouse Wheel | `D-Pad Up / Down`, `LB / RB` *(fullscreen)* | `Up` / `Down`, `CH+` / `CH-` |
+| **Open / Close Channel List** | `Right`, `Enter`, `L`, Click right edge | `A` / `D-Pad Right` *(fullscreen)* | `OK` / `Right` / `List` |
+| **Fast Page Scroll** *(in List & Guide)* | `PgUp` / `PgDn`, `Ch+` / `Ch-` | `LB` / `RB` | `CH-` / `CH+` |
+| **Live TV Context Menu** *(Fav, Filter, Provider, Country, Refresh, Quick Menu)* | `I` *(in List/Guide)*, **Right-Click** | **Hold `X`** *(~0.5s)* | `Info` *(in List/Guide)* |
+| **Toggle Programme Info Banner** | `I`, `Tab`, `Left`, Click bottom *(fullscreen)* | `Y` / `D-Pad Left` *(fullscreen)* | `Info` / `Left` *(fullscreen)* |
+| **Fullscreen TV Guide** | `G`, `F2` | `Select` / `Back` | `Guide` / `Yellow` |
+| **Quick Menu** *(Volume, Audio Output, Brightness, Contrast, Color Temp)* | `O`, `F9` | **`R3`** *(Right Stick click)* / `Guide` | `Menu` / `Setup` |
+| **Quick Filter / Favorite / Provider / Refresh** | `F` (Filter), `S` / `*` (★ Fav), `P` (Provider), `R` (Refresh) | `Y` (Filter in List/Guide) | Companion `Filter`, `★ Fav`, `Provider` |
+| **Back / Close Overlay / Exit Live TV** | `Esc`, `Backspace` | `B` (close overlay/exit), `Start` (exit) | `Back` / `Close App` |
 
 ## Controls & Shortcuts
 PlayOnTV starts in **clean daily-use mode** (immutable layout: no "+ Add App" tile, no "+ Category" button, and tile-editing shortcuts disabled to prevent accidental changes; **System Settings** stays always accessible).

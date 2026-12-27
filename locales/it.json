@@ -428,12 +428,12 @@
     "nowBadge": "ORA",
     "nextBadge": "A SEGUIRE",
     "streamError": "ERRORE STREAM",
-    "streamErrorHint": "Flusso non disponibile o geo-bloccato — Su/Giù: altro canale · [P]: cambia provider",
+    "streamErrorHint": "Flusso non disponibile — [OK]: riprova · [Su/Giù]: altro canale · [Tieni X]: opzioni",
     "volumeLabel": "VOL",
     "channelNotFound": "Canale {num} non trovato",
     "infoHints": "[Su/Giù] Canale · [OK] Lista · [Tieni X / Info] Opzioni · [G] Guida · [O/R3] Rapido",
-    "listHints": "[Su/Giù] Scorri · [OK] Guarda · [Tieni X / Info] Opzioni (Pref, Filtro, Provider) · [B] Chiudi",
-    "guideHints": "[Frecce] Scorri · [OK] Guarda · [Tieni X / Info] Opzioni · [B/Esc] Chiudi",
+    "listHints": "[Su/Giù] Scorri · [LB/RB] Pagina · [OK] Guarda · [Tieni X / Info] Opzioni · [B] Chiudi",
+    "guideHints": "[Frecce] Scorri · [LB/RB] Pagina · [OK] Guarda · [Tieni X / Info] Opzioni · [B/Esc] Chiudi",
     "guideNoEpgSelectHint": "Premi Invio / OK per sintonizzare questo canale in diretta",
     "mpvMissingErr": "Player mpv non trovato. Installa mpv per usare il modulo Live TV integrato.",
     "mpvStartErr": "Impossibile avviare il player Live TV (mpv).",
@@ -463,6 +463,8 @@
     "ctxProvider": "Provider",
     "ctxCountry": "Nazione",
     "ctxQuickPanel": "Menu Rapido (Audio & Immagine)",
-    "ctxHints": "[Su/Giù] Muovi · [Sx/Dx / OK] Cambia · [B/Esc] Chiudi"
+    "ctxHints": "[Su/Giù] Muovi · [Sx/Dx / OK] Cambia · [B/Esc] Chiudi",
+    "retrying": "Riconnessione flusso...",
+    "ctxRefresh": "Aggiorna Lista & EPG"
   }
 }

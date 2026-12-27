@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.4.3}
+%{!?pkg_version: %define pkg_version 1.4.5}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -78,6 +78,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Sun Dec 27 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.5-1
+- PlayOnTV 1.4.5: Async channel logos in Live TV, Live TV context menu (Hold X), page scrolling (LB/RB), auto-retry & critical mpv/Windows ASS overlay fixes
+
 * Sun Dec 27 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.3-1
 - PlayOnTV 1.4.3: Live TV Picture controls (Brightness, Contrast, Color Temperature) in Quick Panel with persistent settings, improved Web Companion TV remote D-Pad
 

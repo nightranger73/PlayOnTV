@@ -428,12 +428,12 @@
     "nowBadge": "NOW",
     "nextBadge": "NEXT",
     "streamError": "STREAM ERROR",
-    "streamErrorHint": "Stream unavailable or geo-blocked — Up/Down: next channel · [P]: switch provider",
+    "streamErrorHint": "Stream unavailable — [OK]: retry · [Up/Down]: next channel · [Hold X]: options",
     "volumeLabel": "VOL",
     "channelNotFound": "Channel {num} not found",
     "infoHints": "[Up/Down] Ch · [OK] List · [Hold X / Info] Options · [G] Guide · [O/R3] Quick",
-    "listHints": "[Up/Down] Browse · [OK] Watch · [Hold X / Info] Options (Fav, Filter, Provider) · [B] Close",
-    "guideHints": "[Arrows] Browse · [OK] Watch · [Hold X / Info] Options · [B/Esc] Close",
+    "listHints": "[Up/Down] Browse · [LB/RB] Page · [OK] Watch · [Hold X / Info] Options · [B] Close",
+    "guideHints": "[Arrows] Browse · [LB/RB] Page · [OK] Watch · [Hold X / Info] Options · [B/Esc] Close",
     "guideNoEpgSelectHint": "Press Enter / OK to tune this channel live",
     "mpvMissingErr": "mpv player not found. Install mpv to use the built-in Live TV player.",
     "mpvStartErr": "Could not launch mpv Live TV player.",
@@ -463,6 +463,8 @@
     "ctxProvider": "Provider",
     "ctxCountry": "Country",
     "ctxQuickPanel": "Quick Menu (Audio & Picture)",
-    "ctxHints": "[Up/Down] Move · [Left/Right / OK] Change · [B/Esc] Close"
+    "ctxHints": "[Up/Down] Move · [Left/Right / OK] Change · [B/Esc] Close",
+    "retrying": "Reconnecting stream...",
+    "ctxRefresh": "Refresh Channels & EPG"
   }
 }

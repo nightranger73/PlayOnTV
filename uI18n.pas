@@ -665,12 +665,13 @@ begin
   SetTranslation('iptv.nowBadge', 'NOW');
   SetTranslation('iptv.nextBadge', 'NEXT');
   SetTranslation('iptv.streamError', 'STREAM ERROR');
-  SetTranslation('iptv.streamErrorHint', 'Stream unavailable or geo-blocked — Up/Down: next channel · [P]: switch provider');
+  SetTranslation('iptv.streamErrorHint', 'Stream unavailable — [OK]: retry · [Up/Down]: next channel · [Hold X]: options');
+  SetTranslation('iptv.retrying', 'Reconnecting stream...');
   SetTranslation('iptv.volumeLabel', 'VOL');
   SetTranslation('iptv.channelNotFound', 'Channel {num} not found');
   SetTranslation('iptv.infoHints', '[Up/Down] Ch · [OK] List · [Hold X / Info] Options · [G] Guide · [O/R3] Quick');
-  SetTranslation('iptv.listHints', '[Up/Down] Browse · [OK] Watch · [Hold X / Info] Options (Fav, Filter, Provider) · [B] Close');
-  SetTranslation('iptv.guideHints', '[Arrows] Browse · [OK] Watch · [Hold X / Info] Options · [B/Esc] Close');
+  SetTranslation('iptv.listHints', '[Up/Down] Browse · [LB/RB] Page · [OK] Watch · [Hold X / Info] Options · [B] Close');
+  SetTranslation('iptv.guideHints', '[Arrows] Browse · [LB/RB] Page · [OK] Watch · [Hold X / Info] Options · [B/Esc] Close');
   SetTranslation('iptv.holdXHint', 'Hold X for Options (Favorites, Filter, Provider)');
   SetTranslation('iptv.ctxTitle', 'Live TV Options');
   SetTranslation('iptv.ctxSubtitle', 'Channel & List Options');
@@ -679,6 +680,7 @@ begin
   SetTranslation('iptv.ctxFilter', 'Filter');
   SetTranslation('iptv.ctxProvider', 'Provider');
   SetTranslation('iptv.ctxCountry', 'Country');
+  SetTranslation('iptv.ctxRefresh', 'Refresh Channels & EPG');
   SetTranslation('iptv.ctxQuickPanel', 'Quick Menu (Audio & Picture)');
   SetTranslation('iptv.ctxHints', '[Up/Down] Move · [Left/Right / OK] Change · [B/Esc] Close');
   SetTranslation('iptv.guideNoEpgSelectHint', 'Press Enter / OK to tune this channel live');

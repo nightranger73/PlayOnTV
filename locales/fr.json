@@ -428,12 +428,12 @@
     "nowBadge": "EN COURS",
     "nextBadge": "SUIVANT",
     "streamError": "ERREUR FLUX",
-    "streamErrorHint": "Flux indisponible — Haut/Bas : chaîne suivante · [P] : changer de fournisseur",
+    "streamErrorHint": "Flux indisponible — [OK] : réessayer · [Haut/Bas] : chaîne suiv. · [Maint. X] : options",
     "volumeLabel": "VOL",
     "channelNotFound": "Chaîne {num} introuvable",
     "infoHints": "[Haut/Bas] Chaîne · [OK] Liste · [Maint. X / Info] Options · [G] Guide · [O/R3] Rapide",
-    "listHints": "[Haut/Bas] Parcourir · [OK] Regarder · [Maint. X / Info] Options (Fav, Filtre, Source) · [B] Fermer",
-    "guideHints": "[Flèches] Parcourir · [OK] Regarder · [Maint. X / Info] Options · [B/Échap] Fermer",
+    "listHints": "[Haut/Bas] Parcourir · [LB/RB] Page · [OK] Regarder · [Maint. X / Info] Options · [B] Fermer",
+    "guideHints": "[Flèches] Parcourir · [LB/RB] Page · [OK] Regarder · [Maint. X / Info] Options · [B/Échap] Fermer",
     "guideNoEpgSelectHint": "Appuyez sur Entrée / OK pour regarder cette chaîne",
     "mpvMissingErr": "Lecteur mpv introuvable. Installez mpv pour utiliser la TV en direct.",
     "mpvStartErr": "Impossible de démarrer le lecteur mpv.",
@@ -463,6 +463,8 @@
     "ctxProvider": "Fournisseur",
     "ctxCountry": "Pays",
     "ctxQuickPanel": "Menu Rapide (Audio & Image)",
-    "ctxHints": "[Haut/Bas] Choisir · [G/D / OK] Modifier · [B/Échap] Fermer"
+    "ctxHints": "[Haut/Bas] Choisir · [G/D / OK] Modifier · [B/Échap] Fermer",
+    "retrying": "Reconnexion du flux...",
+    "ctxRefresh": "Actualiser Chaînes & EPG"
   }
 }

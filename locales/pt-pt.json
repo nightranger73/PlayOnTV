@@ -428,12 +428,12 @@
     "nowBadge": "AGORA",
     "nextBadge": "A SEGUIR",
     "streamError": "ERRO STREAM",
-    "streamErrorHint": "Stream indisponível — Cima/Baixo: próximo canal · [P]: mudar fornecedor",
+    "streamErrorHint": "Transmissão indisponível — [OK]: tentar novamente · [Cima/Baixo]: outro canal · [Manter X]: opções",
     "volumeLabel": "VOL",
     "channelNotFound": "Canal {num} não encontrado",
     "infoHints": "[Cima/Baixo] Canal · [OK] Lista · [Manter X / Info] Opções · [G] Guia · [O/R3] Rápido",
-    "listHints": "[Cima/Baixo] Navegar · [OK] Ver · [Manter X / Info] Opções (Fav, Filtro, Fornecedor) · [B] Fechar",
-    "guideHints": "[Setas] Navegar · [OK] Ver · [Manter X / Info] Opções · [B/Esc] Fechar",
+    "listHints": "[Cima/Baixo] Navegar · [LB/RB] Página · [OK] Ver · [Manter X / Info] Opções · [B] Fechar",
+    "guideHints": "[Setas] Navegar · [LB/RB] Página · [OK] Ver · [Manter X / Info] Opções · [B/Esc] Fechar",
     "guideNoEpgSelectHint": "Prima Enter / OK para sintonizar este canal",
     "mpvMissingErr": "Leitor mpv não encontrado. Instale o mpv para usar a TV em direto.",
     "mpvStartErr": "Não foi possível iniciar o leitor mpv.",
@@ -463,6 +463,8 @@
     "ctxProvider": "Fornecedor",
     "ctxCountry": "País",
     "ctxQuickPanel": "Menu Rápido (Áudio e Imagem)",
-    "ctxHints": "[Cima/Baixo] Mover · [Esq/Dir / OK] Alterar · [B/Esc] Fechar"
+    "ctxHints": "[Cima/Baixo] Mover · [Esq/Dir / OK] Alterar · [B/Esc] Fechar",
+    "retrying": "A reconectar transmissão...",
+    "ctxRefresh": "Atualizar Lista e EPG"
   }
 }

@@ -428,12 +428,12 @@
     "nowBadge": "JETZT",
     "nextBadge": "DANACH",
     "streamError": "STREAM-FEHLER",
-    "streamErrorHint": "Stream nicht verfügbar — Hoch/Runter: nächster Sender · [P]: Anbieter wechseln",
+    "streamErrorHint": "Stream nicht verfügbar — [OK]: erneut · [Hoch/Runter]: nächster Sender · [X halten]: Optionen",
     "volumeLabel": "LAUTST.",
     "channelNotFound": "Sender {num} nicht gefunden",
     "infoHints": "[Hoch/Runter] Sender · [OK] Liste · [X halten / Info] Optionen · [G] Guide · [O/R3] Schnellmenü",
-    "listHints": "[Hoch/Runter] Wählen · [OK] Ansehen · [X halten / Info] Optionen (Fav, Filter, Anbieter) · [B] Schließen",
-    "guideHints": "[Pfeile] Wählen · [OK] Ansehen · [X halten / Info] Optionen · [B/Esc] Schließen",
+    "listHints": "[Hoch/Runter] Wählen · [LB/RB] Seite · [OK] Ansehen · [X halten / Info] Optionen · [B] Schließen",
+    "guideHints": "[Pfeile] Wählen · [LB/RB] Seite · [OK] Ansehen · [X halten / Info] Optionen · [B/Esc] Schließen",
     "guideNoEpgSelectHint": "Enter / OK drücken, um diesen Sender einzuschalten",
     "mpvMissingErr": "mpv-Player nicht gefunden. Bitte mpv für Live-TV installieren.",
     "mpvStartErr": "mpv Live-TV-Player konnte nicht gestartet werden.",
@@ -463,6 +463,8 @@
     "ctxProvider": "Anbieter",
     "ctxCountry": "Land",
     "ctxQuickPanel": "Schnellmenü (Audio & Bild)",
-    "ctxHints": "[Hoch/Runter] Wählen · [Links/Rechts / OK] Ändern · [B/Esc] Schließen"
+    "ctxHints": "[Hoch/Runter] Wählen · [Links/Rechts / OK] Ändern · [B/Esc] Schließen",
+    "retrying": "Stream wird neu verbunden...",
+    "ctxRefresh": "Sender & EPG aktualisieren"
   }
 }
