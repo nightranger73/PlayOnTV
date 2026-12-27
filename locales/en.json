@@ -394,7 +394,16 @@
     "sectionSystem": "System Info",
     "noGamepad": "No Gamepad",
     "footerHint": "Up/Down: Move  ·  Left/Right: Volume  ·  OK: Select  ·  B/Esc: Close",
-    "companionQrBtn": "Companion Web QR & Password"
+    "companionQrBtn": "Companion Web QR & Password",
+    "sectionPicture": "TV Picture",
+    "brightnessLabel": "Brightness",
+    "contrastLabel": "Contrast",
+    "colorTempLabel": "Color Temp",
+    "tempWarm": "Warm",
+    "tempNeutral": "Neutral",
+    "tempCool": "Cool",
+    "resetPictureBtn": "Reset Picture Defaults",
+    "pictureResetDone": "Picture settings reset to default"
   },
   "companion": {
     "qrTitle": "LAN Companion Web",

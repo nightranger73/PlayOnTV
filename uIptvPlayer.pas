@@ -57,6 +57,8 @@ type
     FMpvExe: string;
     FSockPath: string;
     FInputConfPath: string;
+    FColorTempShaderPath: string;
+    FColorTempSeq: Integer;
     {$IFDEF UNIX}
     FSockFD: cint;
     {$ENDIF}
@@ -132,6 +134,10 @@ type
     procedure SendMpvCommand(const AJsonArgs: string);
     procedure PushAssOverlay(AId: Integer; const AAssText: string);
     procedure ClearAssOverlay(AId: Integer);
+    function WriteColorTempShader(AKelvin: Integer): string;
+    procedure SendGlslShaderList(const AShaderPath: string);
+    procedure ApplyPictureSettings(ABrightness, AContrast, AColorTemp: Integer; ASendIpc: Boolean);
+    procedure OnQuickPanelPictureChanged(const AState: TQuickPictureState);
     procedure PumpIpcMessages;
     procedure HandleIpcJsonLine(const ALine: string);
     procedure HandleMpvKeyMessage(const AKeyName: string);
@@ -235,6 +241,8 @@ begin
   FIpcConnected := False;
   FIpcReadBuf := '';
   FReqId := 1;
+  FColorTempShaderPath := '';
+  FColorTempSeq := 0;
   FRunning := False;
   FQuitRequested := False;
 
@@ -298,6 +306,8 @@ begin
     SysUtils.DeleteFile(FSockPath);
   if (FInputConfPath <> '') and FileExists(FInputConfPath) then
     SysUtils.DeleteFile(FInputConfPath);
+  if (FColorTempShaderPath <> '') and FileExists(FColorTempShaderPath) then
+    SysUtils.DeleteFile(FColorTempShaderPath);
   FreeAndNil(FManager);
   inherited Destroy;
 end;
@@ -489,6 +499,16 @@ begin
     MonIdx := FConfig.Settings.TargetMonitorIndex;
     if (MonIdx >= 0) and (MonIdx < Screen.MonitorCount) then
       FMpvProc.Parameters.Add('--fs-screen=' + IntToStr(MonIdx));
+    if FConfig.Settings.IptvBrightness <> 0 then
+      FMpvProc.Parameters.Add('--brightness=' + IntToStr(FConfig.Settings.IptvBrightness));
+    if FConfig.Settings.IptvContrast <> 0 then
+      FMpvProc.Parameters.Add('--contrast=' + IntToStr(FConfig.Settings.IptvContrast));
+    if Abs(FConfig.Settings.IptvColorTemp - 6500) >= 50 then
+    begin
+      FColorTempShaderPath := WriteColorTempShader(FConfig.Settings.IptvColorTemp);
+      if FColorTempShaderPath <> '' then
+        FMpvProc.Parameters.Add('--glsl-shader=' + FColorTempShaderPath);
+    end;
   end;
 
   SanitizeAppImageChildEnvironment(FMpvProc);
@@ -657,6 +677,159 @@ procedure TIptvSession.ClearAssOverlay(AId: Integer);
 begin
   if not FIpcConnected then Exit;
   SendMpvCommand('"osd-overlay",' + IntToStr(AId) + ',"none","",0,0');
+end;
+
+function TIptvSession.WriteColorTempShader(AKelvin: Integer): string;
+
+  procedure KelvinToRgb01(AK: Integer; out R, G, B: Double);
+  var
+    T: Double;
+  begin
+    T := AK / 100.0;
+    if T <= 66.0 then
+    begin
+      R := 255.0;
+      G := 99.4708025861 * Ln(Max(1.0, T)) - 161.1195681661;
+      if T <= 19.0 then
+        B := 0.0
+      else
+        B := 138.5177312231 * Ln(Max(1.0, T - 10.0)) - 305.0447927307;
+    end
+    else
+    begin
+      R := 329.698727446 * Power(Max(1.0, T - 60.0), -0.1332047592);
+      G := 288.1221695283 * Power(Max(1.0, T - 60.0), -0.0755148492);
+      B := 255.0;
+    end;
+    R := EnsureRange(R, 0.0, 255.0) / 255.0;
+    G := EnsureRange(G, 0.0, 255.0) / 255.0;
+    B := EnsureRange(B, 0.0, 255.0) / 255.0;
+  end;
+
+var
+  R65, G65, B65, R, G, B, RR, GG, BB, MaxC: Double;
+  FS: TFormatSettings;
+  SL: TStringList;
+  OutPath: string;
+begin
+  Result := '';
+  if AKelvin < 3500 then AKelvin := 3500
+  else if AKelvin > 9500 then AKelvin := 9500;
+  if Abs(AKelvin - 6500) < 50 then Exit;
+
+  KelvinToRgb01(6500, R65, G65, B65);
+  KelvinToRgb01(AKelvin, R, G, B);
+  RR := 1.0 + ((R / Max(0.01, R65)) - 1.0) * 0.70;
+  GG := 1.0 + ((G / Max(0.01, G65)) - 1.0) * 0.70;
+  BB := 1.0 + ((B / Max(0.01, B65)) - 1.0) * 0.70;
+  MaxC := Max(RR, Max(GG, BB));
+  if MaxC > 0.001 then
+  begin
+    RR := RR / MaxC;
+    GG := GG / MaxC;
+    BB := BB / MaxC;
+  end;
+
+  FS := DefaultFormatSettings;
+  FS.DecimalSeparator := '.';
+
+  Inc(FColorTempSeq);
+  OutPath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+    'playontv_ctemp_' + IntToStr(GetProcessID) + '_' + IntToStr(FColorTempSeq) + '.glsl';
+  SL := TStringList.Create;
+  try
+    SL.Add('//!HOOK MAIN');
+    SL.Add('//!BIND HOOKED');
+    SL.Add('//!DESC PlayOnTV Color Temperature (' + IntToStr(AKelvin) + 'K)');
+    SL.Add('vec4 hook() {');
+    SL.Add('    vec4 color = HOOKED_tex(HOOKED_pos);');
+    SL.Add('    color.rgb *= vec3(' +
+      FormatFloat('0.0000', RR, FS) + ', ' +
+      FormatFloat('0.0000', GG, FS) + ', ' +
+      FormatFloat('0.0000', BB, FS) + ');');
+    SL.Add('    return color;');
+    SL.Add('}');
+    try
+      SL.SaveToFile(OutPath);
+      Result := OutPath;
+    except
+      Result := '';
+    end;
+  finally
+    SL.Free;
+  end;
+end;
+
+procedure TIptvSession.SendGlslShaderList(const AShaderPath: string);
+var
+  Obj: TJSONObject;
+  CmdArr, ShaderArr: TJSONArray;
+begin
+  if not FIpcConnected then Exit;
+  Obj := TJSONObject.Create;
+  try
+    CmdArr := TJSONArray.Create;
+    CmdArr.Add('set_property');
+    CmdArr.Add('glsl-shaders');
+    ShaderArr := TJSONArray.Create;
+    if AShaderPath <> '' then
+      ShaderArr.Add(AShaderPath);
+    CmdArr.Add(ShaderArr);
+    Obj.Add('command', CmdArr);
+    Inc(FReqId);
+    Obj.Add('request_id', FReqId);
+    SendIpcRaw(Obj.AsJSON);
+  finally
+    Obj.Free;
+  end;
+end;
+
+procedure TIptvSession.ApplyPictureSettings(ABrightness, AContrast, AColorTemp: Integer; ASendIpc: Boolean);
+var
+  OldPath, NewPath: string;
+begin
+  if ABrightness < -50 then ABrightness := -50
+  else if ABrightness > 50 then ABrightness := 50;
+  if AContrast < -50 then AContrast := -50
+  else if AContrast > 50 then AContrast := 50;
+  if AColorTemp < 3500 then AColorTemp := 3500
+  else if AColorTemp > 9500 then AColorTemp := 9500;
+
+  if ASendIpc and FIpcConnected then
+  begin
+    SendMpvCommand('"set_property","brightness",' + IntToStr(ABrightness));
+    SendMpvCommand('"set_property","contrast",' + IntToStr(AContrast));
+  end;
+
+  OldPath := FColorTempShaderPath;
+  if Abs(AColorTemp - 6500) < 50 then
+  begin
+    NewPath := '';
+    if ASendIpc and FIpcConnected then
+      SendGlslShaderList('');
+    FColorTempShaderPath := '';
+  end
+  else
+  begin
+    NewPath := WriteColorTempShader(AColorTemp);
+    if (NewPath <> '') and ASendIpc and FIpcConnected then
+      SendGlslShaderList(NewPath);
+    FColorTempShaderPath := NewPath;
+  end;
+
+  if (OldPath <> '') and (OldPath <> FColorTempShaderPath) and FileExists(OldPath) then
+    SysUtils.DeleteFile(OldPath);
+end;
+
+procedure TIptvSession.OnQuickPanelPictureChanged(const AState: TQuickPictureState);
+begin
+  if Assigned(FConfig) then
+  begin
+    FConfig.Settings.IptvBrightness := AState.Brightness;
+    FConfig.Settings.IptvContrast := AState.Contrast;
+    FConfig.Settings.IptvColorTemp := AState.ColorTemp;
+  end;
+  ApplyPictureSettings(AState.Brightness, AState.Contrast, AState.ColorTemp, True);
 end;
 
 procedure TIptvSession.PumpIpcMessages;
@@ -1382,6 +1555,8 @@ var
   Ch: TIptvChannel;
   Res: TQuickPanelResult;
   PassChanged: Boolean;
+  PicState: TQuickPictureState;
+  OrigB, OrigC, OrigT: Integer;
 begin
   if not Assigned(FConfig) then Exit;
   ActiveTitle := I18n.T('iptv.title');
@@ -1391,6 +1566,14 @@ begin
     if Ch.Name <> '' then
       ActiveTitle := I18n.T('iptv.title') + ' · ' + Ch.Name;
   end;
+
+  OrigB := FConfig.Settings.IptvBrightness;
+  OrigC := FConfig.Settings.IptvContrast;
+  OrigT := FConfig.Settings.IptvColorTemp;
+  PicState.Enabled := True;
+  PicState.Brightness := OrigB;
+  PicState.Contrast := OrigC;
+  PicState.ColorTemp := OrigT;
 
   if Assigned(FInputMgr) then
     FInputMgr.PausePolling(True);
@@ -1404,11 +1587,22 @@ begin
       FConfig.Settings.AccentColorHex,
       Assigned(FInputMgr) and FInputMgr.GamepadConnected,
       FConfig.Settings.TargetMonitorIndex,
-      FConfig.Settings.UiSoundsEnabled
+      FConfig.Settings.UiSoundsEnabled,
+      @PicState,
+      @OnQuickPanelPictureChanged
     );
   finally
     if Assigned(FInputMgr) then
       FInputMgr.PausePolling(False);
+  end;
+
+  // Persist TV picture adjustments if modified during Quick Panel session
+  if (FConfig.Settings.IptvBrightness <> OrigB) or
+     (FConfig.Settings.IptvContrast <> OrigC) or
+     (FConfig.Settings.IptvColorTemp <> OrigT) then
+  begin
+    if FConfigFile <> '' then
+      FConfig.SaveToFile(FConfigFile);
   end;
 
   if Res = qprCloseActiveApp then

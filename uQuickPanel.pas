@@ -24,6 +24,16 @@ uses
 type
   TQuickPanelResult = (qprDismiss, qprCloseActiveApp, qprOpenVirtualKeyboard, qprOpenCompanionQR);
 
+  TQuickPictureState = record
+    Enabled: Boolean;
+    Brightness: Integer; // -50..+50 (default 0)
+    Contrast: Integer;   // -50..+50 (default 0)
+    ColorTemp: Integer;  // 3500..9500 K (default 6500 = neutral)
+  end;
+  PQuickPictureState = ^TQuickPictureState;
+
+  TQuickPictureChangeEvent = procedure(const AState: TQuickPictureState) of object;
+
 function ShowQuickPanel(
   AOwner: TComponent;
   AExternalMode: Boolean;
@@ -32,7 +42,9 @@ function ShowQuickPanel(
   const AAccentColorHex: string;
   AGamepadConnected: Boolean;
   ATargetMonitorIndex: Integer = -1;
-  AUiSoundsEnabled: Boolean = True
+  AUiSoundsEnabled: Boolean = True;
+  APictureState: PQuickPictureState = nil;
+  AOnPictureChange: TQuickPictureChangeEvent = nil
 ): TQuickPanelResult;
 
 implementation
@@ -95,9 +107,15 @@ type
     qrkCompanionQR,
     qrkVolume,
     qrkMute,
+    qrkPicBrightness,
+    qrkPicContrast,
+    qrkPicColorTemp,
+    qrkPicReset,
     qrkAudioDevice,
     qrkRefreshAudio
   );
+
+  TQuickDragTarget = (qdtNone, qdtVolume, qdtBrightness, qdtContrast, qdtColorTemp);
 
   TQuickRow = record
     Kind: TQuickRowKind;
@@ -128,6 +146,10 @@ type
     FAudioDevices: TAudioOutputArray;
     FSysInfo: TQuickSystemInfo;
 
+    FPictureStatePtr: PQuickPictureState;
+    FPictureState: TQuickPictureState;
+    FOnPictureChange: TQuickPictureChangeEvent;
+
     FRows: array of TQuickRow;
     FFocusIdx: Integer;
     FScrollOffsetY: Integer;
@@ -137,7 +159,16 @@ type
     FVolTrackRect: TRect;
     FVolMinusRect: TRect;
     FVolPlusRect: TRect;
-    FDraggingVolume: Boolean;
+    FBrightTrackRect: TRect;
+    FBrightMinusRect: TRect;
+    FBrightPlusRect: TRect;
+    FContrastTrackRect: TRect;
+    FContrastMinusRect: TRect;
+    FContrastPlusRect: TRect;
+    FTempTrackRect: TRect;
+    FTempMinusRect: TRect;
+    FTempPlusRect: TRect;
+    FDragTarget: TQuickDragTarget;
 
     FSlideStartTick: QWord;
     FSlideOffsetPx: Integer;
@@ -152,6 +183,9 @@ type
     function TruncateText(aCanvas: TCanvas; const aText: string; aMaxW: Integer): string;
     function GetDeviceTypeTag(const aDevType: string): string;
     function GetDeviceTypeColor(const aDevType: string): TColor;
+    function FormatSignedVal(aVal: Integer): string;
+    function FormatColorTempLabel(aKelvin: Integer): string;
+    function GetColorTempAccent(aKelvin: Integer): TColor;
 
     procedure ShowStatusBanner(const aMsg: string; aDurationMs: Integer = 2400);
     procedure RefreshAudioAndSystem(aRefreshAudio: Boolean);
@@ -160,6 +194,11 @@ type
     procedure AdjustVolumeBy(aDelta: Integer);
     procedure SetVolumeDirect(aPct: Integer);
     procedure ToggleMuteAction;
+    procedure NotifyPictureChanged(aPlaySound: Boolean = True);
+    procedure SetBrightnessDirect(aVal: Integer; aPlaySound: Boolean = True);
+    procedure SetContrastDirect(aVal: Integer; aPlaySound: Boolean = True);
+    procedure SetColorTempDirect(aKelvin: Integer; aPlaySound: Boolean = True);
+    procedure ResetPictureDefaults;
     procedure SelectAudioDevice(aDevIdx: Integer);
     procedure ActivateFocusedRow;
     procedure CloseWithResult(aRes: TQuickPanelResult);
@@ -186,7 +225,9 @@ type
       const AAccentColorHex: string;
       AGamepadConnected: Boolean;
       ATargetMonitorIndex: Integer;
-      AUiSoundsEnabled: Boolean = True
+      AUiSoundsEnabled: Boolean = True;
+      APictureState: PQuickPictureState = nil;
+      AOnPictureChange: TQuickPictureChangeEvent = nil
     );
     destructor Destroy; override;
     property PanelResult: TQuickPanelResult read FPanelResult;
@@ -261,6 +302,35 @@ begin
   else Result := RGBToColor(52, 211, 153);
 end;
 
+function TQuickPanelForm.FormatSignedVal(aVal: Integer): string;
+begin
+  if aVal > 0 then Result := '+' + IntToStr(aVal)
+  else Result := IntToStr(aVal);
+end;
+
+function TQuickPanelForm.FormatColorTempLabel(aKelvin: Integer): string;
+var
+  Lbl: string;
+begin
+  if aKelvin <= 5750 then
+    Lbl := I18n.T('quickPanel.tempWarm')
+  else if aKelvin >= 7250 then
+    Lbl := I18n.T('quickPanel.tempCool')
+  else
+    Lbl := I18n.T('quickPanel.tempNeutral');
+  Result := Lbl + ' · ' + IntToStr(aKelvin) + 'K';
+end;
+
+function TQuickPanelForm.GetColorTempAccent(aKelvin: Integer): TColor;
+begin
+  if aKelvin <= 5750 then
+    Result := RGBToColor(251, 191, 36)
+  else if aKelvin >= 7250 then
+    Result := RGBToColor(96, 165, 250)
+  else
+    Result := FAccentColor;
+end;
+
 constructor TQuickPanelForm.CreatePanel(
   AOwner: TComponent;
   AExternalMode: Boolean;
@@ -269,7 +339,9 @@ constructor TQuickPanelForm.CreatePanel(
   const AAccentColorHex: string;
   AGamepadConnected: Boolean;
   ATargetMonitorIndex: Integer;
-  AUiSoundsEnabled: Boolean = True
+  AUiSoundsEnabled: Boolean = True;
+  APictureState: PQuickPictureState = nil;
+  AOnPictureChange: TQuickPictureChangeEvent = nil
 );
 var
   Mon: TMonitor;
@@ -297,9 +369,16 @@ begin
   FFocusIdx := 0;
   FScrollOffsetY := 0;
   FMaxScrollY := 0;
-  FDraggingVolume := False;
+  FDragTarget := qdtNone;
   FStatusMsg := '';
   FStatusExpireTick := 0;
+
+  FPictureStatePtr := APictureState;
+  FOnPictureChange := AOnPictureChange;
+  FillChar(FPictureState, SizeOf(FPictureState), 0);
+  FPictureState.ColorTemp := 6500;
+  if Assigned(APictureState) then
+    FPictureState := APictureState^;
 
   // Determine target monitor geometry
   Mon := nil;
@@ -452,7 +531,8 @@ begin
   if FHasActiveApp then
   begin
     AddRow(qrkCloseApp);
-    AddRow(qrkVirtualKeyboard);
+    if not FPictureState.Enabled then
+      AddRow(qrkVirtualKeyboard);
   end;
 
   if WebCompanion.IsRunning then
@@ -460,6 +540,14 @@ begin
 
   AddRow(qrkVolume);
   AddRow(qrkMute);
+
+  if FPictureState.Enabled then
+  begin
+    AddRow(qrkPicBrightness);
+    AddRow(qrkPicContrast);
+    AddRow(qrkPicColorTemp);
+    AddRow(qrkPicReset);
+  end;
 
   for I := 0 to High(FAudioDevices) do
     AddRow(qrkAudioDevice, I);
@@ -534,6 +622,60 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TQuickPanelForm.NotifyPictureChanged(aPlaySound: Boolean = True);
+begin
+  if Assigned(FPictureStatePtr) then
+    FPictureStatePtr^ := FPictureState;
+  if Assigned(FOnPictureChange) then
+    FOnPictureChange(FPictureState);
+  if aPlaySound then
+    PlayUiSound(uskNav, FUiSoundsEnabled);
+  FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.SetBrightnessDirect(aVal: Integer; aPlaySound: Boolean = True);
+begin
+  if aVal < -50 then aVal := -50
+  else if aVal > 50 then aVal := 50;
+  if FPictureState.Brightness = aVal then Exit;
+  FPictureState.Brightness := aVal;
+  NotifyPictureChanged(aPlaySound);
+end;
+
+procedure TQuickPanelForm.SetContrastDirect(aVal: Integer; aPlaySound: Boolean = True);
+begin
+  if aVal < -50 then aVal := -50
+  else if aVal > 50 then aVal := 50;
+  if FPictureState.Contrast = aVal then Exit;
+  FPictureState.Contrast := aVal;
+  NotifyPictureChanged(aPlaySound);
+end;
+
+procedure TQuickPanelForm.SetColorTempDirect(aKelvin: Integer; aPlaySound: Boolean = True);
+begin
+  // Snap to nearest 250K step within 3500..9500K
+  aKelvin := Round(aKelvin / 250.0) * 250;
+  if aKelvin < 3500 then aKelvin := 3500
+  else if aKelvin > 9500 then aKelvin := 9500;
+  if FPictureState.ColorTemp = aKelvin then Exit;
+  FPictureState.ColorTemp := aKelvin;
+  NotifyPictureChanged(aPlaySound);
+end;
+
+procedure TQuickPanelForm.ResetPictureDefaults;
+begin
+  FPictureState.Brightness := 0;
+  FPictureState.Contrast := 0;
+  FPictureState.ColorTemp := 6500;
+  if Assigned(FPictureStatePtr) then
+    FPictureStatePtr^ := FPictureState;
+  if Assigned(FOnPictureChange) then
+    FOnPictureChange(FPictureState);
+  PlayUiSound(uskSelect, FUiSoundsEnabled);
+  ShowStatusBanner(I18n.T('quickPanel.pictureResetDone'));
+  FPaintBox.Invalidate;
+end;
+
 procedure TQuickPanelForm.SelectAudioDevice(aDevIdx: Integer);
 var
   TargetDev: TAudioOutputDevice;
@@ -583,6 +725,26 @@ begin
       end;
     qrkVolume, qrkMute:
       ToggleMuteAction;
+    qrkPicBrightness:
+      begin
+        SetBrightnessDirect(0, False);
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        ShowStatusBanner(I18n.T('quickPanel.brightnessLabel') + ': 0');
+      end;
+    qrkPicContrast:
+      begin
+        SetContrastDirect(0, False);
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        ShowStatusBanner(I18n.T('quickPanel.contrastLabel') + ': 0');
+      end;
+    qrkPicColorTemp:
+      begin
+        SetColorTempDirect(6500, False);
+        PlayUiSound(uskSelect, FUiSoundsEnabled);
+        ShowStatusBanner(I18n.T('quickPanel.colorTempLabel') + ': ' + FormatColorTempLabel(6500));
+      end;
+    qrkPicReset:
+      ResetPictureDefaults;
     qrkAudioDevice:
       SelectAudioDevice(Row.DeviceIndex);
     qrkRefreshAudio:
@@ -768,11 +930,25 @@ begin
         FPaintBox.Invalidate;
       end;
     naLeft:
-      if (FFocusIdx >= 0) and (FFocusIdx <= High(FRows)) and (FRows[FFocusIdx].Kind = qrkVolume) then
-        AdjustVolumeBy(-5);
+      if (FFocusIdx >= 0) and (FFocusIdx <= High(FRows)) then
+      begin
+        case FRows[FFocusIdx].Kind of
+          qrkVolume:        AdjustVolumeBy(-5);
+          qrkPicBrightness: SetBrightnessDirect(FPictureState.Brightness - 5);
+          qrkPicContrast:   SetContrastDirect(FPictureState.Contrast - 5);
+          qrkPicColorTemp:  SetColorTempDirect(FPictureState.ColorTemp - 250);
+        end;
+      end;
     naRight:
-      if (FFocusIdx >= 0) and (FFocusIdx <= High(FRows)) and (FRows[FFocusIdx].Kind = qrkVolume) then
-        AdjustVolumeBy(5);
+      if (FFocusIdx >= 0) and (FFocusIdx <= High(FRows)) then
+      begin
+        case FRows[FFocusIdx].Kind of
+          qrkVolume:        AdjustVolumeBy(5);
+          qrkPicBrightness: SetBrightnessDirect(FPictureState.Brightness + 5);
+          qrkPicContrast:   SetContrastDirect(FPictureState.Contrast + 5);
+          qrkPicColorTemp:  SetColorTempDirect(FPictureState.ColorTemp + 250);
+        end;
+      end;
     naPrevTab:
       AdjustVolumeBy(-5);
     naNextTab:
@@ -827,6 +1003,30 @@ begin
     if WheelDelta > 0 then AdjustVolumeBy(5) else AdjustVolumeBy(-5);
     Handled := True;
     Exit;
+  end;
+  if FPictureState.Enabled then
+  begin
+    if PtInRect(FBrightTrackRect, MousePos) then
+    begin
+      if WheelDelta > 0 then SetBrightnessDirect(FPictureState.Brightness + 5)
+      else SetBrightnessDirect(FPictureState.Brightness - 5);
+      Handled := True;
+      Exit;
+    end;
+    if PtInRect(FContrastTrackRect, MousePos) then
+    begin
+      if WheelDelta > 0 then SetContrastDirect(FPictureState.Contrast + 5)
+      else SetContrastDirect(FPictureState.Contrast - 5);
+      Handled := True;
+      Exit;
+    end;
+    if PtInRect(FTempTrackRect, MousePos) then
+    begin
+      if WheelDelta > 0 then SetColorTempDirect(FPictureState.ColorTemp + 250)
+      else SetColorTempDirect(FPictureState.ColorTemp - 250);
+      Handled := True;
+      Exit;
+    end;
   end;
   if FMaxScrollY > 0 then
   begin
@@ -885,6 +1085,15 @@ begin
   FVolTrackRect := Rect(0, 0, 0, 0);
   FVolMinusRect := Rect(0, 0, 0, 0);
   FVolPlusRect := Rect(0, 0, 0, 0);
+  FBrightTrackRect := Rect(0, 0, 0, 0);
+  FBrightMinusRect := Rect(0, 0, 0, 0);
+  FBrightPlusRect := Rect(0, 0, 0, 0);
+  FContrastTrackRect := Rect(0, 0, 0, 0);
+  FContrastMinusRect := Rect(0, 0, 0, 0);
+  FContrastPlusRect := Rect(0, 0, 0, 0);
+  FTempTrackRect := Rect(0, 0, 0, 0);
+  FTempMinusRect := Rect(0, 0, 0, 0);
+  FTempPlusRect := Rect(0, 0, 0, 0);
 
   for I := 0 to High(FRows) do
   begin
@@ -1126,7 +1335,211 @@ begin
           end;
           CurY := CurY + RowH + Sc(16);
 
-          // Section header for Audio Outputs right after Mute row
+          // Section header for Audio Outputs right after Mute row (only when Picture section is hidden)
+          if not FPictureState.Enabled then
+          begin
+            if (CurY + Sc(24) >= ViewTop) and (CurY <= ViewBot) then
+            begin
+              C.Brush.Style := bsClear;
+              SetFontPx(C, 13, True);
+              C.Font.Color := RGBToColor(148, 163, 184);
+              C.TextOut(Ox + PadX, CurY, UpperCase(I18n.T('quickPanel.sectionOutputs')));
+            end;
+            CurY := CurY + Sc(24);
+          end;
+        end;
+
+      qrkPicBrightness, qrkPicContrast, qrkPicColorTemp:
+        begin
+          // Section label: PICTURE (before Brightness)
+          if FRows[I].Kind = qrkPicBrightness then
+          begin
+            if (CurY + Sc(24) >= ViewTop) and (CurY <= ViewBot) then
+            begin
+              C.Brush.Style := bsClear;
+              SetFontPx(C, 13, True);
+              C.Font.Color := RGBToColor(148, 163, 184);
+              C.TextOut(Ox + PadX, CurY, UpperCase(I18n.T('quickPanel.sectionPicture')));
+            end;
+            CurY := CurY + Sc(24);
+          end;
+
+          RowH := Sc(78);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := RGBToColor(30, 35, 48);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(24, 27, 36);
+              C.Pen.Color := RGBToColor(46, 52, 66);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(12), Sc(12));
+
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 15, True);
+            C.Font.Color := clWhite;
+            if FRows[I].Kind = qrkPicBrightness then
+            begin
+              C.TextOut(R.Left + Sc(16), R.Top + Sc(10), I18n.T('quickPanel.brightnessLabel'));
+              Txt := FormatSignedVal(FPictureState.Brightness);
+              if FPictureState.Brightness = 0 then C.Font.Color := RGBToColor(148, 163, 184)
+              else C.Font.Color := FAccentColor;
+            end
+            else if FRows[I].Kind = qrkPicContrast then
+            begin
+              C.TextOut(R.Left + Sc(16), R.Top + Sc(10), I18n.T('quickPanel.contrastLabel'));
+              Txt := FormatSignedVal(FPictureState.Contrast);
+              if FPictureState.Contrast = 0 then C.Font.Color := RGBToColor(148, 163, 184)
+              else C.Font.Color := FAccentColor;
+            end
+            else
+            begin
+              C.TextOut(R.Left + Sc(16), R.Top + Sc(10), I18n.T('quickPanel.colorTempLabel'));
+              Txt := FormatColorTempLabel(FPictureState.ColorTemp);
+              C.Font.Color := GetColorTempAccent(FPictureState.ColorTemp);
+            end;
+            C.TextOut(R.Right - Sc(16) - C.TextWidth(Txt), R.Top + Sc(10), Txt);
+
+            // [-] button, Slider track, [+] button
+            if FRows[I].Kind = qrkPicBrightness then
+            begin
+              FBrightMinusRect := Rect(R.Left + Sc(14), R.Top + Sc(40), R.Left + Sc(46), R.Top + Sc(66));
+              FBrightPlusRect := Rect(R.Right - Sc(46), R.Top + Sc(40), R.Right - Sc(14), R.Top + Sc(66));
+              TrackR := Rect(FBrightMinusRect.Right + Sc(10), R.Top + Sc(48), FBrightPlusRect.Left - Sc(10), R.Top + Sc(58));
+              FBrightTrackRect := Rect(TrackR.Left, R.Top + Sc(38), TrackR.Right, R.Top + Sc(68));
+            end
+            else if FRows[I].Kind = qrkPicContrast then
+            begin
+              FContrastMinusRect := Rect(R.Left + Sc(14), R.Top + Sc(40), R.Left + Sc(46), R.Top + Sc(66));
+              FContrastPlusRect := Rect(R.Right - Sc(46), R.Top + Sc(40), R.Right - Sc(14), R.Top + Sc(66));
+              TrackR := Rect(FContrastMinusRect.Right + Sc(10), R.Top + Sc(48), FContrastPlusRect.Left - Sc(10), R.Top + Sc(58));
+              FContrastTrackRect := Rect(TrackR.Left, R.Top + Sc(38), TrackR.Right, R.Top + Sc(68));
+            end
+            else
+            begin
+              FTempMinusRect := Rect(R.Left + Sc(14), R.Top + Sc(40), R.Left + Sc(46), R.Top + Sc(66));
+              FTempPlusRect := Rect(R.Right - Sc(46), R.Top + Sc(40), R.Right - Sc(14), R.Top + Sc(66));
+              TrackR := Rect(FTempMinusRect.Right + Sc(10), R.Top + Sc(48), FTempPlusRect.Left - Sc(10), R.Top + Sc(58));
+              FTempTrackRect := Rect(TrackR.Left, R.Top + Sc(38), TrackR.Right, R.Top + Sc(68));
+            end;
+
+            C.Brush.Style := bsSolid;
+            C.Brush.Color := RGBToColor(40, 46, 60);
+            C.Pen.Color := RGBToColor(70, 78, 96);
+            C.Pen.Width := 1;
+            C.RoundRect(Rect(R.Left + Sc(14), R.Top + Sc(40), R.Left + Sc(46), R.Top + Sc(66)), Sc(7), Sc(7));
+            C.RoundRect(Rect(R.Right - Sc(46), R.Top + Sc(40), R.Right - Sc(14), R.Top + Sc(66)), Sc(7), Sc(7));
+
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 16, True);
+            C.Font.Color := clWhite;
+            C.TextOut(R.Left + Sc(14) + (Sc(32) - C.TextWidth('-')) div 2, R.Top + Sc(40) + (Sc(26) - C.TextHeight('-')) div 2, '-');
+            C.TextOut(R.Right - Sc(46) + (Sc(32) - C.TextWidth('+')) div 2, R.Top + Sc(40) + (Sc(26) - C.TextHeight('+')) div 2, '+');
+
+            if FRows[I].Kind = qrkPicColorTemp then
+            begin
+              // Warm -> Neutral -> Cool 3-band reference track
+              C.Brush.Style := bsSolid;
+              C.Pen.Style := psClear;
+              FillW := (TrackR.Right - TrackR.Left) div 3;
+              C.Brush.Color := RGBToColor(180, 118, 34);
+              C.RoundRect(Rect(TrackR.Left, TrackR.Top, TrackR.Left + FillW + Sc(4), TrackR.Bottom), Sc(5), Sc(5));
+              C.Brush.Color := RGBToColor(130, 142, 160);
+              C.FillRect(Rect(TrackR.Left + FillW, TrackR.Top, TrackR.Right - FillW, TrackR.Bottom));
+              C.Brush.Color := RGBToColor(48, 128, 210);
+              C.RoundRect(Rect(TrackR.Right - FillW - Sc(4), TrackR.Top, TrackR.Right, TrackR.Bottom), Sc(5), Sc(5));
+              // Center neutral tick (6500K)
+              BadgeW := (TrackR.Left + TrackR.Right) div 2;
+              C.Pen.Style := psSolid;
+              C.Pen.Color := RGBToColor(226, 232, 240);
+              C.Pen.Width := 1;
+              C.MoveTo(BadgeW, TrackR.Top - Sc(3));
+              C.LineTo(BadgeW, TrackR.Bottom + Sc(3));
+              // Thumb knob
+              PillH := TrackR.Left + Round((TrackR.Right - TrackR.Left) * ((FPictureState.ColorTemp - 3500) / 6000.0));
+              C.Brush.Color := clWhite;
+              C.Pen.Color := GetColorTempAccent(FPictureState.ColorTemp);
+              C.Pen.Width := 2;
+              C.Ellipse(PillH - Sc(8), TrackR.Top - Sc(4), PillH + Sc(8), TrackR.Bottom + Sc(4));
+            end
+            else
+            begin
+              // Track background
+              C.Brush.Style := bsSolid;
+              C.Brush.Color := RGBToColor(44, 50, 64);
+              C.Pen.Style := psClear;
+              C.RoundRect(TrackR, Sc(5), Sc(5));
+              // Center zero tick
+              BadgeW := (TrackR.Left + TrackR.Right) div 2;
+              if FRows[I].Kind = qrkPicBrightness then
+                FillW := Round(((TrackR.Right - TrackR.Left) / 2.0) * (FPictureState.Brightness / 50.0))
+              else
+                FillW := Round(((TrackR.Right - TrackR.Left) / 2.0) * (FPictureState.Contrast / 50.0));
+              if FillW > 0 then
+              begin
+                C.Brush.Color := FAccentColor;
+                C.RoundRect(Rect(BadgeW, TrackR.Top, Min(TrackR.Right, BadgeW + FillW), TrackR.Bottom), Sc(5), Sc(5));
+              end
+              else if FillW < 0 then
+              begin
+                C.Brush.Color := FAccentColor;
+                C.RoundRect(Rect(Max(TrackR.Left, BadgeW + FillW), TrackR.Top, BadgeW, TrackR.Bottom), Sc(5), Sc(5));
+              end;
+              C.Pen.Style := psSolid;
+              C.Pen.Color := RGBToColor(203, 213, 225);
+              C.Pen.Width := 1;
+              C.MoveTo(BadgeW, TrackR.Top - Sc(3));
+              C.LineTo(BadgeW, TrackR.Bottom + Sc(3));
+              // Thumb knob
+              PillH := BadgeW + FillW;
+              C.Brush.Color := clWhite;
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+              C.Ellipse(PillH - Sc(7), TrackR.Top - Sc(3), PillH + Sc(7), TrackR.Bottom + Sc(3));
+            end;
+          end;
+          CurY := CurY + RowH + Sc(8);
+        end;
+
+      qrkPicReset:
+        begin
+          RowH := Sc(42);
+          R := Rect(Ox + PadX, CurY, Ox + W - PadX, CurY + RowH);
+          FRows[I].Rect := R;
+          if (R.Bottom >= ViewTop) and (R.Top <= ViewBot) then
+          begin
+            C.Brush.Style := bsSolid;
+            if IsFoc then
+            begin
+              C.Brush.Color := RGBToColor(34, 40, 54);
+              C.Pen.Color := FAccentColor;
+              C.Pen.Width := 2;
+            end
+            else
+            begin
+              C.Brush.Color := RGBToColor(20, 23, 31);
+              C.Pen.Color := RGBToColor(50, 56, 70);
+              C.Pen.Width := 1;
+            end;
+            C.RoundRect(R, Sc(10), Sc(10));
+            C.Brush.Style := bsClear;
+            SetFontPx(C, 14, True);
+            C.Font.Color := RGBToColor(186, 198, 214);
+            Txt := TruncateText(C, I18n.T('quickPanel.resetPictureBtn'), InnerW - Sc(24));
+            C.TextOut(R.Left + (InnerW - C.TextWidth(Txt)) div 2, R.Top + (RowH - C.TextHeight(Txt)) div 2, Txt);
+          end;
+          CurY := CurY + RowH + Sc(16);
+
+          // Section header for Audio Outputs right after Picture section
           if (CurY + Sc(24) >= ViewTop) and (CurY <= ViewBot) then
           begin
             C.Brush.Style := bsClear;
@@ -1450,10 +1863,67 @@ begin
 
   if (FVolTrackRect.Right > FVolTrackRect.Left) and PtInRect(FVolTrackRect, Point(X, Y)) then
   begin
-    FDraggingVolume := True;
+    FDragTarget := qdtVolume;
     Pct := Round(((X - FVolTrackRect.Left) * 100.0) / Max(1, FVolTrackRect.Right - FVolTrackRect.Left));
     SetVolumeDirect(Pct);
     Exit;
+  end;
+
+  if FPictureState.Enabled then
+  begin
+    if PtInRect(FBrightMinusRect, Point(X, Y)) then
+    begin
+      SetBrightnessDirect(FPictureState.Brightness - 5);
+      Exit;
+    end;
+    if PtInRect(FBrightPlusRect, Point(X, Y)) then
+    begin
+      SetBrightnessDirect(FPictureState.Brightness + 5);
+      Exit;
+    end;
+    if (FBrightTrackRect.Right > FBrightTrackRect.Left) and PtInRect(FBrightTrackRect, Point(X, Y)) then
+    begin
+      FDragTarget := qdtBrightness;
+      Pct := Round((((X - FBrightTrackRect.Left) / Max(1, FBrightTrackRect.Right - FBrightTrackRect.Left)) * 100.0) - 50.0);
+      SetBrightnessDirect(Pct);
+      Exit;
+    end;
+
+    if PtInRect(FContrastMinusRect, Point(X, Y)) then
+    begin
+      SetContrastDirect(FPictureState.Contrast - 5);
+      Exit;
+    end;
+    if PtInRect(FContrastPlusRect, Point(X, Y)) then
+    begin
+      SetContrastDirect(FPictureState.Contrast + 5);
+      Exit;
+    end;
+    if (FContrastTrackRect.Right > FContrastTrackRect.Left) and PtInRect(FContrastTrackRect, Point(X, Y)) then
+    begin
+      FDragTarget := qdtContrast;
+      Pct := Round((((X - FContrastTrackRect.Left) / Max(1, FContrastTrackRect.Right - FContrastTrackRect.Left)) * 100.0) - 50.0);
+      SetContrastDirect(Pct);
+      Exit;
+    end;
+
+    if PtInRect(FTempMinusRect, Point(X, Y)) then
+    begin
+      SetColorTempDirect(FPictureState.ColorTemp - 250);
+      Exit;
+    end;
+    if PtInRect(FTempPlusRect, Point(X, Y)) then
+    begin
+      SetColorTempDirect(FPictureState.ColorTemp + 250);
+      Exit;
+    end;
+    if (FTempTrackRect.Right > FTempTrackRect.Left) and PtInRect(FTempTrackRect, Point(X, Y)) then
+    begin
+      FDragTarget := qdtColorTemp;
+      Pct := 3500 + Round(((X - FTempTrackRect.Left) / Max(1, FTempTrackRect.Right - FTempTrackRect.Left)) * 6000.0);
+      SetColorTempDirect(Pct);
+      Exit;
+    end;
   end;
 
   for I := 0 to High(FRows) do
@@ -1462,7 +1932,7 @@ begin
     begin
       FFocusIdx := I;
       FPaintBox.Invalidate;
-      if FRows[I].Kind <> qrkVolume then
+      if not (FRows[I].Kind in [qrkVolume, qrkPicBrightness, qrkPicContrast, qrkPicColorTemp]) then
         ActivateFocusedRow;
       Exit;
     end;
@@ -1475,18 +1945,42 @@ var
 begin
   if Shift = [] then ;
   if Y < -9999 then ;
-  if not FDraggingVolume then Exit;
-  if FVolTrackRect.Right <= FVolTrackRect.Left then Exit;
-  Pct := Round(((X - FVolTrackRect.Left) * 100.0) / Max(1, FVolTrackRect.Right - FVolTrackRect.Left));
-  if Pct < 0 then Pct := 0 else if Pct > 100 then Pct := 100;
-  if Abs(Pct - FAudioStatus.VolumePercent) >= 2 then
-    SetVolumeDirect(Pct);
+  case FDragTarget of
+    qdtVolume:
+      begin
+        if FVolTrackRect.Right <= FVolTrackRect.Left then Exit;
+        Pct := Round(((X - FVolTrackRect.Left) * 100.0) / Max(1, FVolTrackRect.Right - FVolTrackRect.Left));
+        if Pct < 0 then Pct := 0 else if Pct > 100 then Pct := 100;
+        if Abs(Pct - FAudioStatus.VolumePercent) >= 2 then
+          SetVolumeDirect(Pct);
+      end;
+    qdtBrightness:
+      begin
+        if FBrightTrackRect.Right <= FBrightTrackRect.Left then Exit;
+        Pct := Round((((X - FBrightTrackRect.Left) / Max(1, FBrightTrackRect.Right - FBrightTrackRect.Left)) * 100.0) - 50.0);
+        if Abs(Pct - FPictureState.Brightness) >= 2 then
+          SetBrightnessDirect(Pct, False);
+      end;
+    qdtContrast:
+      begin
+        if FContrastTrackRect.Right <= FContrastTrackRect.Left then Exit;
+        Pct := Round((((X - FContrastTrackRect.Left) / Max(1, FContrastTrackRect.Right - FContrastTrackRect.Left)) * 100.0) - 50.0);
+        if Abs(Pct - FPictureState.Contrast) >= 2 then
+          SetContrastDirect(Pct, False);
+      end;
+    qdtColorTemp:
+      begin
+        if FTempTrackRect.Right <= FTempTrackRect.Left then Exit;
+        Pct := 3500 + Round(((X - FTempTrackRect.Left) / Max(1, FTempTrackRect.Right - FTempTrackRect.Left)) * 6000.0);
+        SetColorTempDirect(Pct, False);
+      end;
+  end;
 end;
 
 procedure TQuickPanelForm.OnMouseUpPanel(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
 begin
   if (Button = mbLeft) or (Shift = []) or (X < 0) or (Y < 0) then ;
-  FDraggingVolume := False;
+  FDragTarget := qdtNone;
 end;
 
 function ShowQuickPanel(
@@ -1497,7 +1991,9 @@ function ShowQuickPanel(
   const AAccentColorHex: string;
   AGamepadConnected: Boolean;
   ATargetMonitorIndex: Integer = -1;
-  AUiSoundsEnabled: Boolean = True
+  AUiSoundsEnabled: Boolean = True;
+  APictureState: PQuickPictureState = nil;
+  AOnPictureChange: TQuickPictureChangeEvent = nil
 ): TQuickPanelResult;
 var
   Panel: TQuickPanelForm;
@@ -1511,7 +2007,9 @@ begin
     AAccentColorHex,
     AGamepadConnected,
     ATargetMonitorIndex,
-    AUiSoundsEnabled
+    AUiSoundsEnabled,
+    APictureState,
+    AOnPictureChange
   );
   try
     if AExternalMode then

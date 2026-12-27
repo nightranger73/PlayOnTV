@@ -163,6 +163,9 @@ type
     IptvCustomEpgUrl: string;   // optional local .xml/.gz or remote XMLTV URL
     IptvLastChannelId: string;
     IptvFavoriteIds: array of string;
+    IptvBrightness: Integer;    // -50..+50 (default 0)
+    IptvContrast: Integer;      // -50..+50 (default 0)
+    IptvColorTemp: Integer;     // 3500..9500 K (default 6500 = neutral)
   end;
 
   TLauncherConfig = class
@@ -1151,6 +1154,9 @@ begin
   Settings.IptvCustomEpgUrl := '';
   Settings.IptvLastChannelId := '';
   SetLength(Settings.IptvFavoriteIds, 0);
+  Settings.IptvBrightness := 0;
+  Settings.IptvContrast := 0;
+  Settings.IptvColorTemp := 6500;
 end;
 
 function TLauncherConfig.IsIptvFavorite(const AChanId: string): Boolean;
@@ -1386,6 +1392,15 @@ begin
             end;
             SetLength(Settings.IptvFavoriteIds, ValidItems);
           end;
+          Settings.IptvBrightness := SetObj.Get('iptvBrightness', 0);
+          if Settings.IptvBrightness < -50 then Settings.IptvBrightness := -50
+          else if Settings.IptvBrightness > 50 then Settings.IptvBrightness := 50;
+          Settings.IptvContrast := SetObj.Get('iptvContrast', 0);
+          if Settings.IptvContrast < -50 then Settings.IptvContrast := -50
+          else if Settings.IptvContrast > 50 then Settings.IptvContrast := 50;
+          Settings.IptvColorTemp := SetObj.Get('iptvColorTemp', 6500);
+          if Settings.IptvColorTemp < 3500 then Settings.IptvColorTemp := 3500
+          else if Settings.IptvColorTemp > 9500 then Settings.IptvColorTemp := 9500;
         end;
 
         TabsNode := Root.Find('tabs');
@@ -1518,6 +1533,9 @@ begin
         if Trim(Settings.IptvFavoriteIds[I]) <> '' then
           ItemsArr.Add(LowerCase(Trim(Settings.IptvFavoriteIds[I])));
       SetObj.Add('iptvFavoriteIds', ItemsArr);
+      SetObj.Add('iptvBrightness', Settings.IptvBrightness);
+      SetObj.Add('iptvContrast', Settings.IptvContrast);
+      SetObj.Add('iptvColorTemp', Settings.IptvColorTemp);
       Root.Add('settings', SetObj);
 
       TabsArr := TJSONArray.Create;

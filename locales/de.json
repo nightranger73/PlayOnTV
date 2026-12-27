@@ -394,7 +394,16 @@
     "sectionSystem": "Systeminfo",
     "noGamepad": "Kein Gamepad",
     "footerHint": "Hoch/Runter: Wählen  ·  Links/Rechts: Lautstärke  ·  OK: Bestätigen  ·  B/Esc: Schließen",
-    "companionQrBtn": "Companion Web QR & Passwort"
+    "companionQrBtn": "Companion Web QR & Passwort",
+    "sectionPicture": "TV-Bild",
+    "brightnessLabel": "Helligkeit",
+    "contrastLabel": "Kontrast",
+    "colorTempLabel": "Farbtemp.",
+    "tempWarm": "Warm",
+    "tempNeutral": "Neutral",
+    "tempCool": "Kalt",
+    "resetPictureBtn": "Bild zurücksetzen",
+    "pictureResetDone": "Bildeinstellungen zurückgesetzt"
   },
   "companion": {
     "qrTitle": "LAN Web-Companion",
