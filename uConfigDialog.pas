@@ -14,7 +14,7 @@ interface
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
   uTypes, uInputManager, uAppDiscovery, uI18n, uSystemPower, uUiAudio,
-  uDialogCommon, uFilePickerDialog, uCoverBrowserDialog, uSettingsDialog, uUpdateDialog;
+  uDialogCommon, uFilePickerDialog, uCoverBrowserDialog, uSettingsDialog, uUpdateDialog, uIptvManager;
 
 function ShowVirtualKeyboardDialog(
   AOwner: TComponent;
@@ -105,7 +105,7 @@ type
     FPaintBox: TPaintBox;
     FInput: TInputManager;
     FIsNew: Boolean;
-    FTabIndex: Integer; // 0: Application, 1: URL/PWA, 2: Submenu
+    FTabIndex: Integer; // 0: Application, 1: URL/PWA, 2: Submenu, 3: Live TV
     FFocusRow: Integer; // -1: Tab Bar, 0..N: Fields, 99: Bottom Action Bar
     FBottomBtnIdx: Integer; // 0: Save, 1: Cancel, 2: Delete
     FAppListIdx: Integer;
@@ -119,6 +119,11 @@ type
     FPwaIsolatedProfile: Boolean;
     FUrlPolicyIdx: Integer;
     FSubTitle: string;
+    FLiveTvTitle: string;
+    FLiveTvProvider: string; // '' = default from Settings, or 'freetv'/'iptvorg'/'both'/'custom'
+    FLiveTvCountry: string;  // ''/'default' = use global Settings country, or specific country code
+    FLiveTvCustomUrl: string;// optional per-tile custom .m3u/.m3u8 file or URL
+    FLiveTvIcon: string;
     FTileSize: string;
     FCoverPath: string;
     FStatusMsg: string;
@@ -127,6 +132,9 @@ type
     procedure OnFormShow(Sender: TObject);
     procedure HandleNav(Sender: TObject; aAction: TNavAction);
     procedure CycleEditorTileSize(Delta: Integer);
+    procedure CycleLiveTvProvider(Delta: Integer);
+    procedure CycleLiveTvCountry(Delta: Integer);
+    procedure BrowseLiveTvCustomFile;
     procedure OpenCoverBrowserPicker;
     procedure ActivateFocusedRow;
     procedure OpenAppBrowserPicker;
@@ -610,6 +618,11 @@ begin
   FUrlPolicyIdx := 0;
   FPwaIsolatedProfile := True;
   FPwaURL := 'https://';
+  FLiveTvTitle := I18n.T('iptv.title');
+  FLiveTvProvider := '';
+  FLiveTvCountry := 'default';
+  FLiveTvCustomUrl := '';
+  FLiveTvIcon := 'builtin:livetv';
   FTileSize := '1x1';
   FCoverPath := '';
   FDeleteReq := False;
@@ -660,7 +673,8 @@ begin
   case FTabIndex of
     0: Result := 7;
     1: Result := 8;
-    else Result := 3;
+    2: Result := 3;
+    else Result := 5; // Live TV: Name, Provider, Country/CustomM3U, Tile Size, Cover, Icon
   end;
 end;
 
@@ -668,6 +682,49 @@ procedure TItemEditor10FootForm.CycleEditorTileSize(Delta: Integer);
 begin
   FTileSize := CycleTileSize(FTileSize, Delta);
   FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.CycleLiveTvProvider(Delta: Integer);
+begin
+  FLiveTvProvider := CycleIptvProviderCode(FLiveTvProvider, Delta, True, True);
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.CycleLiveTvCountry(Delta: Integer);
+var
+  Cur: string;
+begin
+  Cur := LowerCase(Trim(FLiveTvCountry));
+  if (Cur = '') or (Cur = 'default') then Cur := 'auto';
+  Cur := CycleIptvCountryCode(Cur, Delta, True);
+  if Cur = 'auto' then FLiveTvCountry := 'default'
+  else FLiveTvCountry := Cur;
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.BrowseLiveTvCustomFile;
+var
+  PickedFile, InitDir: string;
+begin
+  FInput.PausePolling(True);
+  try
+    if (FLiveTvCustomUrl <> '') and FileExists(FLiveTvCustomUrl) then
+      InitDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FLiveTvCustomUrl))
+    else
+      InitDir := ExcludeTrailingPathDelimiter(GetUserDir);
+    if ShowFilePicker10FootDialog(
+         Self,
+         I18n.T('settings.iptvCustomFileTitle'),
+         InitDir,
+         '.m3u;.m3u8;.txt',
+         PickedFile
+       ) then
+      FLiveTvCustomUrl := PickedFile;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
 end;
 
 procedure TItemEditor10FootForm.OpenCoverBrowserPicker;
@@ -678,7 +735,8 @@ begin
   case FTabIndex of
     0: InitQuery := FAppTitle;
     1: InitQuery := FUrlTitle;
-    else InitQuery := FSubTitle;
+    2: InitQuery := FSubTitle;
+    else InitQuery := FLiveTvTitle;
   end;
 
   FInput.PausePolling(True);
@@ -851,13 +909,28 @@ begin
       8: BrowseLocalIcon(FUrlIcon);
     end;
   end
-  else
+  else if FTabIndex = 2 then
   begin
     case FFocusRow of
       0: RunVirtualKeyboard(I18n.T('editor.promptSubmenuName'), FSubTitle);
       1: CycleEditorTileSize(1);
       2: OpenCoverBrowserPicker;
       3: FFolderIconIdx := (FFolderIconIdx + 1) mod Length(FolderCategoryDefs);
+    end;
+  end
+  else
+  begin
+    case FFocusRow of
+      0: RunVirtualKeyboard(I18n.T('editor.promptLiveTvName'), FLiveTvTitle);
+      1: CycleLiveTvProvider(1);
+      2:
+        if FLiveTvProvider = 'custom' then
+          BrowseLiveTvCustomFile
+        else
+          CycleLiveTvCountry(1);
+      3: CycleEditorTileSize(1);
+      4: OpenCoverBrowserPicker;
+      5: BrowseLocalIcon(FLiveTvIcon);
     end;
   end;
   FPaintBox.Invalidate;
@@ -873,12 +946,12 @@ begin
   case aAction of
     naPrevTab:
       begin
-        FTabIndex := (FTabIndex + 2) mod 3;
+        FTabIndex := (FTabIndex + 3) mod 4;
         FFocusRow := 0;
       end;
     naNextTab:
       begin
-        FTabIndex := (FTabIndex + 1) mod 3;
+        FTabIndex := (FTabIndex + 1) mod 4;
         FFocusRow := 0;
       end;
     naUp:
@@ -903,7 +976,7 @@ begin
     naLeft:
       begin
         if FFocusRow = -1 then
-          FTabIndex := (FTabIndex + 2) mod 3
+          FTabIndex := (FTabIndex + 3) mod 4
         else if FFocusRow = 99 then
         begin
           if FBottomBtnIdx < MaxBottomBtn then Inc(FBottomBtnIdx)
@@ -924,12 +997,23 @@ begin
         else if (FTabIndex = 2) and (FFocusRow = 1) then
           CycleEditorTileSize(-1)
         else if (FTabIndex = 2) and (FFocusRow = 3) and (FFolderIconIdx > 0) then
-          Dec(FFolderIconIdx);
+          Dec(FFolderIconIdx)
+        else if (FTabIndex = 3) and (FFocusRow = 1) then
+          CycleLiveTvProvider(-1)
+        else if (FTabIndex = 3) and (FFocusRow = 2) then
+        begin
+          if FLiveTvProvider = 'custom' then
+            RunVirtualKeyboard(I18n.T('settings.iptvCustomUrlPrompt'), FLiveTvCustomUrl)
+          else
+            CycleLiveTvCountry(-1);
+        end
+        else if (FTabIndex = 3) and (FFocusRow = 3) then
+          CycleEditorTileSize(-1);
       end;
     naRight:
       begin
         if FFocusRow = -1 then
-          FTabIndex := (FTabIndex + 1) mod 3
+          FTabIndex := (FTabIndex + 1) mod 4
         else if FFocusRow = 99 then
         begin
           if FBottomBtnIdx > 0 then Dec(FBottomBtnIdx)
@@ -950,7 +1034,18 @@ begin
         else if (FTabIndex = 2) and (FFocusRow = 1) then
           CycleEditorTileSize(1)
         else if (FTabIndex = 2) and (FFocusRow = 3) and (FFolderIconIdx < High(FolderCategoryDefs)) then
-          Inc(FFolderIconIdx);
+          Inc(FFolderIconIdx)
+        else if (FTabIndex = 3) and (FFocusRow = 1) then
+          CycleLiveTvProvider(1)
+        else if (FTabIndex = 3) and (FFocusRow = 2) then
+        begin
+          if FLiveTvProvider = 'custom' then
+            RunVirtualKeyboard(I18n.T('settings.iptvCustomUrlPrompt'), FLiveTvCustomUrl)
+          else
+            CycleLiveTvCountry(1);
+        end
+        else if (FTabIndex = 3) and (FFocusRow = 3) then
+          CycleEditorTileSize(1);
       end;
     naResizeTile:
       CycleEditorTileSize(1);
@@ -980,7 +1075,7 @@ begin
   if Button <> mbLeft then Exit;
   if (Y >= 72) and (Y <= 120) then
   begin
-    for I := 0 to 2 do
+    for I := 0 to 3 do
     begin
       R := Rect(36 + I * 215, 72, 36 + I * 215 + 200, 120);
       if PtInRect(R, Point(X, Y)) then
@@ -1003,7 +1098,7 @@ begin
     begin FDeleteReq := True; ModalResult := mrOk; Exit; end;
   end;
 
-  if (FTabIndex = 0) or (FTabIndex = 1) then
+  if (FTabIndex = 0) or (FTabIndex = 1) or (FTabIndex = 3) then
   begin
     if Y >= FIELD_TOP then
     begin
@@ -1052,7 +1147,7 @@ var
   FocusCol: TColor;
   I, Col, Row: Integer;
   R: TRect;
-  TabLabels: array[0..2] of string;
+  TabLabels: array[0..3] of string;
 
   procedure DrawFieldRow(aRowIdx: Integer; aTopY: Integer; const aLbl, aVal, aActionHint: string);
   var
@@ -1087,7 +1182,7 @@ var
   end;
 
 var
-  BName, ProfileText, PolicyText, AppSummary, NavHintStr, FolderLbl, BtnLbl, CoverDisp: string;
+  BName, ProfileText, PolicyText, AppSummary, NavHintStr, FolderLbl, BtnLbl, CoverDisp, LiveCountryDisp: string;
 begin
   C := FPaintBox.Canvas;
   FocusCol := RGBToColor(56, 189, 248);
@@ -1095,6 +1190,7 @@ begin
   TabLabels[0] := I18n.T('editor.tabApp');
   TabLabels[1] := I18n.T('editor.tabPwa');
   TabLabels[2] := I18n.T('editor.tabSubmenu');
+  TabLabels[3] := I18n.T('editor.tabLiveTv');
 
   if Trim(FCoverPath) = '' then
     CoverDisp := I18n.T('editor.coverNone')
@@ -1122,8 +1218,8 @@ begin
   NavHintStr := I18n.T('editor.navHint');
   C.TextOut(Width - 36 - C.TextWidth(NavHintStr), 26, NavHintStr);
 
-  // 3 Tab Headers
-  for I := 0 to 2 do
+  // 4 Tab Headers
+  for I := 0 to 3 do
   begin
     R := Rect(36 + I * 215, 72, 36 + I * 215 + 200, 120);
     C.Brush.Style := bsSolid;
@@ -1188,7 +1284,7 @@ begin
     DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
     DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldCustomIcon'), FUrlIcon, I18n.T('editor.actionBrowseFile'));
   end
-  else
+  else if FTabIndex = 2 then
   begin
     DrawFieldRow(0, FIELD_TOP + 0 * FIELD_STEP, I18n.T('editor.fieldSubmenuName'), FSubTitle, I18n.T('editor.actionKeyboard'));
     DrawFieldRow(1, FIELD_TOP + 1 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
@@ -1224,6 +1320,35 @@ begin
         FolderLbl
       );
     end;
+  end
+  else
+  begin
+    DrawFieldRow(0, FIELD_TOP + 0 * FIELD_STEP, I18n.T('editor.fieldLiveTvName'), FLiveTvTitle, I18n.T('editor.actionKeyboard'));
+    DrawFieldRow(1, FIELD_TOP + 1 * FIELD_STEP, I18n.T('editor.fieldLiveTvProvider'),
+      GetIptvProviderLabel(FLiveTvProvider), I18n.T('settings.languageSwitchHint'));
+    if FLiveTvProvider = 'custom' then
+    begin
+      if Trim(FLiveTvCustomUrl) = '' then
+        LiveCountryDisp := I18n.T('editor.liveTvCustomDefault')
+      else if FileExists(FLiveTvCustomUrl) then
+        LiveCountryDisp := ExtractFileName(FLiveTvCustomUrl)
+      else
+        LiveCountryDisp := FLiveTvCustomUrl;
+      DrawFieldRow(2, FIELD_TOP + 2 * FIELD_STEP, I18n.T('editor.fieldLiveTvCustomSource'),
+        LiveCountryDisp, I18n.T('settings.iptvCustomPlaylistHint'));
+    end
+    else
+    begin
+      if (Trim(FLiveTvCountry) = '') or (LowerCase(Trim(FLiveTvCountry)) = 'default') then
+        LiveCountryDisp := I18n.T('editor.liveTvCountryDefault')
+      else
+        LiveCountryDisp := GetIptvCountryLabel(FLiveTvCountry);
+      DrawFieldRow(2, FIELD_TOP + 2 * FIELD_STEP, I18n.T('editor.fieldLiveTvCountry'),
+        LiveCountryDisp, I18n.T('settings.languageSwitchHint'));
+    end;
+    DrawFieldRow(3, FIELD_TOP + 3 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
+    DrawFieldRow(4, FIELD_TOP + 4 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
+    DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldCustomIcon'), FLiveTvIcon, I18n.T('editor.actionBrowseFile'));
   end;
 
   // Bottom buttons (FFocusRow = 99, FBottomBtnIdx = 0 Save | 1 Cancel | 2 Delete)
@@ -1357,6 +1482,20 @@ begin
               if FolderCategoryDefs[I].IconKey = Item.IconPath then
                 F.FFolderIconIdx := I;
           end;
+        likLiveTV:
+          begin
+            F.FTabIndex := 3;
+            F.FLiveTvTitle := Item.Title;
+            F.FLiveTvProvider := LowerCase(Trim(Item.Args));
+            if (F.FLiveTvProvider <> 'freetv') and (F.FLiveTvProvider <> 'iptvorg') and
+               (F.FLiveTvProvider <> 'both') and (F.FLiveTvProvider <> 'custom') then
+              F.FLiveTvProvider := '';
+            if Trim(Item.Command) <> '' then F.FLiveTvCountry := LowerCase(Trim(Item.Command))
+            else F.FLiveTvCountry := 'default';
+            F.FLiveTvCustomUrl := Trim(Item.PwaURL);
+            if Trim(Item.IconPath) <> '' then F.FLiveTvIcon := Item.IconPath
+            else F.FLiveTvIcon := 'builtin:livetv';
+          end;
         else
           begin
             F.FTabIndex := 0;
@@ -1427,6 +1566,39 @@ begin
               Item.IconPath := FolderCategoryDefs[0].IconKey;
               Item.AccentColorHex := FolderCategoryDefs[0].ColorHex;
             end;
+            Item.InputPolicy := ipSuspendInput;
+          end;
+        3:
+          begin
+            Item.Kind := likLiveTV;
+            Item.Title := Trim(F.FLiveTvTitle);
+            if Item.Title = '' then Item.Title := I18n.T('iptv.title');
+            Item.Args := LowerCase(Trim(F.FLiveTvProvider));
+            if (Trim(F.FLiveTvCountry) = '') or (LowerCase(Trim(F.FLiveTvCountry)) = 'default') then
+              Item.Command := ''
+            else
+              Item.Command := LowerCase(Trim(F.FLiveTvCountry));
+            if Item.Args = 'custom' then
+            begin
+              Item.PwaURL := Trim(F.FLiveTvCustomUrl);
+              if Item.PwaURL <> '' then
+                Item.Subtitle := GetIptvProviderLabel('custom') + '  ·  ' + ExtractFileName(Item.PwaURL)
+              else
+                Item.Subtitle := GetIptvProviderLabel('custom');
+            end
+            else
+            begin
+              Item.PwaURL := '';
+              if Item.Command <> '' then
+                Item.Subtitle := GetIptvProviderLabel(Item.Args, True) + '  ·  ' + GetIptvCountryLabel(Item.Command)
+              else if Item.Args <> '' then
+                Item.Subtitle := GetIptvProviderLabel(Item.Args)
+              else
+                Item.Subtitle := I18n.T('iptv.title');
+            end;
+            if Trim(F.FLiveTvIcon) <> '' then Item.IconPath := Trim(F.FLiveTvIcon)
+            else Item.IconPath := 'builtin:livetv';
+            Item.AccentColorHex := '#38bdf8';
             Item.InputPolicy := ipSuspendInput;
           end;
         else

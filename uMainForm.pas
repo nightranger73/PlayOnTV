@@ -12,10 +12,10 @@ unit uMainForm;
 interface
 
 uses
-  Classes, SysUtils, Types, DateUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
+  Classes, SysUtils, Types, Math, DateUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
   LCLType, IntfGraphics, GraphType, FPImage, fpjson,
   uTypes, uInputManager, uAppDiscovery, uSystemPower, uScreenInhibit, uUiAudio,
-  uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel, uWebCompanion;
+  uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel, uWebCompanion, uIptvPlayer;
 
 type
   TAtvCardHit = record
@@ -148,6 +148,7 @@ type
     FLastClockTick: QWord;
     FDispWatchTriggeredByCec: Boolean;
     FDispWatchLastToastSec: Integer;
+    FLiveTvActive: Boolean;
     function GetUiScale: Double;
     function Sc(aPx: Integer): Integer;
     function ScF(aFontPt: Integer): Integer;
@@ -215,6 +216,8 @@ type
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
     procedure OpenQuickPanel(AAllowOverNative: Boolean = False);
+    procedure OpenLiveTvPlayer(const ACountryOverride: string = '';
+      const AProviderOverride: string = ''; const ACustomPlaylistOverride: string = '');
     procedure OpenCompanionQR(AExternalMode: Boolean);
     procedure SyncWebCompanionState;
     procedure PushCompanionStateSnapshot;
@@ -560,11 +563,11 @@ end;
 
 procedure TMainForm.RebuildFavRecentList;
 const
-  MAX_RECENT_NON_FAV = 12;
-  MAX_TOTAL_ITEMS = 24;
+  MAX_FAVORITES = 8;
+  MAX_RECENT_NON_FAV = 6;
 var
   Favs, Recents: array of TLauncherItem;
-  I, J, K: Integer;
+  I, J, FavCnt, RecCnt: Integer;
   Tmp: TLauncherItem;
 
   procedure CollectRecursive(Item: TLauncherItem);
@@ -625,22 +628,20 @@ begin
     Recents[J + 1] := Tmp;
   end;
 
-  K := Length(Recents);
-  if K > MAX_RECENT_NON_FAV then K := MAX_RECENT_NON_FAV;
-  I := Length(Favs) + K;
-  if I > MAX_TOTAL_ITEMS then I := MAX_TOTAL_ITEMS;
-  SetLength(FFavRecentItems, I);
+  FavCnt := Length(Favs);
+  if FavCnt > MAX_FAVORITES then FavCnt := MAX_FAVORITES;
+  RecCnt := Length(Recents);
+  if RecCnt > MAX_RECENT_NON_FAV then RecCnt := MAX_RECENT_NON_FAV;
+  SetLength(FFavRecentItems, FavCnt + RecCnt);
 
   J := 0;
-  for I := 0 to High(Favs) do
+  for I := 0 to FavCnt - 1 do
   begin
-    if J >= Length(FFavRecentItems) then Break;
     FFavRecentItems[J] := Favs[I];
     Inc(J);
   end;
-  for I := 0 to K - 1 do
+  for I := 0 to RecCnt - 1 do
   begin
-    if J >= Length(FFavRecentItems) then Break;
     FFavRecentItems[J] := Recents[I];
     Inc(J);
   end;
@@ -2157,6 +2158,13 @@ begin
     Exit;
   end;
 
+  if aAction = naLiveTv then
+  begin
+    if (not FShowPowerOverlay) and (not FShowContextMenu) then
+      OpenLiveTvPlayer;
+    Exit;
+  end;
+
   if FShowPowerOverlay then
   begin
     case aAction of
@@ -2736,6 +2744,15 @@ begin
     Exit;
   end;
 
+  if Item.Kind = likLiveTV then
+  begin
+    Item.LastLaunchedUnix := DateTimeToUnix(Now);
+    RebuildFavRecentList;
+    FConfig.SaveToFile(FConfigFile);
+    OpenLiveTvPlayer(Item.Command, Item.Args, Item.PwaURL);
+    Exit;
+  end;
+
   SigFile := GetKillBrowserSignalFile;
   if FileExists(SigFile) then DeleteFile(SigFile);
   VkSigFile := GetVirtualKeyboardSignalFile;
@@ -3243,6 +3260,35 @@ begin
   end;
 end;
 
+procedure TMainForm.OpenLiveTvPlayer(const ACountryOverride: string = '';
+  const AProviderOverride: string = ''; const ACustomPlaylistOverride: string = '');
+var
+  ErrMsg: string;
+  Ok: Boolean;
+begin
+  if FPendingMinimize or FQuickPanelOpen or IsEmbeddedModalActive or FLiveTvActive then Exit;
+  CancelStartupFocusGuard;
+  FReorderMode := False;
+  FShowContextMenu := False;
+  FShowPowerOverlay := False;
+  PlaySfx(uskSelect);
+  ErrMsg := '';
+  FLiveTvActive := True;
+  PushCompanionStateSnapshot;
+  try
+    Ok := RunIptvLiveTvPlayer(Self, FConfig, FConfigFile, FInputMgr, ErrMsg,
+      ACountryOverride, AProviderOverride, ACustomPlaylistOverride);
+  finally
+    FLiveTvActive := False;
+    PushCompanionStateSnapshot;
+  end;
+  if (not Ok) and (ErrMsg <> '') then
+    ShowToast(ErrMsg, True, 6000);
+  if CanFocus then SetFocus;
+  RestoreLauncherToForeground;
+  PaintBoxUI.Invalidate;
+end;
+
 procedure TMainForm.OpenCompanionQR(AExternalMode: Boolean);
 var
   PassChanged: Boolean;
@@ -3323,7 +3369,10 @@ begin
   try
     Root.Add('ok', True);
     Root.Add('version', APP_VERSION);
-    if ExtRunning then
+    Root.Add('liveTvActive', FLiveTvActive);
+    if FLiveTvActive then
+      Root.Add('activeApp', I18n.T('iptv.title'))
+    else if ExtRunning then
       Root.Add('activeApp', Trim(FRunningItemTitle))
     else
       Root.Add('activeApp', '');
@@ -3339,6 +3388,7 @@ begin
         It := FConfig.Tabs[I].Items[J];
         if It.Kind = likPWA then KindStr := 'pwa'
         else if It.Kind = likSubmenu then KindStr := 'submenu'
+        else if It.Kind = likLiveTV then KindStr := 'livetv'
         else KindStr := 'app';
         ItemObj := TJSONObject.Create;
         ItemObj.Add('id', It.ID);
@@ -3407,11 +3457,17 @@ var
   It: TLauncherItem;
 begin
   ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
-  ModalActive := IsEmbeddedModalActive or
+  ModalActive := IsEmbeddedModalActive or FLiveTvActive or
     ((Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Self) and Screen.ActiveForm.Visible);
   case Cmd.Kind of
     ccTypeText:
       begin
+        if FLiveTvActive then
+        begin
+          PrevWinRef := CaptureExternalForegroundWindow;
+          SendTextToExternalWindow(PrevWinRef, Cmd.TextVal, Cmd.BoolVal, not Cmd.BoolVal2);
+          Exit;
+        end;
         if DispatchUtf8TextToActiveModal(Cmd.TextVal, Cmd.BoolVal) then Exit;
         if ModalActive and (not ExtRunning) then Exit;
         if ExtRunning then
@@ -3423,6 +3479,16 @@ begin
       end;
     ccSpecialKey:
       begin
+        if FLiveTvActive then
+        begin
+          NavAct := naNone;
+          if Cmd.StrVal1 = 'enter' then NavAct := naConfirm
+          else if (Cmd.StrVal1 = 'esc') or (Cmd.StrVal1 = 'backspace') then NavAct := naBack
+          else if Cmd.StrVal1 = 'space' then NavAct := naContextMenu;
+          if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
+            FInputMgr.OnNavAction(Self, NavAct);
+          Exit;
+        end;
         if ModalActive then
         begin
           if Cmd.StrVal1 = 'enter' then DispatchKeyToActiveModal(VK_RETURN)
@@ -3448,6 +3514,26 @@ begin
       end;
     ccNav:
       begin
+        if FLiveTvActive then
+        begin
+          NavAct := naNone;
+          if Cmd.StrVal1 = 'up' then NavAct := naUp
+          else if Cmd.StrVal1 = 'down' then NavAct := naDown
+          else if Cmd.StrVal1 = 'left' then NavAct := naLeft
+          else if Cmd.StrVal1 = 'right' then NavAct := naRight
+          else if Cmd.StrVal1 = 'confirm' then NavAct := naConfirm
+          else if Cmd.StrVal1 = 'back' then NavAct := naBack
+          else if Cmd.StrVal1 = 'prevTab' then NavAct := naPrevTab
+          else if Cmd.StrVal1 = 'nextTab' then NavAct := naNextTab
+          else if Cmd.StrVal1 = 'contextMenu' then NavAct := naContextMenu
+          else if (Cmd.StrVal1 = 'settings') or (Cmd.StrVal1 = 'quickPanel') or (Cmd.StrVal1 = 'iptvGuide') then NavAct := naSettings
+          else if Cmd.StrVal1 = 'iptvList' then NavAct := naLiveTv
+          else if Cmd.StrVal1 = 'iptvProvider' then NavAct := naNewCategory
+          else if (Cmd.StrVal1 = 'powerMenu') or (Cmd.StrVal1 = 'killExternalApp') then NavAct := naKillExternalApp;
+          if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
+            FInputMgr.OnNavAction(Self, NavAct);
+          Exit;
+        end;
         if Cmd.StrVal1 = 'killExternalApp' then
         begin
           if ExtRunning then KillRunningExternalApp;
@@ -3534,6 +3620,8 @@ begin
       end;
     ccPower:
       begin
+        if FLiveTvActive and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
+          FInputMgr.OnNavAction(Self, naKillExternalApp);
         if Cmd.StrVal1 = 'suspend' then
         begin
           ExecuteSystemPower(paSleep);
@@ -4527,7 +4615,17 @@ begin
     if IconY < R.Top + Sc(16) then IconY := R.Top + Sc(16);
     IconR := Rect(IconX, IconY, IconX + EffIconSz, IconY + EffIconSz);
 
-    if (Item.IconPath <> '') and (Pos('builtin:', Item.IconPath) = 1) then
+    if (Item.IconPath = 'builtin:livetv') or ((Item.Kind = likLiveTV) and (Trim(Item.IconPath) = '')) then
+    begin
+      aCanvas.Brush.Style := bsSolid;
+      aCanvas.Brush.Color := HexToColorDef(Item.AccentColorHex, aFocusCol);
+      aCanvas.Pen.Style := psClear;
+      if RadIcon > 0 then aCanvas.RoundRect(IconR, RadIcon, RadIcon) else aCanvas.Rectangle(IconR);
+      aCanvas.Pen.Style := psSolid;
+      DrawCategoryIconVector(aCanvas, Rect(IconR.Left + Sc(14), IconR.Top + Sc(14), IconR.Right - Sc(14), IconR.Bottom - Sc(14)),
+        'streaming', clWhite, Max(2, Sc(3)));
+    end
+    else if (Item.IconPath <> '') and (Pos('builtin:', Item.IconPath) = 1) then
       DrawFolderCategoryIcon(aCanvas, IconR, Item.IconPath, HexToColorDef(Item.AccentColorHex, aFocusCol))
     else
     begin
@@ -4938,7 +5036,17 @@ begin
         HeroArtR.Left + ((HeroArtR.Right - HeroArtR.Left) + EffIconSz) div 2,
         HeroArtR.Top + ((HeroArtR.Bottom - HeroArtR.Top) + EffIconSz) div 2
       );
-      if (HeroItem.IconPath <> '') and (Pos('builtin:', HeroItem.IconPath) = 1) then
+      if (HeroItem.IconPath = 'builtin:livetv') or ((HeroItem.Kind = likLiveTV) and (Trim(HeroItem.IconPath) = '')) then
+      begin
+        aCanvas.Brush.Style := bsSolid;
+        aCanvas.Brush.Color := HexToColorDef(HeroItem.AccentColorHex, aFocusCol);
+        aCanvas.Pen.Style := psClear;
+        if RadIcon > 0 then aCanvas.RoundRect(IconR, RadIcon, RadIcon) else aCanvas.Rectangle(IconR);
+        aCanvas.Pen.Style := psSolid;
+        DrawCategoryIconVector(aCanvas, Rect(IconR.Left + Sc(12), IconR.Top + Sc(12), IconR.Right - Sc(12), IconR.Bottom - Sc(12)),
+          'streaming', clWhite, Max(2, Sc(3)));
+      end
+      else if (HeroItem.IconPath <> '') and (Pos('builtin:', HeroItem.IconPath) = 1) then
         DrawFolderCategoryIcon(aCanvas, IconR, HeroItem.IconPath, HexToColorDef(HeroItem.AccentColorHex, aFocusCol))
       else
       begin
@@ -5202,7 +5310,17 @@ begin
             CardR.Left + ((CardR.Right - CardR.Left) + EffIconSz) div 2,
             CardR.Top + Sc(18) + EffIconSz
           );
-          if (CardItem.IconPath <> '') and (Pos('builtin:', CardItem.IconPath) = 1) then
+          if (CardItem.IconPath = 'builtin:livetv') or ((CardItem.Kind = likLiveTV) and (Trim(CardItem.IconPath) = '')) then
+          begin
+            aCanvas.Brush.Style := bsSolid;
+            aCanvas.Brush.Color := HexToColorDef(CardItem.AccentColorHex, aFocusCol);
+            aCanvas.Pen.Style := psClear;
+            if RadIcon > 0 then aCanvas.RoundRect(IconR, RadIcon, RadIcon) else aCanvas.Rectangle(IconR);
+            aCanvas.Pen.Style := psSolid;
+            DrawCategoryIconVector(aCanvas, Rect(IconR.Left + Sc(10), IconR.Top + Sc(10), IconR.Right - Sc(10), IconR.Bottom - Sc(10)),
+              'streaming', clWhite, Max(2, Sc(2)));
+          end
+          else if (CardItem.IconPath <> '') and (Pos('builtin:', CardItem.IconPath) = 1) then
             DrawFolderCategoryIcon(aCanvas, IconR, CardItem.IconPath, HexToColorDef(CardItem.AccentColorHex, aFocusCol))
           else
           begin

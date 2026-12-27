@@ -31,7 +31,7 @@ type
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naToggleDesignMode, naContextMenu, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
-    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel,
+    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv,
     naCecTvStandby, naCecTvPowerOn
   );
 
@@ -46,6 +46,7 @@ type
     FActiveMode: TInputDeviceMode;
     FExternalAppRunning: Boolean;
     FExternalAppIsPWA: Boolean;
+    FInternalPlayerActive: Boolean;
     FModalPaused: Boolean;
     FInPollTick: Boolean;
     FIsLauncherFocused: Boolean;
@@ -169,6 +170,7 @@ type
     constructor Create(AOwnerForm: TForm);
     destructor Destroy; override;
     procedure SetExternalAppRunning(ARunning: Boolean; AIsPWA: Boolean = False);
+    procedure SetInternalPlayerActive(AActive: Boolean);
     procedure PausePolling(APause: Boolean);
     procedure HandleFormKeyDown(var Key: Word; Shift: TShiftState);
     procedure InjectMouseMove(DX, DY: LongInt);
@@ -2232,6 +2234,24 @@ begin
   UpdateSuspensionState;
 end;
 
+procedure TInputManager.SetInternalPlayerActive(AActive: Boolean);
+begin
+  FInternalPlayerActive := AActive;
+  FKillComboTick := 0;
+  FStartTapTick := 0;
+  FStartTapArmed := False;
+  FBackTapTick := 0;
+  FBackTapArmed := False;
+  FXHoldStartTick := 0;
+  FXHoldFired := False;
+  FPendingRemoteAction := naNone;
+  FSyncInitialButtons := True;
+  FLastNavTick := GetTickCount64;
+  if not AActive then
+    FIsLauncherFocused := CheckOSForegroundWindow;
+  UpdateSuspensionState;
+end;
+
 procedure TInputManager.PausePolling(APause: Boolean);
 begin
   FModalPaused := APause;
@@ -2315,7 +2335,8 @@ procedure TInputManager.UpdateSuspensionState;
 var
   NewSuspended: Boolean;
 begin
-  NewSuspended := FExternalAppRunning or (not FIsLauncherFocused);
+  // Keep Gamepad & HDMI-CEC fully active while PlayOnTV's built-in Live TV player (mpv) is running
+  NewSuspended := (not FInternalPlayerActive) and (FExternalAppRunning or (not FIsLauncherFocused));
   if NewSuspended <> FInputsSuspended then
   begin
     FInputsSuspended := NewSuspended;
@@ -3189,6 +3210,7 @@ begin
     Ord('I'): begin SetActiveMode(idmKeyboard); lAction := naContextMenu; end;
     Ord('P'): begin SetActiveMode(idmKeyboard); lAction := naPowerMenu; end;
     Ord('O'), VK_F9: begin SetActiveMode(idmKeyboard); lAction := naQuickPanel; end;
+    Ord('L'), VK_F8: begin SetActiveMode(idmKeyboard); lAction := naLiveTv; end;
     Ord('0'), VK_NUMPAD0: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt0; end;
     Ord('1'), VK_NUMPAD1: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt1; end;
     Ord('2'), VK_NUMPAD2: begin SetActiveMode(idmKeyboard); lAction := naPowerOpt2; end;

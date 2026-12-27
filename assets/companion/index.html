@@ -175,6 +175,15 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
         <button id="btnNavPower" class="sm" data-nav="powerMenu">⏻ Power Menu</button>
         <button id="btnNavCtx" class="sm" data-nav="contextMenu">⋮ Tile Menu</button>
       </div>
+      <div id="liveTvBar" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+        <div class="muted" style="font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px;color:var(--acc);">Live TV</div>
+        <div class="grid4">
+          <button class="sm primary" data-nav="iptvList">List</button>
+          <button class="sm" data-nav="iptvGuide">Guide</button>
+          <button class="sm" data-nav="contextMenu">Info</button>
+          <button class="sm" data-nav="iptvProvider">Provider</button>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -454,6 +463,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       state = data;
       $('statusDot').classList.remove('off');
       $('statusSub').textContent = data.activeApp ? ('Active: ' + data.activeApp) : ('PlayOnTV v' + (data.version || ''));
+      if ($('liveTvBar')) $('liveTvBar').classList.toggle('hidden', !data.liveTvActive);
       if (typeof data.volume === 'number') {
         $('volSlider').value = String(data.volume);
         $('volLbl').textContent = data.volume + '%';

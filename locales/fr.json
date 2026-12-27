@@ -92,7 +92,8 @@
     "favAddedToast": "\"{title}\" ajouté aux Favoris",
     "favRemovedToast": "\"{title}\" retiré des Favoris",
     "favRecentEmptyHint": "Aucun favori ni application récente — lancez une app ou appuyez sur [I] pour l'épingler",
-    "favRecentReadOnlyToast": "Favoris et Récents est une catégorie automatique en lecture seule"
+    "favRecentReadOnlyToast": "Favoris et Récents est une catégorie automatique en lecture seule",
+    "liveTvBtn": "TV Direct [L]"
   },
   "keyboard": {
     "titlePrefix": "Clavier : ",
@@ -176,7 +177,16 @@
     "actionBrowseCover": "[Chercher / Fichier...]",
     "btnDelete": "Supprimer",
     "btnCancel": "Annuler [Échap]",
-    "btnSave": "Enregistrer"
+    "btnSave": "Enregistrer",
+    "tabLiveTv": "TV Direct",
+    "fieldLiveTvName": "Nom de la tuile TV en direct",
+    "promptLiveTvName": "Nom de la tuile TV en direct",
+    "fieldLiveTvCountry": "Pays de la liste",
+    "liveTvCountryDefault": "Par défaut (Paramètres système)",
+    "fieldLiveTvProvider": "Fournisseur de liste",
+    "fieldLiveTvDefault": "Par défaut (Paramètres)",
+    "fieldLiveTvCustomSource": "Liste M3U personnalisée (Fichier ou URL)",
+    "liveTvCustomDefault": "Par défaut (Paramètres)"
   },
   "coverBrowser": {
     "title": "Image Tuile — Logo, Bannière, Icône & Galerie",
@@ -295,7 +305,20 @@
     "tileCornersLabel": "Style des coins des tuiles :",
     "tileCornersRounded": "Arrondis",
     "tileCornersSquare": "Carrés",
-    "showFavRecentTabLabel": "Onglet Favoris et Récents :"
+    "showFavRecentTabLabel": "Onglet Favoris et Récents :",
+    "iptvCountryLabel": "Pays Live TV :",
+    "iptvProviderLabel": "Fournisseur de liste Live TV :",
+    "iptvIncludeFastLabel": "Inclure chaînes FAST (Pluto, Samsung, Rakuten) :",
+    "iptvCustomPlaylistLabel": "Liste M3U / M3U8 personnalisée :",
+    "iptvCustomPlaylistHint": "[Entrée : Fichier · G/D : URL]",
+    "iptvCustomNone": "Non définie (parcourir .m3u/.m3u8 ou saisir URL)",
+    "iptvCustomFileTitle": "Importer une liste M3U / M3U8 personnalisée",
+    "iptvCustomUrlPrompt": "URL de liste M3U / M3U8 (vide pour effacer)",
+    "iptvCustomEpgLabel": "Guide EPG XMLTV personnalisé (optionnel) :",
+    "iptvCustomEpgHint": "[Entrée : URL · G/D : Fichier]",
+    "iptvCustomEpgAuto": "Auto (url-tvg de la liste + EPG national)",
+    "iptvCustomEpgPrompt": "URL EPG XMLTV (.xml / .xml.gz, vide pour Auto)",
+    "iptvCustomEpgFileTitle": "Importer un fichier EPG XMLTV"
   },
   "update": {
     "headerBadge": "MàJ v{ver} [U]",
@@ -380,5 +403,37 @@
     "passwordLabel": "MOT DE PASSE",
     "trustedNote": "Les appareils avec ce mot de passe restent approuvés",
     "changePassword": "Changer le mot de passe"
+  },
+  "iptv": {
+    "title": "TV en direct",
+    "guideTitle": "Guide TV",
+    "channelsHeader": "Chaînes",
+    "countryAuto": "Auto ({country})",
+    "loading": "Chargement...",
+    "loadingCountry": "Chargement des chaînes {country}...",
+    "loadingEpg": "Chargement du guide EPG...",
+    "refreshing": "Actualisation de la liste et EPG...",
+    "noChannels": "Aucune chaîne disponible pour cette source",
+    "noEpgAvailable": "Aucune information EPG disponible",
+    "liveBroadcast": "Diffusion en direct",
+    "nowBadge": "EN COURS",
+    "nextBadge": "SUIVANT",
+    "streamError": "ERREUR FLUX",
+    "streamErrorHint": "Flux indisponible — Haut/Bas : chaîne suivante · [P] : changer de fournisseur",
+    "volumeLabel": "VOL",
+    "channelNotFound": "Chaîne {num} introuvable",
+    "infoHints": "[Haut/Bas] Ch  ·  [Dr/OK] Liste  ·  [P] Source  ·  [G] Guide  ·  [I] Info  ·  [Esc] Quitter",
+    "listHints": "[Haut/Bas] Choisir  ·  [OK] Regarder  ·  [G/D] Pays  ·  [P] Source  ·  [G] Guide",
+    "guideHints": "[Haut/Bas] Chaînes  ·  [G/D] Horaire  ·  [OK] Regarder  ·  [Q/E] Pays  ·  [P] Source",
+    "guideNoEpgSelectHint": "Appuyez sur Entrée / OK pour regarder cette chaîne",
+    "mpvMissingErr": "Lecteur mpv introuvable. Installez mpv pour utiliser la TV en direct.",
+    "mpvStartErr": "Impossible de démarrer le lecteur mpv.",
+    "providerFreeTv": "Free-TV (Sélection)",
+    "providerIptvOrg": "iptv-org",
+    "providerBoth": "Free-TV + iptv-org (Combinés)",
+    "providerCustom": "Liste personnalisée (M3U)",
+    "switchingProvider": "Changement de source : {provider}...",
+    "fallbackUsed": "Basculement auto vers {provider}",
+    "customNotConfigured": "Aucune liste M3U personnalisée configurée"
   }
 }

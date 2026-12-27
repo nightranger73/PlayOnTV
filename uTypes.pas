@@ -19,7 +19,7 @@ uses
 type
   TInputDeviceMode = (idmKeyboard, idmGamepad, idmRemote);
 
-  TLauncherItemKind = (likNative, likPWA, likSubmenu);
+  TLauncherItemKind = (likNative, likPWA, likSubmenu, likLiveTV);
 
   TInputPolicy = (ipSuspendInput, ipPWA);
 
@@ -156,6 +156,12 @@ type
     WebCompanionEnabled: Boolean;
     WebCompanionPort: Integer;
     WebCompanionPassword: string;
+    IptvCountry: string;
+    IptvProvider: string;       // 'freetv', 'iptvorg', 'both', 'custom'
+    IptvIncludeFast: Boolean;   // include Pluto TV, Samsung TV Plus, Rakuten TV
+    IptvCustomPlaylist: string; // local .m3u/.m3u8 path or remote http(s):// URL
+    IptvCustomEpgUrl: string;   // optional local .xml/.gz or remote XMLTV URL
+    IptvLastChannelId: string;
   end;
 
   TLauncherConfig = class
@@ -803,6 +809,7 @@ begin
   case AKind of
     likPWA: Result := 'pwa';
     likSubmenu: Result := 'submenu';
+    likLiveTV: Result := 'livetv';
     else Result := 'native';
   end;
 end;
@@ -819,6 +826,7 @@ function ParseKind(const S: string): TLauncherItemKind;
 begin
   if LowerCase(S) = 'pwa' then Result := likPWA
   else if LowerCase(S) = 'submenu' then Result := likSubmenu
+  else if LowerCase(S) = 'livetv' then Result := likLiveTV
   else Result := likNative;
 end;
 
@@ -1133,6 +1141,12 @@ begin
   Settings.WebCompanionEnabled := False;
   Settings.WebCompanionPort := 8765;
   Settings.WebCompanionPassword := '';
+  Settings.IptvCountry := 'auto';
+  Settings.IptvProvider := 'freetv';
+  Settings.IptvIncludeFast := True;
+  Settings.IptvCustomPlaylist := '';
+  Settings.IptvCustomEpgUrl := '';
+  Settings.IptvLastChannelId := '';
 end;
 
 destructor TLauncherConfig.Destroy;
@@ -1306,6 +1320,16 @@ begin
           if (Settings.WebCompanionPort < 1024) or (Settings.WebCompanionPort > 65535) then
             Settings.WebCompanionPort := 8765;
           Settings.WebCompanionPassword := Trim(SetObj.Get('webCompanionPassword', ''));
+          Settings.IptvCountry := LowerCase(Trim(SetObj.Get('iptvCountry', 'auto')));
+          if Settings.IptvCountry = '' then Settings.IptvCountry := 'auto';
+          Settings.IptvProvider := LowerCase(Trim(SetObj.Get('iptvProvider', 'freetv')));
+          if (Settings.IptvProvider <> 'freetv') and (Settings.IptvProvider <> 'iptvorg') and
+             (Settings.IptvProvider <> 'both') and (Settings.IptvProvider <> 'custom') then
+            Settings.IptvProvider := 'freetv';
+          Settings.IptvIncludeFast := SetObj.Get('iptvIncludeFast', True);
+          Settings.IptvCustomPlaylist := Trim(SetObj.Get('iptvCustomPlaylist', ''));
+          Settings.IptvCustomEpgUrl := Trim(SetObj.Get('iptvCustomEpgUrl', ''));
+          Settings.IptvLastChannelId := Trim(SetObj.Get('iptvLastChannelId', ''));
         end;
 
         TabsNode := Root.Find('tabs');
@@ -1427,6 +1451,12 @@ begin
       SetObj.Add('webCompanionEnabled', Settings.WebCompanionEnabled);
       SetObj.Add('webCompanionPort', Settings.WebCompanionPort);
       SetObj.Add('webCompanionPassword', Trim(Settings.WebCompanionPassword));
+      SetObj.Add('iptvCountry', Settings.IptvCountry);
+      SetObj.Add('iptvProvider', Settings.IptvProvider);
+      SetObj.Add('iptvIncludeFast', Settings.IptvIncludeFast);
+      SetObj.Add('iptvCustomPlaylist', Trim(Settings.IptvCustomPlaylist));
+      SetObj.Add('iptvCustomEpgUrl', Trim(Settings.IptvCustomEpgUrl));
+      SetObj.Add('iptvLastChannelId', Settings.IptvLastChannelId);
       Root.Add('settings', SetObj);
 
       TabsArr := TJSONArray.Create;

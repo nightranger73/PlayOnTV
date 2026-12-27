@@ -92,7 +92,8 @@
     "favAddedToast": "\"{title}\" zu Favoriten hinzugefügt",
     "favRemovedToast": "\"{title}\" aus Favoriten entfernt",
     "favRecentEmptyHint": "Noch keine Favoriten oder zuletzt genutzten Apps — starte eine App oder drücke [I] für Favoriten",
-    "favRecentReadOnlyToast": "Favoriten & Zuletzt ist eine automatische, schreibgeschützte Kategorie"
+    "favRecentReadOnlyToast": "Favoriten & Zuletzt ist eine automatische, schreibgeschützte Kategorie",
+    "liveTvBtn": "Live-TV [L]"
   },
   "keyboard": {
     "titlePrefix": "Tastatur: ",
@@ -176,7 +177,16 @@
     "actionBrowseCover": "[Suchen / Lokales Cover...]",
     "btnDelete": "Löschen",
     "btnCancel": "Abbrechen [Esc]",
-    "btnSave": "Speichern"
+    "btnSave": "Speichern",
+    "tabLiveTv": "Live-TV",
+    "fieldLiveTvName": "Live-TV Kachelname",
+    "promptLiveTvName": "Live-TV Kachelname",
+    "fieldLiveTvCountry": "Land der Senderliste",
+    "liveTvCountryDefault": "Standard (aus Einstellungen)",
+    "fieldLiveTvProvider": "Listen-Anbieter",
+    "fieldLiveTvDefault": "Standard (Einstellungen)",
+    "fieldLiveTvCustomSource": "Eigene M3U Playlist (Datei oder URL)",
+    "liveTvCustomDefault": "Standard (Einstellungen)"
   },
   "coverBrowser": {
     "title": "Kachelbild — Logo, Banner, Icon & Galerie",
@@ -295,7 +305,20 @@
     "tileCornersLabel": "Eckenstil der Kacheln:",
     "tileCornersRounded": "Abgerundet",
     "tileCornersSquare": "Eckig",
-    "showFavRecentTabLabel": "Kategorie Favoriten & Zuletzt:"
+    "showFavRecentTabLabel": "Kategorie Favoriten & Zuletzt:",
+    "iptvCountryLabel": "Live-TV Land:",
+    "iptvProviderLabel": "Live-TV Listen-Anbieter:",
+    "iptvIncludeFastLabel": "FAST-Sender einschließen (Pluto, Samsung, Rakuten):",
+    "iptvCustomPlaylistLabel": "Eigene M3U / M3U8 Playlist:",
+    "iptvCustomPlaylistHint": "[Enter: Datei · L/R: URL]",
+    "iptvCustomNone": "Nicht festgelegt (.m3u/.m3u8 wählen oder URL)",
+    "iptvCustomFileTitle": "Eigene M3U / M3U8 Playlist importieren",
+    "iptvCustomUrlPrompt": "Eigene M3U / M3U8 URL (leer zum Löschen)",
+    "iptvCustomEpgLabel": "Eigenes XMLTV EPG (optional):",
+    "iptvCustomEpgHint": "[Enter: URL · L/R: Datei]",
+    "iptvCustomEpgAuto": "Auto (Playlist url-tvg + Länder-EPG)",
+    "iptvCustomEpgPrompt": "Eigene XMLTV EPG URL (.xml / .xml.gz, leer für Auto)",
+    "iptvCustomEpgFileTitle": "Eigene XMLTV EPG Datei importieren"
   },
   "update": {
     "headerBadge": "Update v{ver} [U]",
@@ -380,5 +403,37 @@
     "passwordLabel": "PASSWORT",
     "trustedNote": "Geräte mit diesem Passwort bleiben dauerhaft vertrauenswürdig",
     "changePassword": "Passwort ändern"
+  },
+  "iptv": {
+    "title": "Live-TV",
+    "guideTitle": "TV-Programm",
+    "channelsHeader": "Sender",
+    "countryAuto": "Auto ({country})",
+    "loading": "Lädt...",
+    "loadingCountry": "Lade Sender für {country}...",
+    "loadingEpg": "Lade EPG-Programmdaten...",
+    "refreshing": "Aktualisiere Liste & EPG...",
+    "noChannels": "Keine Sender für diese Quelle verfügbar",
+    "noEpgAvailable": "Keine EPG-Programminformationen verfügbar",
+    "liveBroadcast": "Live-Sendung",
+    "nowBadge": "JETZT",
+    "nextBadge": "DANACH",
+    "streamError": "STREAM-FEHLER",
+    "streamErrorHint": "Stream nicht verfügbar — Hoch/Runter: nächster Sender · [P]: Anbieter wechseln",
+    "volumeLabel": "LAUTST.",
+    "channelNotFound": "Sender {num} nicht gefunden",
+    "infoHints": "[Hoch/Runter] Sender  ·  [Rechts/OK] Liste  ·  [P] Anbieter  ·  [G] Guide  ·  [I] Info",
+    "listHints": "[Hoch/Runter] Wählen  ·  [OK] Starten  ·  [L/R] Land  ·  [P] Anbieter  ·  [G] Guide",
+    "guideHints": "[Hoch/Runter] Sender  ·  [L/R] Zeit  ·  [OK] Starten  ·  [Q/E] Land  ·  [P] Anbieter",
+    "guideNoEpgSelectHint": "Enter / OK drücken, um diesen Sender einzuschalten",
+    "mpvMissingErr": "mpv-Player nicht gefunden. Bitte mpv für Live-TV installieren.",
+    "mpvStartErr": "mpv Live-TV-Player konnte nicht gestartet werden.",
+    "providerFreeTv": "Free-TV (Kuratiert)",
+    "providerIptvOrg": "iptv-org",
+    "providerBoth": "Free-TV + iptv-org (Kombiniert)",
+    "providerCustom": "Eigene Liste (M3U)",
+    "switchingProvider": "Wechsle Anbieter: {provider}...",
+    "fallbackUsed": "Auto-Fallback auf {provider}",
+    "customNotConfigured": "Keine eigene M3U-Playlist konfiguriert"
   }
 }

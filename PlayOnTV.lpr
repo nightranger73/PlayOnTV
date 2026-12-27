@@ -35,6 +35,8 @@ uses
   uConfigDialog,
   uMainHelpers,
   uQuickPanel,
+  uIptvManager,
+  uIptvPlayer,
   uMainForm;
 
 {$R *.res}

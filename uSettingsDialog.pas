@@ -14,7 +14,7 @@ interface
 uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
   uTypes, uMainHelpers, uInputManager, uAppDiscovery, uI18n, uSystemPower, uBackupManager, uUiAudio,
-  uDialogCommon, uFilePickerDialog, uUpdateDialog, uWebCompanion;
+  uDialogCommon, uFilePickerDialog, uUpdateDialog, uWebCompanion, uIptvManager;
 
 function ShowSettingsAndTabsDialog(
   AOwner: TComponent;
@@ -70,6 +70,13 @@ type
     procedure ToggleWebCompanion;
     procedure CycleWebCompanionPort(Delta: Integer);
     procedure OpenWebCompanionQR;
+    procedure CycleIptvCountry(Delta: Integer);
+    procedure CycleIptvProvider(Delta: Integer);
+    procedure ToggleIptvIncludeFast;
+    procedure BrowseIptvCustomPlaylistFile;
+    procedure EditIptvCustomPlaylistUrl;
+    procedure EditIptvCustomEpgUrl;
+    procedure BrowseIptvCustomEpgFile;
     procedure ToggleAutoCheckUpdates;
     procedure RunCheckUpdates;
     procedure CycleRestoreChoice(Delta: Integer);
@@ -125,7 +132,7 @@ const
     6,  // Header Status Indicators
     1   // Interface Language
   );
-  SETTINGS_TAB1_COUNT = 13;
+  SETTINGS_TAB1_COUNT = 18;
   SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
     4,  // Default PWA Browser
     7,  // Start at System Boot
@@ -136,6 +143,11 @@ const
     9,  // UI Navigation Sounds
     18, // Enable Web Companion (LAN)
     19, // Web Companion QR & Port
+    23, // Live TV Provider (Free-TV / iptv-org / Combined / Custom M3U)
+    22, // Live TV Country
+    24, // Include FAST Channels (Pluto TV, Samsung TV Plus, Rakuten TV)
+    25, // Custom M3U/M3U8 Playlist (File or URL)
+    26, // Custom XMLTV EPG (optional)
     10, // Full Backup
     11, // Quick Restore
     12, // Auto-Check Updates at Startup
@@ -629,6 +641,121 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TSettings10FootForm.CycleIptvCountry(Delta: Integer);
+begin
+  FConfig.Settings.IptvCountry := CycleIptvCountryCode(FConfig.Settings.IptvCountry, Delta, True);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleIptvProvider(Delta: Integer);
+begin
+  FConfig.Settings.IptvProvider := CycleIptvProviderCode(FConfig.Settings.IptvProvider, Delta, False, True);
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleIptvIncludeFast;
+begin
+  FConfig.Settings.IptvIncludeFast := not FConfig.Settings.IptvIncludeFast;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.BrowseIptvCustomPlaylistFile;
+var
+  PickedFile, InitDir: string;
+begin
+  FInput.PausePolling(True);
+  try
+    if (FConfig.Settings.IptvCustomPlaylist <> '') and FileExists(FConfig.Settings.IptvCustomPlaylist) then
+      InitDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FConfig.Settings.IptvCustomPlaylist))
+    else
+      InitDir := ExcludeTrailingPathDelimiter(GetUserDir);
+    if ShowFilePicker10FootDialog(
+         Self,
+         I18n.T('settings.iptvCustomFileTitle'),
+         InitDir,
+         '.m3u;.m3u8;.txt',
+         PickedFile
+       ) then
+    begin
+      FConfig.Settings.IptvCustomPlaylist := PickedFile;
+      FChanged := True;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TSettings10FootForm.EditIptvCustomPlaylistUrl;
+var
+  TmpVal: string;
+begin
+  FInput.PausePolling(True);
+  try
+    TmpVal := FConfig.Settings.IptvCustomPlaylist;
+    if ShowVirtualKeyboardDialog(Self, I18n.T('settings.iptvCustomUrlPrompt'), TmpVal) then
+    begin
+      FConfig.Settings.IptvCustomPlaylist := Trim(TmpVal);
+      FChanged := True;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TSettings10FootForm.EditIptvCustomEpgUrl;
+var
+  TmpVal: string;
+begin
+  FInput.PausePolling(True);
+  try
+    TmpVal := FConfig.Settings.IptvCustomEpgUrl;
+    if ShowVirtualKeyboardDialog(Self, I18n.T('settings.iptvCustomEpgPrompt'), TmpVal) then
+    begin
+      FConfig.Settings.IptvCustomEpgUrl := Trim(TmpVal);
+      FChanged := True;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
+procedure TSettings10FootForm.BrowseIptvCustomEpgFile;
+var
+  PickedFile, InitDir: string;
+begin
+  FInput.PausePolling(True);
+  try
+    if (FConfig.Settings.IptvCustomEpgUrl <> '') and FileExists(FConfig.Settings.IptvCustomEpgUrl) then
+      InitDir := ExcludeTrailingPathDelimiter(ExtractFileDir(FConfig.Settings.IptvCustomEpgUrl))
+    else
+      InitDir := ExcludeTrailingPathDelimiter(GetUserDir);
+    if ShowFilePicker10FootDialog(
+         Self,
+         I18n.T('settings.iptvCustomEpgFileTitle'),
+         InitDir,
+         '.xml;.gz',
+         PickedFile
+       ) then
+    begin
+      FConfig.Settings.IptvCustomEpgUrl := PickedFile;
+      FChanged := True;
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
 procedure TSettings10FootForm.RunCheckUpdates;
 var
   ReqExit: Boolean;
@@ -898,6 +1025,11 @@ begin
     9: ToggleUiSounds;
     18: ToggleWebCompanion;
     19: OpenWebCompanionQR;
+    22: CycleIptvCountry(1);
+    23: CycleIptvProvider(1);
+    24: ToggleIptvIncludeFast;
+    25: BrowseIptvCustomPlaylistFile;
+    26: EditIptvCustomEpgUrl;
     10: RunFullBackup;
     11: RunQuickRestore;
     12: ToggleAutoCheckUpdates;
@@ -984,6 +1116,11 @@ begin
             9: ToggleUiSounds;
             18: ToggleWebCompanion;
             19: CycleWebCompanionPort(-1);
+            22: CycleIptvCountry(-1);
+            23: CycleIptvProvider(-1);
+            24: ToggleIptvIncludeFast;
+            25: EditIptvCustomPlaylistUrl;
+            26: BrowseIptvCustomEpgFile;
             11: CycleRestoreChoice(-1);
             12: ToggleAutoCheckUpdates;
             14: CycleLayoutModeSetting(-1);
@@ -1024,6 +1161,11 @@ begin
             9: ToggleUiSounds;
             18: ToggleWebCompanion;
             19: CycleWebCompanionPort(1);
+            22: CycleIptvCountry(1);
+            23: CycleIptvProvider(1);
+            24: ToggleIptvIncludeFast;
+            25: EditIptvCustomPlaylistUrl;
+            26: BrowseIptvCustomEpgFile;
             11: CycleRestoreChoice(1);
             12: ToggleAutoCheckUpdates;
             14: CycleLayoutModeSetting(1);
@@ -1644,6 +1786,71 @@ begin
             begin
               ValTxt := I18n.Fmt('settings.companionPortOnlyVal', ['port', IntToStr(FConfig.Settings.WebCompanionPort)]);
               StateCol := $71717A;
+            end;
+          end;
+        22:
+          begin
+            LabelTxt := I18n.T('settings.iptvCountryLabel');
+            ValTxt := GetIptvCountryLabel(FConfig.Settings.IptvCountry);
+            StateCol := FocusCol;
+          end;
+        23:
+          begin
+            LabelTxt := I18n.T('settings.iptvProviderLabel');
+            ValTxt := GetIptvProviderLabel(FConfig.Settings.IptvProvider);
+            StateCol := FocusCol;
+          end;
+        24:
+          begin
+            LabelTxt := I18n.T('settings.iptvIncludeFastLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if FConfig.Settings.IptvIncludeFast then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        25:
+          begin
+            LabelTxt := I18n.T('settings.iptvCustomPlaylistLabel');
+            HintTxt := I18n.T('settings.iptvCustomPlaylistHint');
+            if Trim(FConfig.Settings.IptvCustomPlaylist) = '' then
+            begin
+              ValTxt := I18n.T('settings.iptvCustomNone');
+              StateCol := $A1A1AA;
+            end
+            else
+            begin
+              if FileExists(FConfig.Settings.IptvCustomPlaylist) then
+                ValTxt := ExtractFileName(FConfig.Settings.IptvCustomPlaylist)
+              else
+                ValTxt := FConfig.Settings.IptvCustomPlaylist;
+              if Length(ValTxt) > 54 then ValTxt := Copy(ValTxt, 1, 51) + '...';
+              StateCol := RGBToColor(56, 189, 248);
+            end;
+          end;
+        26:
+          begin
+            LabelTxt := I18n.T('settings.iptvCustomEpgLabel');
+            HintTxt := I18n.T('settings.iptvCustomEpgHint');
+            if Trim(FConfig.Settings.IptvCustomEpgUrl) = '' then
+            begin
+              ValTxt := I18n.T('settings.iptvCustomEpgAuto');
+              StateCol := $A1A1AA;
+            end
+            else
+            begin
+              if FileExists(FConfig.Settings.IptvCustomEpgUrl) then
+                ValTxt := ExtractFileName(FConfig.Settings.IptvCustomEpgUrl)
+              else
+                ValTxt := FConfig.Settings.IptvCustomEpgUrl;
+              if Length(ValTxt) > 54 then ValTxt := Copy(ValTxt, 1, 51) + '...';
+              StateCol := RGBToColor(56, 189, 248);
             end;
           end;
         10:
