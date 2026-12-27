@@ -75,6 +75,9 @@ type
     FRunning: Boolean;
     FQuitRequested: Boolean;
     FLauncherParked: Boolean;
+    FQuickPanelActive: Boolean;
+    FMpvHwnd: PtrUInt;
+    FLastTaskbarCheckTick: QWord;
     FTickTimer: TTimer;
 
     // Playback & channel state
@@ -182,6 +185,7 @@ type
     procedure CloseContextMenu;
     procedure ExecuteContextMenuAction(ADelta: Integer);
     procedure ParkLauncherBehindMpv;
+    procedure EnforceMpvAboveTaskbar(AForceForeground: Boolean);
     procedure OpenLiveTvQuickPanel;
     procedure OpenChannelList;
     procedure OpenFullGuide;
@@ -284,6 +288,9 @@ begin
   FRunning := False;
   FQuitRequested := False;
   FLauncherParked := False;
+  FQuickPanelActive := False;
+  FMpvHwnd := 0;
+  FLastTaskbarCheckTick := 0;
 
   FCurrentChanIdx := -1;
   FFilterPlatform := '';
@@ -524,6 +531,9 @@ begin
   FMpvProc.Executable := FMpvExe;
   FMpvProc.Parameters.Add('--no-config');
   FMpvProc.Parameters.Add('--fs');
+  {$IFDEF WINDOWS}
+  FMpvProc.Parameters.Add('--ontop');
+  {$ENDIF}
   FMpvProc.Parameters.Add('--idle=yes');
   FMpvProc.Parameters.Add('--force-window=immediate');
   FMpvProc.Parameters.Add('--keep-open=yes');
@@ -1979,6 +1989,30 @@ begin
   FOwner.Hide;
 end;
 
+procedure TIptvSession.EnforceMpvAboveTaskbar(AForceForeground: Boolean);
+{$IFDEF WINDOWS}
+var
+  Hw: Windows.HWND;
+begin
+  if (FMpvProc = nil) or (not FMpvProc.Running) then Exit;
+  if (FMpvHwnd = 0) or (not IsWindow(Windows.HWND(FMpvHwnd))) then
+    FMpvHwnd := FindProcessWindowHandle(FMpvProc.ProcessID);
+  if FMpvHwnd = 0 then Exit;
+  Hw := Windows.HWND(FMpvHwnd);
+  MarkWindowFullscreenAboveTaskbar(FMpvHwnd, True);
+  if AForceForeground then
+  begin
+    SetWindowPos(Hw, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW);
+    BringExternalWindowToForeground(FMpvHwnd);
+    MarkWindowFullscreenAboveTaskbar(FMpvHwnd, True);
+  end;
+end;
+{$ELSE}
+begin
+  if AForceForeground then ;
+end;
+{$ENDIF}
+
 procedure TIptvSession.OpenLiveTvQuickPanel;
 var
   ActiveTitle, PrevWinRef: string;
@@ -1991,6 +2025,15 @@ begin
   if not Assigned(FConfig) then Exit;
   ParkLauncherBehindMpv;
   PrevWinRef := CaptureExternalForegroundWindow;
+  FQuickPanelActive := True;
+  {$IFDEF WINDOWS}
+  // Drop mpv ontop temporarily so Quick Panel (WS_EX_TOPMOST) layers cleanly above mpv
+  if FIpcConnected then
+  begin
+    SendMpvCommand('"set_property","ontop",false');
+    Sleep(20);
+  end;
+  {$ENDIF}
 
   ActiveTitle := I18n.T('iptv.title');
   if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
@@ -2040,6 +2083,7 @@ begin
 
   if Res = qprCloseActiveApp then
   begin
+    FQuickPanelActive := False;
     FQuitRequested := True;
     Exit;
   end
@@ -2058,8 +2102,15 @@ begin
     end;
   end;
 
+  FQuickPanelActive := False;
+  {$IFDEF WINDOWS}
+  if FIpcConnected then
+    SendMpvCommand('"set_property","ontop",true');
+  EnforceMpvAboveTaskbar(True);
+  {$ELSE}
   if PrevWinRef <> '' then
     RestoreExternalForegroundWindow(PrevWinRef);
+  {$ENDIF}
 end;
 
 procedure TIptvSession.OpenChannelList;
@@ -3466,6 +3517,7 @@ begin
     if TryConnectIpc then
     begin
       ParkLauncherBehindMpv;
+      EnforceMpvAboveTaskbar(True);
       // Observe mouse coordinates and OSD dimensions for crisp mouse hit-testing
       SendMpvCommand('"observe_property",10,"mouse-pos"');
       SendMpvCommand('"observe_property",11,"osd-dimensions"');
@@ -3558,6 +3610,19 @@ begin
   end;
 
   NowTick := GetTickCount64;
+
+  {$IFDEF WINDOWS}
+  // Keep Windows Taskbar hidden behind mpv whenever Explorer pops Shell_TrayWnd to foreground
+  if FIpcConnected and (not FQuickPanelActive) and (NowTick - FLastTaskbarCheckTick >= 1200) then
+  begin
+    FLastTaskbarCheckTick := NowTick;
+    if (FMpvHwnd = 0) or IsWindowsTaskbarForeground then
+    begin
+      SendMpvCommand('"set_property","ontop",true');
+      EnforceMpvAboveTaskbar(True);
+    end;
+  end;
+  {$ENDIF}
 
   // Flush debounced last-channel save after user settles on a channel
   if FLastChanSavePending and (NowTick >= FLastChanSaveAtTick) then

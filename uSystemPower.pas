@@ -13,7 +13,7 @@ interface
 
 uses
   {$IFDEF WINDOWS}
-  Windows, Registry,
+  Windows, Registry, ActiveX,
   {$ENDIF}
   {$IFDEF UNIX}
   Unix, BaseUnix, dynlibs,
@@ -58,6 +58,8 @@ function IsCommandExecutableRunning(const RawCommandLine: string): Boolean;
 procedure YieldLauncherWindowToBackground(aWinHandle: PtrUInt);
 procedure MinimizeLauncherWindowNoActivate(aWinHandle: PtrUInt);
 procedure BringExternalWindowToForeground(aWnd: PtrUInt);
+procedure MarkWindowFullscreenAboveTaskbar(aWnd: PtrUInt; aFullscreen: Boolean);
+function IsWindowsTaskbarForeground: Boolean;
 procedure RestoreLauncherWindowToForeground(aWinHandle: PtrUInt; aLeft, aTop, aWidth, aHeight: Integer);
 procedure ForceOverlayWindowToForeground(aWinHandle: PtrUInt; aKeepTopMost: Boolean = True; const aWindowTitle: string = '');
 procedure RaiseModalOverlayOverOwner(aOwnerHandle, aChildHandle: PtrUInt; const aChildTitle: string = '');
@@ -2173,6 +2175,86 @@ end;
 {$ELSE}
 begin
   if aWnd = 0 then ;
+end;
+{$ENDIF}
+
+{$IFDEF WINDOWS}
+const
+  SP_CLSID_TaskbarList: TGUID = '{56FDF344-FD6D-11d0-958A-006097C9A090}';
+  SP_IID_ITaskbarList2: TGUID = '{602D4995-B13A-429b-A66E-1935E44F4317}';
+
+type
+  ISpTaskbarList = interface(IUnknown)
+    ['{56FDF342-FD6D-11d0-958A-006097C9A090}']
+    function HrInit: HResult; stdcall;
+    function AddTab(hwnd: HWND): HResult; stdcall;
+    function DeleteTab(hwnd: HWND): HResult; stdcall;
+    function ActivateTab(hwnd: HWND): HResult; stdcall;
+    function SetActiveAlt(hwnd: HWND): HResult; stdcall;
+  end;
+
+  ISpTaskbarList2 = interface(ISpTaskbarList)
+    ['{602D4995-B13A-429b-A66E-1935E44F4317}']
+    function MarkFullscreenWindow(hwnd: HWND; fFullscreen: BOOL): HResult; stdcall;
+  end;
+{$ENDIF}
+
+procedure MarkWindowFullscreenAboveTaskbar(aWnd: PtrUInt; aFullscreen: Boolean);
+{$IFDEF WINDOWS}
+var
+  TargetWnd: Windows.HWND;
+  TB2: ISpTaskbarList2;
+  HR: HResult;
+begin
+  if aWnd = 0 then Exit;
+  TargetWnd := Windows.HWND(aWnd);
+  if not IsWindow(TargetWnd) then Exit;
+  try
+    TB2 := nil;
+    HR := CoCreateInstance(SP_CLSID_TaskbarList, nil, CLSCTX_INPROC_SERVER, SP_IID_ITaskbarList2, TB2);
+    if HR = CO_E_NOTINITIALIZED then
+    begin
+      CoInitialize(nil);
+      HR := CoCreateInstance(SP_CLSID_TaskbarList, nil, CLSCTX_INPROC_SERVER, SP_IID_ITaskbarList2, TB2);
+    end;
+    if Succeeded(HR) and Assigned(TB2) then
+    begin
+      if Succeeded(TB2.HrInit) then
+        TB2.MarkFullscreenWindow(TargetWnd, BOOL(aFullscreen));
+    end;
+  except
+  end;
+end;
+{$ELSE}
+begin
+  if (aWnd = 0) or aFullscreen then ;
+end;
+{$ENDIF}
+
+function IsWindowsTaskbarForeground: Boolean;
+{$IFDEF WINDOWS}
+var
+  FgWnd: Windows.HWND;
+  ClsBuf: array[0..127] of AnsiChar;
+  ClsLen: Integer;
+  ClsName: string;
+begin
+  Result := False;
+  FgWnd := GetForegroundWindow;
+  if FgWnd = 0 then Exit(True);
+  FillChar(ClsBuf, SizeOf(ClsBuf), 0);
+  ClsLen := GetClassNameA(FgWnd, @ClsBuf[0], SizeOf(ClsBuf) - 1);
+  if ClsLen <= 0 then Exit;
+  SetString(ClsName, PAnsiChar(@ClsBuf[0]), ClsLen);
+  Result :=
+    SameText(ClsName, 'Shell_TrayWnd') or
+    SameText(ClsName, 'Shell_SecondaryTrayWnd') or
+    SameText(ClsName, 'Progman') or
+    SameText(ClsName, 'WorkerW');
+end;
+{$ELSE}
+begin
+  Result := False;
 end;
 {$ENDIF}
 
