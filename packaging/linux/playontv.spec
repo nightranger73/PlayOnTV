@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.4.0}
+%{!?pkg_version: %define pkg_version 1.4.1}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -78,6 +78,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Sun Dec 27 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.1-1
+- PlayOnTV 1.4.1: Live TV favorites filter, Quick Panel over Live TV, Windows non-blocking IPC/EPG, Gamepad re-entrancy fix
+
 * Sun Dec 27 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.0-1
 - PlayOnTV 1.4.0 release (Qt6) with native Live TV / IPTV player, multi-provider & FAST channels
 

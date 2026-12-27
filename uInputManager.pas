@@ -31,7 +31,7 @@ type
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naToggleDesignMode, naContextMenu, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
-    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv, naIptvFilter,
+    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv, naIptvFilter, naIptvFav,
     naCecTvStandby, naCecTvPowerOn
   );
 
@@ -2237,6 +2237,10 @@ end;
 procedure TInputManager.SetInternalPlayerActive(AActive: Boolean);
 begin
   FInternalPlayerActive := AActive;
+  // Clear FInPollTick defensively so entering the internal player loop from a Gamepad/CEC
+  // callback can never freeze subsequent PollHardwareTick iterations.
+  if AActive then
+    FInPollTick := False;
   FKillComboTick := 0;
   FStartTapTick := 0;
   FStartTapArmed := False;

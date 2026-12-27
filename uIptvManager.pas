@@ -74,6 +74,7 @@ type
     FCustomPlaylist: string;
     FCustomEpgUrl: string;
     FForceRefresh: Boolean;
+    FCancelReq: Boolean;
     FM3uReady: Boolean;
     FEpgReady: Boolean;
     FUsedFallback: Boolean;
@@ -86,6 +87,7 @@ type
   public
     constructor Create(const ACountryCode, AProviderCode: string; AIncludeFast: Boolean;
       const ACustomPlaylist, ACustomEpgUrl: string; AForceRefresh: Boolean);
+    procedure RequestCancel;
     property CountryCode: string read FCountryCode;
     property ProviderCode: string read FProviderCode;
     property M3uReady: Boolean read FM3uReady;
@@ -526,7 +528,18 @@ var
   Clean: string;
 begin
   Clean := LowerCase(Trim(ATag));
-  if Clean = 'tv' then
+  if Clean = 'fav' then
+  begin
+    if AShort then
+    begin
+      Result := I18n.T('iptv.filterFavShort');
+      if (Result = '') or (Pos('iptv.', Result) > 0) then Result := '★ Fav';
+      Exit;
+    end;
+    Result := I18n.T('iptv.filterFavorites');
+    if (Result = '') or (Pos('iptv.', Result) > 0) then Result := '★ Favorites';
+  end
+  else if Clean = 'tv' then
   begin
     Result := I18n.T('iptv.filterTv');
     if (Result = '') or (Pos('iptv.', Result) > 0) then Result := 'TV';
@@ -1186,13 +1199,16 @@ begin
   end;
 end;
 
-function DownloadUrlToFile(const AUrl, ADestFile: string; ATimeoutSec: Integer = 25): Boolean;
+function DownloadUrlToFile(const AUrl, ADestFile: string; ATimeoutSec: Integer = 25;
+  ACancelFlag: PBoolean = nil): Boolean;
 var
   Proc: TProcess;
   TmpFile: string;
+  StartTick: QWord;
 begin
   Result := False;
   if (Trim(AUrl) = '') or (Trim(ADestFile) = '') then Exit;
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
   TmpFile := ADestFile + '.tmp';
   if FileExists(TmpFile) then SysUtils.DeleteFile(TmpFile);
 
@@ -1205,14 +1221,27 @@ begin
       Proc.Executable := 'curl';
       {$ENDIF}
       Proc.Parameters.Add('-fsSL');
-      Proc.Parameters.Add('--connect-timeout'); Proc.Parameters.Add('10');
+      Proc.Parameters.Add('--connect-timeout'); Proc.Parameters.Add('8');
       Proc.Parameters.Add('--max-time'); Proc.Parameters.Add(IntToStr(ATimeoutSec));
       Proc.Parameters.Add('-A'); Proc.Parameters.Add('PlayOnTV/' + APP_VERSION);
       Proc.Parameters.Add('-o'); Proc.Parameters.Add(TmpFile);
       Proc.Parameters.Add(AUrl);
       SanitizeAppImageChildEnvironment(Proc);
-      Proc.Options := [poWaitOnExit, poNoConsole];
+      Proc.Options := [poNoConsole];
       Proc.Execute;
+      StartTick := GetTickCount64;
+      while Proc.Running do
+      begin
+        if ((ACancelFlag <> nil) and ACancelFlag^) or
+           (GetTickCount64 - StartTick >= QWord(ATimeoutSec + 3) * 1000) then
+        begin
+          try Proc.Terminate(0); except end;
+          Sleep(30);
+          if FileExists(TmpFile) then SysUtils.DeleteFile(TmpFile);
+          Exit(False);
+        end;
+        Sleep(35);
+      end;
       if (Proc.ExitStatus = 0) and FileExists(TmpFile) then
       begin
         if FileExists(ADestFile) then SysUtils.DeleteFile(ADestFile);
@@ -1306,12 +1335,13 @@ begin
 end;
 
 function FetchEpgXmlToCache(const ASourceUrlOrFile, ADestXmlFile: string;
-  AForceRefresh: Boolean; ATimeoutSec: Integer = 35): Boolean;
+  AForceRefresh: Boolean; ATimeoutSec: Integer = 35; ACancelFlag: PBoolean = nil): Boolean;
 var
   RawTmp: string;
 begin
   Result := False;
   if Trim(ASourceUrlOrFile) = '' then Exit;
+  if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
 
   if not IsRemoteUrl(ASourceUrlOrFile) then
   begin
@@ -1328,7 +1358,7 @@ begin
 
   RawTmp := ADestXmlFile + '.dl';
   if FileExists(RawTmp) then SysUtils.DeleteFile(RawTmp);
-  if DownloadUrlToFile(ASourceUrlOrFile, RawTmp, ATimeoutSec) then
+  if DownloadUrlToFile(ASourceUrlOrFile, RawTmp, ATimeoutSec, ACancelFlag) then
   begin
     if IsGzipFile(RawTmp) then
       Result := DecompressGzipToFile(RawTmp, ADestXmlFile)
@@ -1522,11 +1552,18 @@ begin
   FCustomPlaylist := Trim(ACustomPlaylist);
   FCustomEpgUrl := Trim(ACustomEpgUrl);
   FForceRefresh := AForceRefresh;
+  FCancelReq := False;
   FM3uReady := False;
   FEpgReady := False;
   FUsedFallback := False;
   FFallbackNotice := '';
   FErrorMsg := '';
+end;
+
+procedure TIptvFetchThread.RequestCancel;
+begin
+  FCancelReq := True;
+  Terminate;
 end;
 
 function TIptvFetchThread.ExtractEpgForChannel(AIdx: Integer): TIptvProgrammeArray;
@@ -1550,8 +1587,8 @@ var
     if Trim(AUrl) = '' then Exit(False);
     if (not FForceRefresh) and IsCacheFresh(ACacheFile, CACHE_TTL_HOURS) then
       Exit(True);
-    if Terminated then Exit(False);
-    Result := DownloadUrlToFile(AUrl, ACacheFile, ATimeoutSec);
+    if Terminated or FCancelReq then Exit(False);
+    Result := DownloadUrlToFile(AUrl, ACacheFile, ATimeoutSec, @FCancelReq);
     if not Result then
       Result := FileExists(ACacheFile);
   end;
@@ -1701,7 +1738,7 @@ begin
       if FCustomEpgUrl <> '' then
       begin
         CustomEpgCache := CacheDir + 'epg_custom_' + SimpleHash8(FCustomEpgUrl) + '.xml';
-        if FetchEpgXmlToCache(FCustomEpgUrl, CustomEpgCache, FForceRefresh, 40) and (not Terminated) then
+        if FetchEpgXmlToCache(FCustomEpgUrl, CustomEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
           if (not IsRemoteUrl(FCustomEpgUrl)) and (not IsGzipFile(FCustomEpgUrl)) then
             EffectiveXmlPath := FCustomEpgUrl
@@ -1714,7 +1751,7 @@ begin
       if (CustomHeaderEpg <> '') and (not Terminated) then
       begin
         HeaderEpgCache := CacheDir + 'epg_hdr_' + SimpleHash8(CustomHeaderEpg) + '.xml';
-        if FetchEpgXmlToCache(CustomHeaderEpg, HeaderEpgCache, FForceRefresh, 40) and (not Terminated) then
+        if FetchEpgXmlToCache(CustomHeaderEpg, HeaderEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(HeaderEpgCache, FChannels, FEpgByChannel, FEpgReady);
           FEpgReady := True;
@@ -1723,7 +1760,7 @@ begin
       // Enrich remaining unmatched national & FAST channels in custom list
       if (IPTV_COUNTRIES[Idx].EpgUrl <> '') and (not Terminated) then
       begin
-        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].EpgUrl, CountryEpgCache, FForceRefresh, 40) and (not Terminated) then
+        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].EpgUrl, CountryEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpgByChannel, FEpgReady);
           FEpgReady := True;
@@ -1731,7 +1768,7 @@ begin
       end;
       if FIncludeFast and (IPTV_COUNTRIES[Idx].PlutoEpgUrl <> '') and (not Terminated) then
       begin
-        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].PlutoEpgUrl, PlutoEpgCache, FForceRefresh, 35) and (not Terminated) then
+        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].PlutoEpgUrl, PlutoEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpgByChannel, FEpgReady);
           FEpgReady := True;
@@ -1739,7 +1776,7 @@ begin
       end;
       if FIncludeFast and (IPTV_COUNTRIES[Idx].SamsungEpgUrl <> '') and (not Terminated) then
       begin
-        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].SamsungEpgUrl, SamsungEpgCache, FForceRefresh, 35) and (not Terminated) then
+        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].SamsungEpgUrl, SamsungEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpgByChannel, FEpgReady);
           FEpgReady := True;
@@ -1750,7 +1787,7 @@ begin
     begin
       if (IPTV_COUNTRIES[Idx].EpgUrl <> '') and (not Terminated) then
       begin
-        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].EpgUrl, CountryEpgCache, FForceRefresh, 40) and (not Terminated) then
+        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].EpgUrl, CountryEpgCache, FForceRefresh, 40, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpgByChannel, False);
           FEpgReady := True;
@@ -1758,7 +1795,7 @@ begin
       end;
       if FIncludeFast and (IPTV_COUNTRIES[Idx].PlutoEpgUrl <> '') and (not Terminated) then
       begin
-        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].PlutoEpgUrl, PlutoEpgCache, FForceRefresh, 35) and (not Terminated) then
+        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].PlutoEpgUrl, PlutoEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpgByChannel, FEpgReady);
           FEpgReady := True;
@@ -1766,7 +1803,7 @@ begin
       end;
       if FIncludeFast and (IPTV_COUNTRIES[Idx].SamsungEpgUrl <> '') and (not Terminated) then
       begin
-        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].SamsungEpgUrl, SamsungEpgCache, FForceRefresh, 35) and (not Terminated) then
+        if FetchEpgXmlToCache(IPTV_COUNTRIES[Idx].SamsungEpgUrl, SamsungEpgCache, FForceRefresh, 35, @FCancelReq) and (not Terminated) then
         begin
           ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpgByChannel, FEpgReady);
           FEpgReady := True;
@@ -1807,7 +1844,7 @@ procedure TIptvManager.CancelActiveFetch;
 begin
   if Assigned(FThread) then
   begin
-    FThread.Terminate;
+    FThread.RequestCancel;
     FThread.WaitFor;
     FreeAndNil(FThread);
   end;
@@ -1847,7 +1884,8 @@ begin
   SetLength(FEpg, 0);
   CustomHeaderEpg := '';
 
-  // Instant synchronous load from local cache / local custom file so playback starts immediately
+  // Instant synchronous load of lightweight M3U cache ONLY so UI opens in <5 ms with zero freeze!
+  // Heavy XMLTV EPG parsing always runs asynchronously in TIptvFetchThread (prevents Windows "Not Responding").
   if not AForceRefresh then
   begin
     AssembleChannelsFromCache(CacheDir, FCountryCode, FProviderCode, FIncludeFast, FCustomPlaylist,
@@ -1855,127 +1893,26 @@ begin
     if Length(FChannels) > 0 then
     begin
       SetLength(FEpg, Length(FChannels));
-      HasEpg := False;
-      if FProviderCode = 'custom' then
-      begin
-        if FCustomEpgUrl <> '' then
-        begin
-          if (not IsRemoteUrl(FCustomEpgUrl)) and FileExists(FCustomEpgUrl) and (not IsGzipFile(FCustomEpgUrl)) then
-          begin
-            ParseXmltvFileForChannels(FCustomEpgUrl, FChannels, FEpg, False);
-            HasEpg := True;
-          end
-          else
-          begin
-            CustomEpgCache := CacheDir + 'epg_custom_' + SimpleHash8(FCustomEpgUrl) + '.xml';
-            if FileExists(CustomEpgCache) then
-            begin
-              ParseXmltvFileForChannels(CustomEpgCache, FChannels, FEpg, False);
-              HasEpg := True;
-            end;
-          end;
-        end;
-        if CustomHeaderEpg <> '' then
-        begin
-          HeaderEpgCache := CacheDir + 'epg_hdr_' + SimpleHash8(CustomHeaderEpg) + '.xml';
-          if FileExists(HeaderEpgCache) then
-          begin
-            ParseXmltvFileForChannels(HeaderEpgCache, FChannels, FEpg, HasEpg);
-            HasEpg := True;
-          end;
-        end;
-        if FileExists(CountryEpgCache) then
-        begin
-          ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpg, HasEpg);
-          HasEpg := True;
-        end;
-        if FIncludeFast and FileExists(PlutoEpgCache) then
-        begin
-          ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpg, HasEpg);
-          HasEpg := True;
-        end;
-        if FIncludeFast and FileExists(SamsungEpgCache) then
-          ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpg, HasEpg);
-      end
-      else
-      begin
-        if FileExists(CountryEpgCache) then
-        begin
-          ParseXmltvFileForChannels(CountryEpgCache, FChannels, FEpg, False);
-          HasEpg := True;
-        end;
-        if FIncludeFast and FileExists(PlutoEpgCache) then
-        begin
-          ParseXmltvFileForChannels(PlutoEpgCache, FChannels, FEpg, HasEpg);
-          HasEpg := True;
-        end;
-        if FIncludeFast and FileExists(SamsungEpgCache) then
-          ParseXmltvFileForChannels(SamsungEpgCache, FChannels, FEpg, HasEpg);
-      end;
       Inc(FDataRevision);
     end;
   end;
 
-  NeedBgFetch := AForceRefresh;
-  if not NeedBgFetch then
+  if FProviderCode = 'custom' then
   begin
-    if FProviderCode = 'custom' then
+    if FCustomPlaylist = '' then
     begin
-      if FCustomPlaylist = '' then
-      begin
-        FLastError := I18n.T('iptv.customNotConfigured');
-        Exit;
-      end;
-      if IsRemoteUrl(FCustomPlaylist) then
-      begin
-        CustomCache := CacheDir + 'm3u_custom_' + SimpleHash8(FCustomPlaylist) + '.m3u8';
-        NeedBgFetch := not IsCacheFresh(CustomCache, CACHE_TTL_HOURS);
-      end
-      else if not FileExists(FCustomPlaylist) then
-      begin
-        FLastError := 'Custom M3U file not found: ' + ExtractFileName(FCustomPlaylist);
-        Exit;
-      end;
-      if (not NeedBgFetch) and (FCustomEpgUrl <> '') then
-      begin
-        CustomEpgCache := CacheDir + 'epg_custom_' + SimpleHash8(FCustomEpgUrl) + '.xml';
-        if IsRemoteUrl(FCustomEpgUrl) or IsGzipFile(FCustomEpgUrl) then
-          NeedBgFetch := not IsCacheFresh(CustomEpgCache, CACHE_TTL_HOURS);
-      end;
-      if (not NeedBgFetch) and (CustomHeaderEpg <> '') then
-      begin
-        HeaderEpgCache := CacheDir + 'epg_hdr_' + SimpleHash8(CustomHeaderEpg) + '.xml';
-        NeedBgFetch := not IsCacheFresh(HeaderEpgCache, CACHE_TTL_HOURS);
-      end;
-      if (not NeedBgFetch) and (IPTV_COUNTRIES[Idx].EpgUrl <> '') then
-        NeedBgFetch := not IsCacheFresh(CountryEpgCache, CACHE_TTL_HOURS);
-    end
-    else
+      FLastError := I18n.T('iptv.customNotConfigured');
+      Exit;
+    end;
+    if (not IsRemoteUrl(FCustomPlaylist)) and (not FileExists(FCustomPlaylist)) then
     begin
-      if (FProviderCode = 'freetv') or (FProviderCode = 'both') then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(FreeTvCache, CACHE_TTL_HOURS));
-      if (FProviderCode = 'iptvorg') or (FProviderCode = 'both') or FIncludeFast then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(IptvOrgCache, CACHE_TTL_HOURS));
-      if FIncludeFast and (IPTV_COUNTRIES[Idx].PlutoM3uUrl <> '') then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(PlutoCache, CACHE_TTL_HOURS));
-      if FIncludeFast and (IPTV_COUNTRIES[Idx].SamsungM3uUrl <> '') then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(SamsungCache, CACHE_TTL_HOURS));
-      if FIncludeFast and (GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) <> '') then
-      begin
-        NeedBgFetch := NeedBgFetch or
-          (not IsCacheFresh(CacheDir + 'm3u_iptvorg_pluto_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8', CACHE_TTL_HOURS)) or
-          (not IsCacheFresh(CacheDir + 'm3u_iptvorg_samsung_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8', CACHE_TTL_HOURS)) or
-          (not IsCacheFresh(CacheDir + 'm3u_iptvorg_rakuten_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8', CACHE_TTL_HOURS));
-      end;
-      if IPTV_COUNTRIES[Idx].EpgUrl <> '' then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(CountryEpgCache, CACHE_TTL_HOURS));
-      if FIncludeFast and (IPTV_COUNTRIES[Idx].PlutoEpgUrl <> '') then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(PlutoEpgCache, CACHE_TTL_HOURS));
-      if FIncludeFast and (IPTV_COUNTRIES[Idx].SamsungEpgUrl <> '') then
-        NeedBgFetch := NeedBgFetch or (not IsCacheFresh(SamsungEpgCache, CACHE_TTL_HOURS));
+      FLastError := 'Custom M3U file not found: ' + ExtractFileName(FCustomPlaylist);
+      Exit;
     end;
   end;
 
+  // Always run background thread to parse cached XMLTV EPG and/or refresh stale playlists/EPG
+  NeedBgFetch := True;
   if NeedBgFetch then
   begin
     FLoadingM3u := Length(FChannels) = 0;

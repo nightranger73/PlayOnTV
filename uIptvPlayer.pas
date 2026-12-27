@@ -25,7 +25,7 @@ uses
   {$IFDEF WINDOWS}
   Windows,
   {$ENDIF}
-  uTypes, uI18n, uInputManager, uUiAudio, uIptvManager;
+  uTypes, uI18n, uInputManager, uUiAudio, uIptvManager, uQuickPanel, uDialogCommon, uWebCompanion;
 
 function RunIptvLiveTvPlayer(
   AOwner: TForm;
@@ -62,6 +62,8 @@ type
     {$ENDIF}
     {$IFDEF WINDOWS}
     FPipeH: THandle;
+    FWriteEvent: THandle;
+    FReadEvent: THandle;
     {$ENDIF}
     FIpcConnected: Boolean;
     FIpcReadBuf: string;
@@ -147,6 +149,9 @@ type
     function FindFilteredPos(ARealIdx: Integer): Integer;
     procedure SetPlatformFilter(const ACode: string; AShowPill: Boolean = True);
     procedure CyclePlatformFilter(ADelta: Integer; AAutoOpenList: Boolean = False);
+    procedure ToggleFavoriteForChannel(ARealIdx: Integer);
+    procedure ToggleSelectedFavorite;
+    procedure OpenLiveTvQuickPanel;
     procedure OpenChannelList;
     procedure OpenFullGuide;
     procedure CloseOverlays;
@@ -224,6 +229,8 @@ begin
   {$ENDIF}
   {$IFDEF WINDOWS}
   FPipeH := INVALID_HANDLE_VALUE;
+  FWriteEvent := 0;
+  FReadEvent := 0;
   {$ENDIF}
   FIpcConnected := False;
   FIpcReadBuf := '';
@@ -384,6 +391,15 @@ begin
     SL.Add('F script-message playontv-key filter_next');
     SL.Add('F6 script-message playontv-key filter_next');
     SL.Add('F7 script-message playontv-key filter_prev');
+    SL.Add('s script-message playontv-key fav_toggle');
+    SL.Add('S script-message playontv-key fav_toggle');
+    SL.Add('* script-message playontv-key fav_toggle');
+    SL.Add('KP_MULTIPLY script-message playontv-key fav_toggle');
+    SL.Add('F8 script-message playontv-key fav_toggle');
+    SL.Add('FAVORITES script-message playontv-key fav_toggle');
+    SL.Add('o script-message playontv-key quick_panel');
+    SL.Add('O script-message playontv-key quick_panel');
+    SL.Add('F9 script-message playontv-key quick_panel');
     SL.Add('q script-message playontv-key country_prev');
     SL.Add('Q script-message playontv-key country_prev');
     SL.Add('e script-message playontv-key country_next');
@@ -524,9 +540,11 @@ begin
   Result := FIpcConnected;
   if FIpcConnected then Exit;
   H := CreateFileW(PWideChar(WideString(FSockPath)), GENERIC_READ or GENERIC_WRITE,
-    0, nil, OPEN_EXISTING, 0, 0);
+    0, nil, OPEN_EXISTING, FILE_FLAG_OVERLAPPED, 0);
   if H = INVALID_HANDLE_VALUE then Exit;
   FPipeH := H;
+  FWriteEvent := CreateEvent(nil, True, False, nil);
+  FReadEvent := CreateEvent(nil, True, False, nil);
   FIpcConnected := True;
   Result := True;
 end;
@@ -544,8 +562,19 @@ begin
   {$IFDEF WINDOWS}
   if FPipeH <> INVALID_HANDLE_VALUE then
   begin
+    CancelIo(FPipeH);
     CloseHandle(FPipeH);
     FPipeH := INVALID_HANDLE_VALUE;
+  end;
+  if FWriteEvent <> 0 then
+  begin
+    CloseHandle(FWriteEvent);
+    FWriteEvent := 0;
+  end;
+  if FReadEvent <> 0 then
+  begin
+    CloseHandle(FReadEvent);
+    FReadEvent := 0;
   end;
   {$ENDIF}
   FIpcConnected := False;
@@ -559,6 +588,8 @@ var
 {$ENDIF}
 {$IFDEF WINDOWS}
   Written: DWORD;
+  Ov: TOverlapped;
+  WaitRes: DWORD;
 {$ENDIF}
 begin
   if not FIpcConnected then Exit;
@@ -573,8 +604,22 @@ begin
   end;
   {$ENDIF}
   {$IFDEF WINDOWS}
+  if FWriteEvent = 0 then Exit;
+  FillChar(Ov, SizeOf(Ov), 0);
+  Ov.hEvent := FWriteEvent;
+  ResetEvent(FWriteEvent);
   Written := 0;
-  WriteFile(FPipeH, Payload[1], Length(Payload), Written, nil);
+  if not WriteFile(FPipeH, Payload[1], Length(Payload), Written, @Ov) then
+  begin
+    if GetLastError = ERROR_IO_PENDING then
+    begin
+      WaitRes := WaitForSingleObject(FWriteEvent, 120);
+      if WaitRes = WAIT_OBJECT_0 then
+        GetOverlappedResult(FPipeH, Ov, Written, False)
+      else
+        CancelIo(FPipeH);
+    end;
+  end;
   {$ENDIF}
 end;
 
@@ -623,7 +668,8 @@ var
   R: ssize_t;
 {$ENDIF}
 {$IFDEF WINDOWS}
-  Avail, Got: DWORD;
+  Avail, Got, WaitRes: DWORD;
+  Ov: TOverlapped;
 {$ENDIF}
 begin
   if not FIpcConnected then Exit;
@@ -642,14 +688,33 @@ begin
   {$ENDIF}
 
   {$IFDEF WINDOWS}
-  while True do
+  while FReadEvent <> 0 do
   begin
     Avail := 0;
     if (not PeekNamedPipe(FPipeH, nil, 0, nil, @Avail, nil)) or (Avail = 0) then Break;
     N := Avail;
     if N > SizeOf(Buf) then N := SizeOf(Buf);
+    FillChar(Ov, SizeOf(Ov), 0);
+    Ov.hEvent := FReadEvent;
+    ResetEvent(FReadEvent);
     Got := 0;
-    if (not ReadFile(FPipeH, Buf[0], N, Got, nil)) or (Got = 0) then Break;
+    if not ReadFile(FPipeH, Buf[0], N, Got, @Ov) then
+    begin
+      if GetLastError = ERROR_IO_PENDING then
+      begin
+        WaitRes := WaitForSingleObject(FReadEvent, 50);
+        if WaitRes = WAIT_OBJECT_0 then
+          GetOverlappedResult(FPipeH, Ov, Got, False)
+        else
+        begin
+          CancelIo(FPipeH);
+          Break;
+        end;
+      end
+      else
+        Break;
+    end;
+    if Got = 0 then Break;
     SetString(Line, PAnsiChar(@Buf[0]), Got);
     FIpcReadBuf := FIpcReadBuf + Line;
   end;
@@ -763,6 +828,8 @@ begin
   else if AKeyName = 'provider_next' then SwitchProvider(1)
   else if AKeyName = 'filter_prev' then CyclePlatformFilter(-1, FOverlayMode = iomNone)
   else if AKeyName = 'filter_next' then CyclePlatformFilter(1, FOverlayMode = iomNone)
+  else if AKeyName = 'fav_toggle' then ToggleSelectedFavorite
+  else if AKeyName = 'quick_panel' then OpenLiveTvQuickPanel
   else if AKeyName = 'refresh' then
   begin
     ShowStatusPill(I18n.T('iptv.refreshing'), 3000);
@@ -849,6 +916,12 @@ begin
       if RealIdx >= 0 then
       begin
         FListCursorIdx := TargetIdx;
+        // Clicking the star badge on the right side of the row toggles Favorite without closing the list
+        if VX >= 1824 then
+        begin
+          ToggleFavoriteForChannel(RealIdx);
+          Exit;
+        end;
         TuneChannel(RealIdx, True);
         CloseOverlays;
       end;
@@ -1095,16 +1168,19 @@ const
   ORDER_TAGS: array[0..3] of string = ('tv', 'pluto', 'samsung', 'rakuten');
 var
   Counts: array[0..3] of Integer;
-  I, J, Total, N, FIdx: Integer;
+  FavCount, I, J, Total, N, FIdx: Integer;
   Ch: TIptvChannel;
   Tag: string;
   FilterStillValid: Boolean;
 begin
   Total := FManager.ChannelCount;
+  FavCount := 0;
   for J := 0 to 3 do Counts[J] := 0;
   for I := 0 to Total - 1 do
   begin
     Ch := FManager.GetChannel(I);
+    if Assigned(FConfig) and FConfig.IsIptvFavorite(Ch.Id) then
+      Inc(FavCount);
     Tag := LowerCase(Trim(Ch.PlatformTag));
     if Tag = 'pluto' then Inc(Counts[1])
     else if Tag = 'samsung' then Inc(Counts[2])
@@ -1112,27 +1188,38 @@ begin
     else Inc(Counts[0]);
   end;
 
-  // Build available non-empty platform chips (always starting with '' = All)
-  SetLength(FAvailFilters, 1);
-  SetLength(FAvailFilterCounts, 1);
-  FAvailFilters[0] := '';
-  FAvailFilterCounts[0] := Total;
-  for J := 0 to 3 do
-  begin
-    if Counts[J] > 0 then
-    begin
-      FIdx := Length(FAvailFilters);
-      SetLength(FAvailFilters, FIdx + 1);
-      SetLength(FAvailFilterCounts, FIdx + 1);
-      FAvailFilters[FIdx] := ORDER_TAGS[J];
-      FAvailFilterCounts[FIdx] := Counts[J];
-    end;
-  end;
-  // If only 1 platform exists (e.g. only TV), keep just All so no redundant single-category chip appears
-  if Length(FAvailFilters) <= 2 then
+  // Build available non-empty chips:
+  // If user has favorites in this list, put ★ Favorites FIRST, followed by All, TV, Pluto, Samsung, Rakuten!
+  SetLength(FAvailFilters, 0);
+  SetLength(FAvailFilterCounts, 0);
+  if FavCount > 0 then
   begin
     SetLength(FAvailFilters, 1);
     SetLength(FAvailFilterCounts, 1);
+    FAvailFilters[0] := 'fav';
+    FAvailFilterCounts[0] := FavCount;
+  end;
+  FIdx := Length(FAvailFilters);
+  SetLength(FAvailFilters, FIdx + 1);
+  SetLength(FAvailFilterCounts, FIdx + 1);
+  FAvailFilters[FIdx] := '';
+  FAvailFilterCounts[FIdx] := Total;
+
+  N := 0;
+  for J := 0 to 3 do if Counts[J] > 0 then Inc(N);
+  if N > 1 then
+  begin
+    for J := 0 to 3 do
+    begin
+      if Counts[J] > 0 then
+      begin
+        FIdx := Length(FAvailFilters);
+        SetLength(FAvailFilters, FIdx + 1);
+        SetLength(FAvailFilterCounts, FIdx + 1);
+        FAvailFilters[FIdx] := ORDER_TAGS[J];
+        FAvailFilterCounts[FIdx] := Counts[J];
+      end;
+    end;
   end;
 
   FilterStillValid := False;
@@ -1153,6 +1240,15 @@ begin
     begin
       FFilteredIndices[N] := I;
       Inc(N);
+    end
+    else if FFilterPlatform = 'fav' then
+    begin
+      Ch := FManager.GetChannel(I);
+      if Assigned(FConfig) and FConfig.IsIptvFavorite(Ch.Id) then
+      begin
+        FFilteredIndices[N] := I;
+        Inc(N);
+      end;
     end
     else
     begin
@@ -1240,6 +1336,100 @@ begin
   if AAutoOpenList and (FOverlayMode = iomNone) then
     OpenChannelList;
   SetPlatformFilter(FAvailFilters[NextIdx], True);
+end;
+
+procedure TIptvSession.ToggleFavoriteForChannel(ARealIdx: Integer);
+var
+  Ch: TIptvChannel;
+  Added: Boolean;
+begin
+  if (not Assigned(FConfig)) or (ARealIdx < 0) or (ARealIdx >= FManager.ChannelCount) then Exit;
+  Ch := FManager.GetChannel(ARealIdx);
+  Added := FConfig.ToggleIptvFavorite(Ch.Id);
+  FConfig.SaveToFile(FConfigFile);
+  RebuildFilteredChannels;
+  PlaySfx(uskSelect);
+  if Added then
+    ShowStatusPill('★ ' + I18n.Fmt('iptv.favAdded', ['name', TruncStr(Ch.Name, 22)]), 2400)
+  else
+    ShowStatusPill(I18n.Fmt('iptv.favRemoved', ['name', TruncStr(Ch.Name, 22)]), 2400);
+  FDirtyInfo := True;
+  if FOverlayMode = iomChannelList then FDirtyList := True;
+  if FOverlayMode = iomFullGuide then
+  begin
+    AlignGuideSelection;
+    FDirtyGuide := True;
+  end;
+end;
+
+procedure TIptvSession.ToggleSelectedFavorite;
+var
+  TargetReal: Integer;
+begin
+  if FOverlayMode = iomChannelList then
+    TargetReal := RealIdxFromFiltered(FListCursorIdx)
+  else if FOverlayMode = iomFullGuide then
+    TargetReal := RealIdxFromFiltered(FGuideRowIdx)
+  else
+    TargetReal := FCurrentChanIdx;
+  if TargetReal >= 0 then
+    ToggleFavoriteForChannel(TargetReal);
+end;
+
+procedure TIptvSession.OpenLiveTvQuickPanel;
+var
+  ActiveTitle: string;
+  Ch: TIptvChannel;
+  Res: TQuickPanelResult;
+  PassChanged: Boolean;
+begin
+  if not Assigned(FConfig) then Exit;
+  ActiveTitle := I18n.T('iptv.title');
+  if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
+  begin
+    Ch := FManager.GetChannel(FCurrentChanIdx);
+    if Ch.Name <> '' then
+      ActiveTitle := I18n.T('iptv.title') + ' · ' + Ch.Name;
+  end;
+
+  if Assigned(FInputMgr) then
+    FInputMgr.PausePolling(True);
+  Res := qprDismiss;
+  try
+    Res := ShowQuickPanel(
+      nil,
+      True,
+      ActiveTitle,
+      FConfig.Settings.ClockFormat24h,
+      FConfig.Settings.AccentColorHex,
+      Assigned(FInputMgr) and FInputMgr.GamepadConnected,
+      FConfig.Settings.TargetMonitorIndex,
+      FConfig.Settings.UiSoundsEnabled
+    );
+  finally
+    if Assigned(FInputMgr) then
+      FInputMgr.PausePolling(False);
+  end;
+
+  if Res = qprCloseActiveApp then
+  begin
+    FQuitRequested := True;
+    Exit;
+  end
+  else if (Res = qprOpenCompanionQR) and WebCompanion.IsRunning then
+  begin
+    if Assigned(FInputMgr) then FInputMgr.PausePolling(True);
+    try
+      PassChanged := ShowCompanionQRDialog(nil, FConfig.Settings.AccentColorHex, True);
+      if PassChanged then
+      begin
+        FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
+        FConfig.SaveToFile(FConfigFile);
+      end;
+    finally
+      if Assigned(FInputMgr) then FInputMgr.PausePolling(False);
+    end;
+  end;
 end;
 
 procedure TIptvSession.OpenChannelList;
@@ -1448,6 +1638,11 @@ begin
         CyclePlatformFilter(1, FOverlayMode = iomNone);
         Exit;
       end;
+    naIptvFav:
+      begin
+        ToggleSelectedFavorite;
+        Exit;
+      end;
     naPrevTab:
       begin
         if FOverlayMode <> iomNone then
@@ -1475,7 +1670,11 @@ begin
       end;
     naContextMenu:
       begin
-        ToggleInfoBanner;
+        // Hold X (Gamepad) / CEC Info: inside Channel List or Guide toggles Favorite; in fullscreen toggles Info banner
+        if FOverlayMode <> iomNone then
+          ToggleSelectedFavorite
+        else
+          ToggleInfoBanner;
         Exit;
       end;
     naLiveTv:
@@ -1493,9 +1692,14 @@ begin
         SwitchProvider(-1);
         Exit;
       end;
-    naSettings, naQuickPanel:
+    naSettings:
       begin
         if FOverlayMode = iomFullGuide then CloseOverlays else OpenFullGuide;
+        Exit;
+      end;
+    naQuickPanel:
+      begin
+        OpenLiveTvQuickPanel;
         Exit;
       end;
   end;
@@ -1985,8 +2189,12 @@ begin
         else
           SL.Add(AssText(1274, RowY + 10, 7, 20, True, '989088', Format('%.2d', [Ch.Number])));
 
-        // Channel name
-        SL.Add(AssText(1316, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 30)));
+        // Channel name (+ golden Favorite star indicator on right edge of row)
+        SL.Add(AssText(1316, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 28)));
+        if Assigned(FConfig) and FConfig.IsIptvFavorite(Ch.Id) then
+          SL.Add(AssText(1846, RowY + 18, 5, 22, True, '24BFFA', '★'))
+        else if I = FListCursorIdx then
+          SL.Add(AssText(1846, RowY + 18, 5, 20, False, '706860', '☆'));
 
         // Current EPG programme line + mini progress bar
         if HasNow then

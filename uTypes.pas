@@ -162,6 +162,7 @@ type
     IptvCustomPlaylist: string; // local .m3u/.m3u8 path or remote http(s):// URL
     IptvCustomEpgUrl: string;   // optional local .xml/.gz or remote XMLTV URL
     IptvLastChannelId: string;
+    IptvFavoriteIds: array of string;
   end;
 
   TLauncherConfig = class
@@ -175,6 +176,8 @@ type
     procedure Clear;
     procedure EnsureDefaults;
     procedure InvalidateAllCachedCovers;
+    function IsIptvFavorite(const AChanId: string): Boolean;
+    function ToggleIptvFavorite(const AChanId: string): Boolean;
     function AddTab(const ALabel: string): TLauncherTab;
     procedure RemoveTab(Index: Integer);
     procedure MoveTab(FromIdx, ToIdx: Integer);
@@ -1147,6 +1150,42 @@ begin
   Settings.IptvCustomPlaylist := '';
   Settings.IptvCustomEpgUrl := '';
   Settings.IptvLastChannelId := '';
+  SetLength(Settings.IptvFavoriteIds, 0);
+end;
+
+function TLauncherConfig.IsIptvFavorite(const AChanId: string): Boolean;
+var
+  Clean: string;
+  I: Integer;
+begin
+  Result := False;
+  Clean := LowerCase(Trim(AChanId));
+  if Clean = '' then Exit;
+  for I := 0 to High(Settings.IptvFavoriteIds) do
+    if LowerCase(Trim(Settings.IptvFavoriteIds[I])) = Clean then
+      Exit(True);
+end;
+
+function TLauncherConfig.ToggleIptvFavorite(const AChanId: string): Boolean;
+var
+  Clean: string;
+  I, J, N: Integer;
+begin
+  Result := False;
+  Clean := LowerCase(Trim(AChanId));
+  if Clean = '' then Exit;
+  for I := 0 to High(Settings.IptvFavoriteIds) do
+    if LowerCase(Trim(Settings.IptvFavoriteIds[I])) = Clean then
+    begin
+      for J := I to High(Settings.IptvFavoriteIds) - 1 do
+        Settings.IptvFavoriteIds[J] := Settings.IptvFavoriteIds[J + 1];
+      SetLength(Settings.IptvFavoriteIds, Length(Settings.IptvFavoriteIds) - 1);
+      Exit(False); // removed
+    end;
+  N := Length(Settings.IptvFavoriteIds);
+  SetLength(Settings.IptvFavoriteIds, N + 1);
+  Settings.IptvFavoriteIds[N] := Clean;
+  Result := True; // added
 end;
 
 destructor TLauncherConfig.Destroy;
@@ -1330,6 +1369,23 @@ begin
           Settings.IptvCustomPlaylist := Trim(SetObj.Get('iptvCustomPlaylist', ''));
           Settings.IptvCustomEpgUrl := Trim(SetObj.Get('iptvCustomEpgUrl', ''));
           Settings.IptvLastChannelId := Trim(SetObj.Get('iptvLastChannelId', ''));
+          SetLength(Settings.IptvFavoriteIds, 0);
+          ItemsNode := SetObj.Find('iptvFavoriteIds');
+          if ItemsNode is TJSONArray then
+          begin
+            ItemArr := TJSONArray(ItemsNode);
+            SetLength(Settings.IptvFavoriteIds, ItemArr.Count);
+            ValidItems := 0;
+            for J := 0 to ItemArr.Count - 1 do
+            begin
+              if Trim(ItemArr.Items[J].AsString) <> '' then
+              begin
+                Settings.IptvFavoriteIds[ValidItems] := LowerCase(Trim(ItemArr.Items[J].AsString));
+                Inc(ValidItems);
+              end;
+            end;
+            SetLength(Settings.IptvFavoriteIds, ValidItems);
+          end;
         end;
 
         TabsNode := Root.Find('tabs');
@@ -1457,6 +1513,11 @@ begin
       SetObj.Add('iptvCustomPlaylist', Trim(Settings.IptvCustomPlaylist));
       SetObj.Add('iptvCustomEpgUrl', Trim(Settings.IptvCustomEpgUrl));
       SetObj.Add('iptvLastChannelId', Settings.IptvLastChannelId);
+      ItemsArr := TJSONArray.Create;
+      for I := 0 to High(Settings.IptvFavoriteIds) do
+        if Trim(Settings.IptvFavoriteIds[I]) <> '' then
+          ItemsArr.Add(LowerCase(Trim(Settings.IptvFavoriteIds[I])));
+      SetObj.Add('iptvFavoriteIds', ItemsArr);
       Root.Add('settings', SetObj);
 
       TabsArr := TJSONArray.Create;

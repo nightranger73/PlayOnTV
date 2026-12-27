@@ -635,6 +635,10 @@ begin
   SetTranslation('iptv.providerCustom', 'Custom Playlist (M3U)');
   SetTranslation('iptv.switchingProvider', 'Switching provider: {provider}...');
   SetTranslation('iptv.fallbackUsed', 'Auto-fallback to {provider}');
+  SetTranslation('iptv.filterFavorites', '★ Favorites');
+  SetTranslation('iptv.filterFavShort', '★ Fav');
+  SetTranslation('iptv.favAdded', 'Added to Favorites: {name}');
+  SetTranslation('iptv.favRemoved', 'Removed from Favorites: {name}');
   SetTranslation('iptv.filterAll', 'All');
   SetTranslation('iptv.filterTv', 'TV');
   SetTranslation('iptv.filterPluto', 'Pluto TV');

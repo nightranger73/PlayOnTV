@@ -422,8 +422,8 @@
     "streamErrorHint": "Señal no disponible — Arriba/Abajo: siguiente canal · [P]: cambiar proveedor",
     "volumeLabel": "VOL",
     "channelNotFound": "Canal {num} no encontrado",
-    "infoHints": "[Arr/Abj] Canal  ·  [Der/OK] Lista  ·  [P] Proveedor  ·  [G] Guía  ·  [I] Info",
-    "listHints": "[Arr/Abj] Elegir · [OK] Ver · [F/LB-RB] Filtro · [P/X] Proveedor · [G] Guía",
+    "infoHints": "[Arr/Abj] Canal · [Der/OK] Lista · [S] ★Fav · [G] Guía · [O] Rápido · [P] Fuente",
+    "listHints": "[OK] Ver · [F/LB-RB] Filtro · [S/Hold X] ★Fav · [P/X] Fuente · [O] Rápido",
     "guideHints": "[Arr/Abj] Canales · [Izq/Der] Hora · [F/LB-RB] Filtro · [P/X] Proveedor · [OK] Ver",
     "guideNoEpgSelectHint": "Pulsa Enter / OK para sintonizar este canal en directo",
     "mpvMissingErr": "Reproductor mpv no encontrado. Instala mpv para usar TV en vivo.",
@@ -440,6 +440,10 @@
     "filterPluto": "Pluto TV",
     "filterSamsung": "Samsung TV+",
     "filterRakuten": "Rakuten TV",
-    "filterSwitched": "Filtro: {filter} ({count})"
+    "filterSwitched": "Filtro: {filter} ({count})",
+    "filterFavorites": "★ Favoritos",
+    "filterFavShort": "★ Fav",
+    "favAdded": "Añadido a Favoritos: {name}",
+    "favRemoved": "Eliminado de Favoritos: {name}"
   }
 }

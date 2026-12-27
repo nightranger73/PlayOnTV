@@ -422,8 +422,8 @@
     "streamErrorHint": "Stream unavailable or geo-blocked — Up/Down: next channel · [P]: switch provider",
     "volumeLabel": "VOL",
     "channelNotFound": "Channel {num} not found",
-    "infoHints": "[Up/Down] Ch  ·  [Right/OK] List  ·  [P] Provider  ·  [G] Guide  ·  [I] Info  ·  [Esc] Exit",
-    "listHints": "[Up/Down] Select · [OK] Watch · [F/LB-RB] Filter · [P/X] Provider · [G] Guide",
+    "infoHints": "[Up/Down] Ch · [Dx/OK] List · [S] ★Fav · [G] Guide · [O] Quick · [P] Provider",
+    "listHints": "[OK] Watch · [F/LB-RB] Filter · [S/Hold X] ★Fav · [P/X] Provider · [O] Quick",
     "guideHints": "[Up/Down] Ch · [L/R] Time · [F/LB-RB] Filter · [P/X] Provider · [OK] Watch",
     "guideNoEpgSelectHint": "Press Enter / OK to tune this channel live",
     "mpvMissingErr": "mpv player not found. Install mpv to use the built-in Live TV player.",
@@ -440,6 +440,10 @@
     "filterPluto": "Pluto TV",
     "filterSamsung": "Samsung TV+",
     "filterRakuten": "Rakuten TV",
-    "filterSwitched": "Filter: {filter} ({count})"
+    "filterSwitched": "Filter: {filter} ({count})",
+    "filterFavorites": "★ Favorites",
+    "filterFavShort": "★ Fav",
+    "favAdded": "Added to Favorites: {name}",
+    "favRemoved": "Removed from Favorites: {name}"
   }
 }

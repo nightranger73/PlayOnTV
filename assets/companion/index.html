@@ -58,6 +58,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
 .touchpad{height:200px;background:linear-gradient(145deg,#111626,#171d31);border:1px solid rgba(56,189,248,.28);border-radius:16px;position:relative;touch-action:none;user-select:none;display:flex;align-items:center;justify-content:center;color:rgba(148,163,184,.55);font-size:13px;font-weight:600;margin-bottom:10px;}
 .dpad{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;max-width:270px;margin:0 auto 12px;}
 .dpad button{height:56px;font-size:20px;display:flex;align-items:center;justify-content:center;}
+.dpad button.sm{font-size:13px;padding:6px;background:rgba(255,255,255,.045);border-color:rgba(255,255,255,.12);color:#cbd5e1;}
 .dpad .okbtn{background:var(--acc);color:#06131f;font-size:16px;font-weight:800;}
 .grid2{display:grid;grid-template-columns:1fr 1fr;gap:8px;}
 .grid3{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
@@ -155,37 +156,32 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
     <div class="card">
       <h2 id="hDpad">TV Remote</h2>
       <div class="dpad">
-        <div></div>
+        <button id="btnDpadInfo" class="sm" data-nav="contextMenu">Info</button>
         <button data-nav="up">▲</button>
-        <div></div>
+        <button id="btnDpadGuide" class="sm" data-nav="iptvGuide">Guide</button>
         <button data-nav="left">◄</button>
         <button class="okbtn" data-nav="confirm">OK</button>
         <button data-nav="right">►</button>
-        <button class="sm" data-nav="back">Back</button>
+        <button id="btnDpadBack" class="sm" data-nav="back">Back</button>
         <button data-nav="down">▼</button>
-        <button class="sm" data-nav="quickPanel">Menu</button>
+        <button id="btnDpadMenu" class="sm" data-nav="quickPanel">Menu</button>
       </div>
       <div class="grid3">
         <button class="sm" data-nav="prevTab">◄ Tab</button>
         <button class="sm" data-nav="nextTab">Tab ►</button>
         <button id="btnCloseApp" class="sm danger" data-nav="killExternalApp">Close App</button>
       </div>
-      <div class="grid3" style="margin-top:8px;">
+      <div class="grid2" style="margin-top:8px;">
         <button id="btnNavSettings" class="sm" data-nav="settings">⚙ Settings</button>
         <button id="btnNavPower" class="sm" data-nav="powerMenu">⏻ Power Menu</button>
-        <button id="btnNavCtx" class="sm" data-nav="contextMenu">⋮ Tile Menu</button>
       </div>
       <div id="liveTvBar" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
         <div class="muted" style="font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px;color:var(--acc);">Live TV</div>
-        <div class="grid4" style="margin-bottom:6px;">
+        <div class="grid4">
           <button class="sm primary" data-nav="iptvList">List</button>
-          <button class="sm" data-nav="iptvGuide">Guide</button>
-          <button class="sm" data-nav="contextMenu">Info</button>
           <button class="sm" data-nav="iptvFilter">Filter</button>
-        </div>
-        <div class="grid2">
-          <button class="sm" data-nav="iptvProvider">Switch Provider</button>
-          <button class="sm" data-nav="prevTab">◄ Filter</button>
+          <button class="sm" data-nav="iptvFav">★ Fav</button>
+          <button class="sm" data-nav="iptvProvider">Provider</button>
         </div>
       </div>
     </div>
@@ -309,7 +305,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       wrongPass:'Invalid password. Check the password on your TV.',tooMany:'Too many attempts. Wait 60 seconds.',
       confirmPower:'Execute system power action?',confirmDel:'Delete item?',
       pickWall:'Choose Wallpaper Photo',addPwa:'+ PWA Tile',addCat:'+ Category',
-      closeApp:'Close App',navSettings:'⚙ Settings',navPower:'⏻ Power Menu',navCtx:'⋮ Tile Menu'
+      closeApp:'Close App',navSettings:'⚙ Settings',navPower:'⏻ Power Menu',
+      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Back',dpadMenu:'Menu'
     },
     it: {
       passHelp:'Inserisci la password Companion mostrata sullo schermo della TV.',passPh:'Password',show:'Mostra',hide:'Nascondi',connect:'Connetti',logout:'Esci',
@@ -320,7 +317,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       wrongPass:'Password non valida. Controlla la password sullo schermo TV.',tooMany:'Troppi tentativi. Attendi 60 secondi.',
       confirmPower:'Confermi azione di alimentazione?',confirmDel:'Eliminare elemento?',
       pickWall:'Scegli Sfondo dalla Galleria',addPwa:'+ Tile PWA',addCat:'+ Categoria',
-      closeApp:'Chiudi App',navSettings:'⚙ Impostazioni',navPower:'⏻ Menu Power',navCtx:'⋮ Menu Tile'
+      closeApp:'Chiudi App',navSettings:'⚙ Impostazioni',navPower:'⏻ Menu Power',
+      dpadInfo:'Info',dpadGuide:'Guida',dpadBack:'Back',dpadMenu:'Menu'
     },
     fr: {
       passHelp:'Entrez le mot de passe Compagnon affiché sur la TV.',passPh:'Mot de passe',show:'Afficher',hide:'Masquer',connect:'Connexion',logout:'Déconnexion',
@@ -331,7 +329,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       wrongPass:'Mot de passe invalide.',tooMany:'Trop de tentatives. Patientez 60s.',
       confirmPower:'Confirmer action alimentation ?',confirmDel:'Supprimer ?',
       pickWall:'Choisir un fond',addPwa:'+ Tuile PWA',addCat:'+ Catégorie',
-      closeApp:'Fermer App',navSettings:'⚙ Paramètres',navPower:'⏻ Menu Alim.',navCtx:'⋮ Menu Tuile'
+      closeApp:'Fermer App',navSettings:'⚙ Paramètres',navPower:'⏻ Menu Alim.',
+      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Retour',dpadMenu:'Menu'
     },
     de: {
       passHelp:'Geben Sie das auf dem TV-Bildschirm angezeigte Companion-Passwort ein.',passPh:'Passwort',show:'Zeigen',hide:'Verbergen',connect:'Verbinden',logout:'Abmelden',
@@ -342,7 +341,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       wrongPass:'Ungültiges Passwort.',tooMany:'Zu viele Versuche. 60s warten.',
       confirmPower:'Energieaktion bestätigen?',confirmDel:'Löschen?',
       pickWall:'Hintergrund wählen',addPwa:'+ PWA-Kachel',addCat:'+ Kategorie',
-      closeApp:'App schließen',navSettings:'⚙ Einstellungen',navPower:'⏻ Power-Menü',navCtx:'⋮ Kachel-Menü'
+      closeApp:'App schließen',navSettings:'⚙ Einstellungen',navPower:'⏻ Power-Menü',
+      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Zurück',dpadMenu:'Menü'
     },
     es: {
       passHelp:'Introduce la contraseña Companion mostrada en la TV.',passPh:'Contraseña',show:'Ver',hide:'Ocultar',connect:'Conectar',logout:'Salir',
@@ -353,7 +353,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       wrongPass:'Contraseña incorrecta.',tooMany:'Demasiados intentos. Espera 60s.',
       confirmPower:'¿Confirmar acción de energía?',confirmDel:'¿Eliminar?',
       pickWall:'Elegir fondo',addPwa:'+ Tile PWA',addCat:'+ Categoría',
-      closeApp:'Cerrar App',navSettings:'⚙ Ajustes',navPower:'⏻ Menú Energía',navCtx:'⋮ Menú Tile'
+      closeApp:'Cerrar App',navSettings:'⚙ Ajustes',navPower:'⏻ Menú Energía',
+      dpadInfo:'Info',dpadGuide:'Guía',dpadBack:'Atrás',dpadMenu:'Menú'
     },
     pt: {
       passHelp:'Introduza a palavra-passe Companion exibida na TV.',passPh:'Palavra-passe',show:'Mostrar',hide:'Ocultar',connect:'Ligar',logout:'Sair',
@@ -364,7 +365,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       wrongPass:'Palavra-passe inválida.',tooMany:'Demasiadas tentativas. Aguarde 60s.',
       confirmPower:'Confirmar ação de energia?',confirmDel:'Eliminar?',
       pickWall:'Escolher fundo',addPwa:'+ Bloco PWA',addCat:'+ Categoria',
-      closeApp:'Fechar App',navSettings:'⚙ Definições',navPower:'⏻ Menu Energia',navCtx:'⋮ Menu Bloco'
+      closeApp:'Fechar App',navSettings:'⚙ Definições',navPower:'⏻ Menu Energia',
+      dpadInfo:'Info',dpadGuide:'Guia',dpadBack:'Voltar',dpadMenu:'Menu'
     }
   };
   var langCode = (navigator.language || 'en').slice(0,2).toLowerCase();
@@ -415,7 +417,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
     $('btnCloseApp').textContent = T.closeApp;
     $('btnNavSettings').textContent = T.navSettings;
     $('btnNavPower').textContent = T.navPower;
-    $('btnNavCtx').textContent = T.navCtx;
+    $('btnDpadInfo').textContent = T.dpadInfo;
+    $('btnDpadGuide').textContent = T.dpadGuide;
+    $('btnDpadBack').textContent = T.dpadBack;
+    $('btnDpadMenu').textContent = T.dpadMenu;
   }
 
   function api(path, body){

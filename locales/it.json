@@ -422,8 +422,8 @@
     "streamErrorHint": "Flusso non disponibile o geo-bloccato — Su/Giù: altro canale · [P]: cambia provider",
     "volumeLabel": "VOL",
     "channelNotFound": "Canale {num} non trovato",
-    "infoHints": "[Su/Giù] Canale  ·  [Dx/OK] Lista  ·  [P] Provider  ·  [G] Guida  ·  [I] Info  ·  [Esc] Esci",
-    "listHints": "[Su/Giù] Scegli · [OK] Guarda · [F/LB-RB] Filtro · [P/X] Provider · [G] Guida",
+    "infoHints": "[Su/Giù] Canale · [Dx/OK] Lista · [S] ★Pref · [G] Guida · [O] Rapido · [P] Provider",
+    "listHints": "[OK] Guarda · [F/LB-RB] Filtro · [S/Hold X] ★Pref · [P/X] Provider · [O] Rapido",
     "guideHints": "[Su/Giù] Canali · [Sx/Dx] Orario · [F/LB-RB] Filtro · [P/X] Provider · [OK] Guarda",
     "guideNoEpgSelectHint": "Premi Invio / OK per sintonizzare questo canale in diretta",
     "mpvMissingErr": "Player mpv non trovato. Installa mpv per usare il modulo Live TV integrato.",
@@ -440,6 +440,10 @@
     "filterPluto": "Pluto TV",
     "filterSamsung": "Samsung TV+",
     "filterRakuten": "Rakuten TV",
-    "filterSwitched": "Filtro: {filter} ({count})"
+    "filterSwitched": "Filtro: {filter} ({count})",
+    "filterFavorites": "★ Preferiti",
+    "filterFavShort": "★ Pref",
+    "favAdded": "Aggiunto ai Preferiti: {name}",
+    "favRemoved": "Rimosso dai Preferiti: {name}"
   }
 }

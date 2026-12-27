@@ -149,6 +149,10 @@ type
     FDispWatchTriggeredByCec: Boolean;
     FDispWatchLastToastSec: Integer;
     FLiveTvActive: Boolean;
+    FLiveTvLaunchQueued: Boolean;
+    FPendingLiveTvCountry: string;
+    FPendingLiveTvProvider: string;
+    FPendingLiveTvCustomUrl: string;
     function GetUiScale: Double;
     function Sc(aPx: Integer): Integer;
     function ScF(aFontPt: Integer): Integer;
@@ -218,6 +222,7 @@ type
     procedure OpenQuickPanel(AAllowOverNative: Boolean = False);
     procedure OpenLiveTvPlayer(const ACountryOverride: string = '';
       const AProviderOverride: string = ''; const ACustomPlaylistOverride: string = '');
+    procedure DoOpenLiveTvAsync(Data: PtrInt);
     procedure OpenCompanionQR(AExternalMode: Boolean);
     procedure SyncWebCompanionState;
     procedure PushCompanionStateSnapshot;
@@ -3262,22 +3267,34 @@ end;
 
 procedure TMainForm.OpenLiveTvPlayer(const ACountryOverride: string = '';
   const AProviderOverride: string = ''; const ACustomPlaylistOverride: string = '');
-var
-  ErrMsg: string;
-  Ok: Boolean;
 begin
-  if FPendingMinimize or FQuickPanelOpen or IsEmbeddedModalActive or FLiveTvActive then Exit;
+  if FPendingMinimize or FQuickPanelOpen or IsEmbeddedModalActive or FLiveTvActive or FLiveTvLaunchQueued then Exit;
   CancelStartupFocusGuard;
   FReorderMode := False;
   FShowContextMenu := False;
   FShowPowerOverlay := False;
   PlaySfx(uskSelect);
+  FPendingLiveTvCountry := ACountryOverride;
+  FPendingLiveTvProvider := AProviderOverride;
+  FPendingLiveTvCustomUrl := ACustomPlaylistOverride;
+  FLiveTvLaunchQueued := True;
+  // Always defer outside PollHardwareTick so Gamepad & HDMI-CEC polling never hits FInPollTick re-entrancy
+  Application.QueueAsyncCall(@DoOpenLiveTvAsync, 0);
+end;
+
+procedure TMainForm.DoOpenLiveTvAsync(Data: PtrInt);
+var
+  ErrMsg: string;
+  Ok: Boolean;
+begin
+  FLiveTvLaunchQueued := False;
+  if FPendingMinimize or FQuickPanelOpen or IsEmbeddedModalActive or FLiveTvActive then Exit;
   ErrMsg := '';
   FLiveTvActive := True;
   PushCompanionStateSnapshot;
   try
     Ok := RunIptvLiveTvPlayer(Self, FConfig, FConfigFile, FInputMgr, ErrMsg,
-      ACountryOverride, AProviderOverride, ACustomPlaylistOverride);
+      FPendingLiveTvCountry, FPendingLiveTvProvider, FPendingLiveTvCustomUrl);
   finally
     FLiveTvActive := False;
     PushCompanionStateSnapshot;
@@ -3526,9 +3543,11 @@ begin
           else if Cmd.StrVal1 = 'prevTab' then NavAct := naPrevTab
           else if Cmd.StrVal1 = 'nextTab' then NavAct := naNextTab
           else if Cmd.StrVal1 = 'contextMenu' then NavAct := naContextMenu
-          else if (Cmd.StrVal1 = 'settings') or (Cmd.StrVal1 = 'quickPanel') or (Cmd.StrVal1 = 'iptvGuide') then NavAct := naSettings
+          else if (Cmd.StrVal1 = 'settings') or (Cmd.StrVal1 = 'iptvGuide') then NavAct := naSettings
+          else if Cmd.StrVal1 = 'quickPanel' then NavAct := naQuickPanel
           else if Cmd.StrVal1 = 'iptvList' then NavAct := naLiveTv
           else if Cmd.StrVal1 = 'iptvFilter' then NavAct := naIptvFilter
+          else if Cmd.StrVal1 = 'iptvFav' then NavAct := naIptvFav
           else if Cmd.StrVal1 = 'iptvProvider' then NavAct := naNewCategory
           else if (Cmd.StrVal1 = 'powerMenu') or (Cmd.StrVal1 = 'killExternalApp') then NavAct := naKillExternalApp;
           if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
@@ -3595,7 +3614,8 @@ begin
         else if Cmd.StrVal1 = 'nextTab' then NavAct := naNextTab
         else if Cmd.StrVal1 = 'settings' then NavAct := naSettings
         else if Cmd.StrVal1 = 'powerMenu' then NavAct := naPowerMenu
-        else if Cmd.StrVal1 = 'contextMenu' then NavAct := naContextMenu;
+        else if Cmd.StrVal1 = 'contextMenu' then NavAct := naContextMenu
+        else if Cmd.StrVal1 = 'iptvGuide' then NavAct := naLiveTv;
         if NavAct <> naNone then
           HandleNavAction(Self, NavAct);
       end;
