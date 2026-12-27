@@ -17,14 +17,14 @@ unit uIptvPlayer;
 interface
 
 uses
-  Classes, SysUtils, Math, DateUtils, Forms, Controls, ExtCtrls, Process, FileUtil,
-  fpjson, jsonparser,
   {$IFDEF UNIX}
   BaseUnix, Unix, Sockets,
   {$ENDIF}
   {$IFDEF WINDOWS}
   Windows,
   {$ENDIF}
+  Classes, SysUtils, Math, DateUtils, Forms, Controls, ExtCtrls, Process, FileUtil,
+  fpjson, jsonparser,
   uTypes, uI18n, uInputManager, uUiAudio, uIptvManager, uQuickPanel, uDialogCommon, uWebCompanion;
 
 function RunIptvLiveTvPlayer(
@@ -689,16 +689,16 @@ function TIptvSession.WriteColorTempShader(AKelvin: Integer): string;
     if T <= 66.0 then
     begin
       R := 255.0;
-      G := 99.4708025861 * Ln(Max(1.0, T)) - 161.1195681661;
+      G := 99.4708025861 * Ln(Math.Max(1.0, T)) - 161.1195681661;
       if T <= 19.0 then
         B := 0.0
       else
-        B := 138.5177312231 * Ln(Max(1.0, T - 10.0)) - 305.0447927307;
+        B := 138.5177312231 * Ln(Math.Max(1.0, T - 10.0)) - 305.0447927307;
     end
     else
     begin
-      R := 329.698727446 * Power(Max(1.0, T - 60.0), -0.1332047592);
-      G := 288.1221695283 * Power(Max(1.0, T - 60.0), -0.0755148492);
+      R := 329.698727446 * Power(Math.Max(1.0, T - 60.0), -0.1332047592);
+      G := 288.1221695283 * Power(Math.Max(1.0, T - 60.0), -0.0755148492);
       B := 255.0;
     end;
     R := EnsureRange(R, 0.0, 255.0) / 255.0;
@@ -719,10 +719,10 @@ begin
 
   KelvinToRgb01(6500, R65, G65, B65);
   KelvinToRgb01(AKelvin, R, G, B);
-  RR := 1.0 + ((R / Max(0.01, R65)) - 1.0) * 0.70;
-  GG := 1.0 + ((G / Max(0.01, G65)) - 1.0) * 0.70;
-  BB := 1.0 + ((B / Max(0.01, B65)) - 1.0) * 0.70;
-  MaxC := Max(RR, Max(GG, BB));
+  RR := 1.0 + ((R / Math.Max(0.01, R65)) - 1.0) * 0.70;
+  GG := 1.0 + ((G / Math.Max(0.01, G65)) - 1.0) * 0.70;
+  BB := 1.0 + ((B / Math.Max(0.01, B65)) - 1.0) * 0.70;
+  MaxC := Math.Max(RR, Math.Max(GG, BB));
   if MaxC > 0.001 then
   begin
     RR := RR / MaxC;
