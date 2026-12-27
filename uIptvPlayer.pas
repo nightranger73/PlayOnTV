@@ -187,6 +187,11 @@ type
     function TruncStr(const S: string; AMaxChars: Integer): string;
     function AssBox(X0, Y0, X1, Y1, Rad: Integer; const FillBGR, AlphaHex: string;
       const BorderBGR: string = ''; BorderW: Integer = 0; const BorderAlphaHex: string = '20'): string;
+    function AssTri(CX, CY, HalfW, HalfH: Integer; PointRight: Boolean; const FillBGR: string;
+      const AlphaHex: string = '00'): string;
+    function AssStar(CX, CY, OuterR: Integer; Filled: Boolean; const ColorBGR: string;
+      const AlphaHex: string = '00'): string;
+    function AssDot(CX, CY, Rad: Integer; const FillBGR: string; const AlphaHex: string = '00'): string;
     function AssText(X, Y, Align, FontSz: Integer; Bold: Boolean; const ColorBGR, TextStr: string;
       const AlphaHex: string = '00'): string;
     procedure RenderInfoBannerOverlay;
@@ -2246,6 +2251,17 @@ end;
 function TIptvSession.AssEsc(const S: string): string;
 begin
   Result := S;
+  // Replace geometric/symbol glyphs missing in many system fonts (prevents missing-glyph boxes in libass)
+  Result := StringReplace(Result, '◀', '<', [rfReplaceAll]);
+  Result := StringReplace(Result, '▶', '>', [rfReplaceAll]);
+  Result := StringReplace(Result, '◄', '<', [rfReplaceAll]);
+  Result := StringReplace(Result, '►', '>', [rfReplaceAll]);
+  Result := StringReplace(Result, '★', '*', [rfReplaceAll]);
+  Result := StringReplace(Result, '☆', '', [rfReplaceAll]);
+  Result := StringReplace(Result, '●', '*', [rfReplaceAll]);
+  Result := StringReplace(Result, '–', '-', [rfReplaceAll]);
+  Result := StringReplace(Result, '—', '-', [rfReplaceAll]);
+  Result := StringReplace(Result, '…', '...', [rfReplaceAll]);
   Result := StringReplace(Result, '\', '\\', [rfReplaceAll]);
   Result := StringReplace(Result, '{', '\{', [rfReplaceAll]);
   Result := StringReplace(Result, '}', '\}', [rfReplaceAll]);
@@ -2300,14 +2316,64 @@ begin
       '{\an7\pos(0,0)\bord' + IntToStr(BorderW) + '\shad0\1a&HFF&\3c&H' + BorderBGR + '&\3a&H' + BorderAlphaHex + '&\p1}' + Path + '{\p0}';
 end;
 
+function TIptvSession.AssTri(CX, CY, HalfW, HalfH: Integer; PointRight: Boolean; const FillBGR: string;
+  const AlphaHex: string = '00'): string;
+var
+  Path: string;
+begin
+  if PointRight then
+    Path := Format('m %d %d l %d %d %d %d', [CX - HalfW, CY - HalfH, CX + HalfW, CY, CX - HalfW, CY + HalfH])
+  else
+    Path := Format('m %d %d l %d %d %d %d', [CX + HalfW, CY - HalfH, CX - HalfW, CY, CX + HalfW, CY + HalfH]);
+  Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + FillBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path + '{\p0}';
+end;
+
+function TIptvSession.AssStar(CX, CY, OuterR: Integer; Filled: Boolean; const ColorBGR: string;
+  const AlphaHex: string = '00'): string;
+var
+  I: Integer;
+  Ang, R, InnerR: Double;
+  PX, PY: Integer;
+  Path: string;
+begin
+  InnerR := OuterR * 0.42;
+  Path := '';
+  for I := 0 to 9 do
+  begin
+    Ang := (-90.0 + I * 36.0) * Pi / 180.0;
+    if (I mod 2) = 0 then R := OuterR else R := InnerR;
+    PX := CX + Round(Cos(Ang) * R);
+    PY := CY + Round(Sin(Ang) * R);
+    if I = 0 then
+      Path := Format('m %d %d l', [PX, PY])
+    else
+      Path := Path + Format(' %d %d', [PX, PY]);
+  end;
+  if Filled then
+    Result := '{\an7\pos(0,0)\bord0\shad0\1c&H' + ColorBGR + '&\1a&H' + AlphaHex + '&\p1}' + Path + '{\p0}'
+  else
+    Result := '{\an7\pos(0,0)\bord1\shad0\1a&HFF&\3c&H' + ColorBGR + '&\3a&H' + AlphaHex + '&\p1}' + Path + '{\p0}';
+end;
+
+function TIptvSession.AssDot(CX, CY, Rad: Integer; const FillBGR: string; const AlphaHex: string = '00'): string;
+begin
+  Result := AssBox(CX - Rad, CY - Rad, CX + Rad, CY + Rad, Rad, FillBGR, AlphaHex);
+end;
+
 function TIptvSession.AssText(X, Y, Align, FontSz: Integer; Bold: Boolean; const ColorBGR, TextStr: string;
   const AlphaHex: string = '00'): string;
+const
+  {$IFDEF WINDOWS}
+  ASS_FONT_NAME = 'Segoe UI';
+  {$ELSE}
+  ASS_FONT_NAME = 'DejaVu Sans';
+  {$ENDIF}
 var
   BTag: string;
 begin
   if Bold then BTag := '\b1' else BTag := '\b0';
-  Result := Format('{\fnFira Sans\an%d\pos(%d,%d)\fs%d%s\bord1\shad1\1c&H%s&\1a&H%s&\3c&H000000&\4c&H000000&\3a&H60&\4a&H80&}%s',
-    [Align, X, Y, FontSz, BTag, ColorBGR, AlphaHex, AssEsc(TextStr)]);
+  Result := Format('{\fn%s\an%d\pos(%d,%d)\fs%d%s\bord1\shad1\1c&H%s&\1a&H%s&\3c&H000000&\4c&H000000&\3a&H60&\4a&H80&}%s',
+    [ASS_FONT_NAME, Align, X, Y, FontSz, BTag, ColorBGR, AlphaHex, AssEsc(TextStr)]);
 end;
 
 procedure TIptvSession.RenderInfoBannerOverlay;
@@ -2362,20 +2428,21 @@ begin
       // Live / Loading / Error status pill
       if FStreamStatus = 'live' then
       begin
-        StatusTxt := '● LIVE';
+        StatusTxt := 'LIVE';
         StatusCol := '80DE4A'; // green BGR
       end
       else if FStreamStatus = 'error' then
       begin
-        StatusTxt := '● ' + I18n.T('iptv.streamError');
+        StatusTxt := I18n.T('iptv.streamError');
         StatusCol := '8571FB'; // rose BGR
       end
       else
       begin
-        StatusTxt := '● ' + I18n.T('iptv.loading');
+        StatusTxt := I18n.T('iptv.loading');
         StatusCol := '24BFFA'; // amber BGR
       end;
-      SL.Add(AssText(1674, 873, 4, 22, True, StatusCol, StatusTxt));
+      SL.Add(AssDot(1682, 873, 6, StatusCol));
+      SL.Add(AssText(1696, 873, 4, 22, True, StatusCol, StatusTxt));
 
       // Clock top-right
       SL.Add(AssText(1838, 873, 6, 32, True, 'FFFFFF', ClockStr));
@@ -2491,11 +2558,11 @@ begin
     else
       SL.Add(AssText(1874, 42, 9, 21, True, Acc, FormatDateTime('hh:nn', Now)));
 
-    // Country / Source switcher pill inside channel list (Left/Right or Click)
+    // Country / Source switcher pill inside channel list (Click or Context Menu)
     SL.Add(AssBox(1262, 80, 1874, 122, TileRadius(10), '261C15', '18', Acc, 1, '45'));
-    SL.Add(AssText(1284, 101, 4, 23, True, Acc, '◀'));
+    SL.Add(AssTri(1290, 101, 7, 8, False, Acc));
     SL.Add(AssText(1568, 101, 5, 22, True, 'FFFFFF', TruncStr(CountryLbl, 28) + '  (' + IntToStr(FManager.ChannelCount) + ')'));
-    SL.Add(AssText(1852, 101, 6, 23, True, Acc, '▶'));
+    SL.Add(AssTri(1846, 101, 7, 8, True, Acc));
 
     // Platform filter chips bar (Y = 130..166): All | TV | Pluto | Samsung | Rakuten
     FCnt := Length(FAvailFilters);
@@ -2563,16 +2630,16 @@ begin
 
         // Channel number
         if RealIdx = FCurrentChanIdx then
-          SL.Add(AssText(1274, RowY + 10, 7, 22, True, '80DE4A', '▶'))
+          SL.Add(AssTri(1286, RowY + 21, 7, 8, True, '80DE4A'))
         else
           SL.Add(AssText(1274, RowY + 10, 7, 20, True, '989088', Format('%.2d', [Ch.Number])));
 
-        // Channel name (+ golden Favorite star indicator on right edge of row)
+        // Channel name (+ golden vector Favorite star indicator on right edge of row)
         SL.Add(AssText(1316, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 28)));
         if Assigned(FConfig) and FConfig.IsIptvFavorite(Ch.Id) then
-          SL.Add(AssText(1846, RowY + 18, 5, 22, True, '24BFFA', '★'))
+          SL.Add(AssStar(1846, RowY + 20, 11, True, '24BFFA'))
         else if I = FListCursorIdx then
-          SL.Add(AssText(1846, RowY + 18, 5, 20, False, '706860', '☆'));
+          SL.Add(AssStar(1846, RowY + 20, 10, False, '908880'));
 
         // Current EPG programme line + mini progress bar
         if HasNow then
@@ -2702,14 +2769,14 @@ begin
     SL.Add(AssText(48, 36, 7, 32, True, 'FFFFFF', TruncStr(I18n.T('iptv.guideTitle') + '  ·  ' + CountryLbl, 36)));
 
     SL.Add(AssBox(760, 36, 1180, 82, TileRadius(10), '241A14', '20', Acc, 1, '45'));
-    SL.Add(AssText(782, 59, 4, 20, True, Acc, '◀'));
+    SL.Add(AssTri(786, 59, 6, 7, False, Acc));
     SL.Add(AssText(970, 59, 5, 22, True, 'FFFFFF', TruncStr(FilterLbl + ' [F]', 24)));
-    SL.Add(AssText(1158, 59, 6, 20, True, Acc, '▶'));
+    SL.Add(AssTri(1154, 59, 6, 7, True, Acc));
 
     SL.Add(AssBox(1220, 36, 1620, 82, TileRadius(10), '241A14', '20', Acc, 1, '45'));
-    SL.Add(AssText(1242, 59, 4, 22, True, Acc, '◀'));
+    SL.Add(AssTri(1246, 59, 7, 8, False, Acc));
     SL.Add(AssText(1420, 59, 5, 24, True, 'FFFFFF', WinRangeStr));
-    SL.Add(AssText(1598, 59, 6, 22, True, Acc, '▶'));
+    SL.Add(AssTri(1594, 59, 7, 8, True, Acc));
     SL.Add(AssText(1870, 59, 6, 32, True, 'FFFFFF', FormatDateTime('hh:nn', Now)));
 
     // Timeline header row (6 half-hour slots = 3 hours)
@@ -2757,7 +2824,7 @@ begin
           SL.Add(AssBox(GRID_LEFT_COL_X0, RowY, GRID_LEFT_COL_X1, RowY + 80, CellRad, '1D1610', '28', '3E3630', 1, '50'));
 
         if RealIdx = FCurrentChanIdx then
-          SL.Add(AssText(GRID_LEFT_COL_X0 + 14, RowY + 40, 4, 22, True, '80DE4A', '▶'))
+          SL.Add(AssTri(GRID_LEFT_COL_X0 + 24, RowY + 40, 7, 8, True, '80DE4A'))
         else
           SL.Add(AssText(GRID_LEFT_COL_X0 + 14, RowY + 40, 4, 20, True, '989088', Format('%.2d', [Ch.Number])));
 
@@ -2926,24 +2993,24 @@ begin
         0:
           begin
             if IsFav then
-              RowLbl := '★  ' + I18n.T('iptv.ctxFavRemove')
+              RowLbl := I18n.T('iptv.ctxFavRemove')
             else
-              RowLbl := '☆  ' + I18n.T('iptv.ctxFavAdd');
+              RowLbl := I18n.T('iptv.ctxFavAdd');
           end;
         1:
           begin
             RowLbl := I18n.T('iptv.ctxFilter');
-            RowVal := '◄  ' + TruncStr(FilterDisp, 16) + '  ►';
+            RowVal := '<  ' + TruncStr(FilterDisp, 16) + '  >';
           end;
         2:
           begin
             RowLbl := I18n.T('iptv.ctxProvider');
-            RowVal := '◄  ' + TruncStr(GetIptvProviderLabel(FManager.ProviderCode, True), 16) + '  ►';
+            RowVal := '<  ' + TruncStr(GetIptvProviderLabel(FManager.ProviderCode, True), 16) + '  >';
           end;
         3:
           begin
             RowLbl := I18n.T('iptv.ctxCountry');
-            RowVal := '◄  ' + TruncStr(CountryDisp, 16) + '  ►';
+            RowVal := '<  ' + TruncStr(CountryDisp, 16) + '  >';
           end;
         4:
           RowLbl := I18n.T('iptv.ctxQuickPanel');
@@ -2952,11 +3019,18 @@ begin
       if I = 0 then
       begin
         if IsFav then
-          SL.Add(AssText(X0 + 42, RowY + 29, 4, 23, True, '24C4FA', RowLbl))
-        else if IsSel then
-          SL.Add(AssText(X0 + 42, RowY + 29, 4, 23, True, 'FFFFFF', RowLbl))
+        begin
+          SL.Add(AssStar(X0 + 50, RowY + 29, 11, True, '24C4FA'));
+          SL.Add(AssText(X0 + 74, RowY + 29, 4, 23, True, '24C4FA', RowLbl));
+        end
         else
-          SL.Add(AssText(X0 + 42, RowY + 29, 4, 23, False, 'E0DDD8', RowLbl));
+        begin
+          SL.Add(AssStar(X0 + 50, RowY + 29, 10, False, 'C8C2BA'));
+          if IsSel then
+            SL.Add(AssText(X0 + 74, RowY + 29, 4, 23, True, 'FFFFFF', RowLbl))
+          else
+            SL.Add(AssText(X0 + 74, RowY + 29, 4, 23, False, 'E0DDD8', RowLbl));
+        end;
       end
       else
       begin
