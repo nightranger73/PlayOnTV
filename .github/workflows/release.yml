@@ -97,7 +97,7 @@ jobs:
           fi
 
           INSTALLED_SIZE="$(du -sk "$PKG_DIR" | awk '{print $1}')"
-          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/PlayOnTV\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
+          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/PlayOnTV\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6, mpv\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
 
           mkdir -p out
           dpkg-deb --build "$PKG_DIR" "out/PlayOnTV-${VER}-linux-amd64.deb"
@@ -402,6 +402,37 @@ jobs:
             "  GITHUB_REPO = 'nightranger73/PlayOnTV';"
           ) | Set-Content -Path "version.inc" -Encoding Ascii
           lazbuild -B --build-mode=Release PlayOnTV.lpi
+
+      - name: Bundle mpv (x86_64) for built-in Live TV
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $headers = @{ "User-Agent" = "PlayOnTV-Release-Builder" }
+          if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "^mpv-x86_64-(?!v3).*\.7z$" } | Select-Object -First 1
+          }
+          if (-not $asset) { throw "Could not find baseline mpv-x86_64 .7z asset in shinchiro/mpv-winbuild-cmake latest release" }
+          Write-Host "Bundling Windows mpv: $($asset.name)"
+          $tmpDir = Join-Path $env:TEMP "playontv_mpv_dl"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $arc = Join-Path $tmpDir $asset.name
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $arc
+          $extDir = Join-Path $tmpDir "extracted"
+          New-Item -ItemType Directory -Force -Path $extDir | Out-Null
+          & 7z x -y "-o$extDir" $arc | Out-Null
+          $mpvExe = Get-ChildItem -Path $extDir -Recurse -Filter "mpv.exe" | Select-Object -First 1
+          if (-not $mpvExe) { throw "mpv.exe not found inside $($asset.name)" }
+          $mpvSrcDir = $mpvExe.DirectoryName
+          $mpvDstDir = "packaging/windows/staging/mpv"
+          New-Item -ItemType Directory -Force -Path $mpvDstDir | Out-Null
+          Copy-Item (Join-Path $mpvSrcDir "mpv.exe") $mpvDstDir -Force
+          Get-ChildItem -Path $mpvSrcDir -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $mpvDstDir -Force
+          Write-Host "Staged mpv files in $mpvDstDir:"
+          Get-ChildItem $mpvDstDir | Format-Table Name, Length
 
       - name: Prepare staging + Inno Setup Installer
         shell: powershell

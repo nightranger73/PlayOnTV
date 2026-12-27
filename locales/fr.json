@@ -423,8 +423,8 @@
     "volumeLabel": "VOL",
     "channelNotFound": "Chaîne {num} introuvable",
     "infoHints": "[Haut/Bas] Ch  ·  [Dr/OK] Liste  ·  [P] Source  ·  [G] Guide  ·  [I] Info  ·  [Esc] Quitter",
-    "listHints": "[Haut/Bas] Choisir  ·  [OK] Regarder  ·  [G/D] Pays  ·  [P] Source  ·  [G] Guide",
-    "guideHints": "[Haut/Bas] Chaînes  ·  [G/D] Horaire  ·  [OK] Regarder  ·  [Q/E] Pays  ·  [P] Source",
+    "listHints": "[Haut/Bas] Choisir · [OK] Voir · [F/LB-RB] Filtre · [P/X] Source · [G] Guide",
+    "guideHints": "[Haut/Bas] Chaînes · [G/D] Heure · [F/LB-RB] Filtre · [P/X] Source · [OK] Voir",
     "guideNoEpgSelectHint": "Appuyez sur Entrée / OK pour regarder cette chaîne",
     "mpvMissingErr": "Lecteur mpv introuvable. Installez mpv pour utiliser la TV en direct.",
     "mpvStartErr": "Impossible de démarrer le lecteur mpv.",
@@ -434,6 +434,12 @@
     "providerCustom": "Liste personnalisée (M3U)",
     "switchingProvider": "Changement de source : {provider}...",
     "fallbackUsed": "Basculement auto vers {provider}",
-    "customNotConfigured": "Aucune liste M3U personnalisée configurée"
+    "customNotConfigured": "Aucune liste M3U personnalisée configurée",
+    "filterAll": "Tous",
+    "filterTv": "TV",
+    "filterPluto": "Pluto TV",
+    "filterSamsung": "Samsung TV+",
+    "filterRakuten": "Rakuten TV",
+    "filterSwitched": "Filtre : {filter} ({count})"
   }
 }

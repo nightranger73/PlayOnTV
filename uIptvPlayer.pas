@@ -84,6 +84,12 @@ type
     FLastAnnouncedProgStart: Int64;
     FPendingInitialTune: Boolean;
 
+    // Platform filter state ('' = All, 'tv', 'pluto', 'samsung', 'rakuten')
+    FFilterPlatform: string;
+    FAvailFilters: array of string;
+    FAvailFilterCounts: array of Integer;
+    FFilteredIndices: array of Integer;
+
     // Fullscreen EPG Guide state
     FGuideRowIdx: Integer;
     FGuideScrollTop: Integer;
@@ -136,6 +142,11 @@ type
     procedure ZapChannel(ADelta: Integer);
     procedure SwitchCountry(ADelta: Integer);
     procedure SwitchProvider(ADelta: Integer);
+    procedure RebuildFilteredChannels;
+    function RealIdxFromFiltered(APos: Integer): Integer;
+    function FindFilteredPos(ARealIdx: Integer): Integer;
+    procedure SetPlatformFilter(const ACode: string; AShowPill: Boolean = True);
+    procedure CyclePlatformFilter(ADelta: Integer; AAutoOpenList: Boolean = False);
     procedure OpenChannelList;
     procedure OpenFullGuide;
     procedure CloseOverlays;
@@ -181,7 +192,7 @@ const
   OVL_ID_LIST  = 2;
   OVL_ID_GUIDE = 3;
   OVL_ID_PILL  = 4;
-  LIST_VIS_ROWS  = 10;
+  LIST_VIS_ROWS  = 9;
   GUIDE_VIS_ROWS = 8;
   GUIDE_WINDOW_SEC = 3 * 3600; // 3-hour EPG grid window
 
@@ -221,6 +232,7 @@ begin
   FQuitRequested := False;
 
   FCurrentChanIdx := -1;
+  FFilterPlatform := '';
   FListCursorIdx := 0;
   FListScrollTop := 0;
   FOverlayMode := iomNone;
@@ -290,15 +302,32 @@ begin
 end;
 
 function TIptvSession.FindMpvExecutable: string;
+var
+  AppDir, LocalApp, UserProf, Candidate: string;
 begin
+  AppDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)));
   {$IFDEF WINDOWS}
+  // 1. Prefer mpv bundled inside PlayOnTV's installation folder (zero manual setup on Windows)
+  Candidate := AppDir + 'mpv\mpv.exe';
+  if FileExists(Candidate) then Exit(Candidate);
+  Candidate := AppDir + 'mpv.exe';
+  if FileExists(Candidate) then Exit(Candidate);
+
+  // 2. Fallback to system PATH and common Windows package manager locations
   Result := FindDefaultExecutablePath('mpv.exe');
-  if Result = '' then
-  begin
-    if FileExists('C:\Program Files\mpv\mpv.exe') then Exit('C:\Program Files\mpv\mpv.exe');
-    if FileExists(ExtractFilePath(ParamStr(0)) + 'mpv.exe') then Exit(ExtractFilePath(ParamStr(0)) + 'mpv.exe');
-  end;
+  if Result <> '' then Exit;
+
+  if FileExists('C:\Program Files\mpv\mpv.exe') then Exit('C:\Program Files\mpv\mpv.exe');
+  if FileExists('C:\ProgramData\chocolatey\bin\mpv.exe') then Exit('C:\ProgramData\chocolatey\bin\mpv.exe');
+  LocalApp := Trim(SysUtils.GetEnvironmentVariable('LOCALAPPDATA'));
+  if (LocalApp <> '') and FileExists(IncludeTrailingPathDelimiter(LocalApp) + 'Programs\mpv\mpv.exe') then
+    Exit(IncludeTrailingPathDelimiter(LocalApp) + 'Programs\mpv\mpv.exe');
+  UserProf := Trim(SysUtils.GetEnvironmentVariable('USERPROFILE'));
+  if (UserProf <> '') and FileExists(IncludeTrailingPathDelimiter(UserProf) + 'scoop\shims\mpv.exe') then
+    Exit(IncludeTrailingPathDelimiter(UserProf) + 'scoop\shims\mpv.exe');
   {$ELSE}
+  Candidate := AppDir + 'mpv';
+  if FileExists(Candidate) then Exit(Candidate);
   Result := FindDefaultExecutablePath('mpv');
   if (Result = '') and FileExists('/usr/bin/mpv') then Result := '/usr/bin/mpv';
   if (Result = '') and FileExists('/usr/local/bin/mpv') then Result := '/usr/local/bin/mpv';
@@ -351,6 +380,10 @@ begin
     SL.Add('P script-message playontv-key provider_next');
     SL.Add('F3 script-message playontv-key provider_next');
     SL.Add('F4 script-message playontv-key provider_prev');
+    SL.Add('f script-message playontv-key filter_next');
+    SL.Add('F script-message playontv-key filter_next');
+    SL.Add('F6 script-message playontv-key filter_next');
+    SL.Add('F7 script-message playontv-key filter_prev');
     SL.Add('q script-message playontv-key country_prev');
     SL.Add('Q script-message playontv-key country_prev');
     SL.Add('e script-message playontv-key country_next');
@@ -728,6 +761,8 @@ begin
   else if AKeyName = 'country_next' then SwitchCountry(1)
   else if AKeyName = 'provider_prev' then SwitchProvider(-1)
   else if AKeyName = 'provider_next' then SwitchProvider(1)
+  else if AKeyName = 'filter_prev' then CyclePlatformFilter(-1, FOverlayMode = iomNone)
+  else if AKeyName = 'filter_next' then CyclePlatformFilter(1, FOverlayMode = iomNone)
   else if AKeyName = 'refresh' then
   begin
     ShowStatusPill(I18n.T('iptv.refreshing'), 3000);
@@ -749,7 +784,7 @@ end;
 
 procedure TIptvSession.HandleMouseClick(ARightButton: Boolean);
 var
-  VX, VY, Slot, TargetIdx: Integer;
+  VX, VY, Slot, TargetIdx, RealIdx, FCnt, ChipW, ChipIdx: Integer;
 begin
   if FOsdW <= 0 then FOsdW := 1920;
   if FOsdH <= 0 then FOsdH := 1080;
@@ -777,8 +812,8 @@ begin
       SwitchProvider(1);
       Exit;
     end;
-    // Country switcher bar (Y = 82..130)
-    if (VY >= 82) and (VY <= 130) then
+    // Country switcher bar (Y = 80..124)
+    if (VY >= 80) and (VY <= 124) then
     begin
       if FManager.ProviderCode = 'custom' then
         SwitchProvider(1)
@@ -788,15 +823,33 @@ begin
         SwitchCountry(1);
       Exit;
     end;
-    // Channel rows (Y = 144..824, 10 rows * 68px)
-    if (VY >= 144) and (VY <= 824) then
+    // Platform filter chips bar (Y = 128..168)
+    if (VY >= 128) and (VY <= 168) then
     begin
-      Slot := (VY - 144) div 68;
+      FCnt := Length(FAvailFilters);
+      if (FCnt > 0) and (VX >= 1262) and (VX <= 1874) then
+      begin
+        ChipW := (1874 - 1262) div FCnt;
+        if ChipW > 0 then
+        begin
+          ChipIdx := (VX - 1262) div ChipW;
+          if ChipIdx < 0 then ChipIdx := 0;
+          if ChipIdx >= FCnt then ChipIdx := FCnt - 1;
+          SetPlatformFilter(FAvailFilters[ChipIdx], False);
+        end;
+      end;
+      Exit;
+    end;
+    // Channel rows (Y = 176..788, 9 rows * 68px)
+    if (VY >= 176) and (VY <= 792) then
+    begin
+      Slot := (VY - 176) div 68;
       TargetIdx := FListScrollTop + Slot;
-      if (TargetIdx >= 0) and (TargetIdx < FManager.ChannelCount) then
+      RealIdx := RealIdxFromFiltered(TargetIdx);
+      if RealIdx >= 0 then
       begin
         FListCursorIdx := TargetIdx;
-        TuneChannel(TargetIdx, True);
+        TuneChannel(RealIdx, True);
         CloseOverlays;
       end;
       Exit;
@@ -806,10 +859,16 @@ begin
 
   if FOverlayMode = iomFullGuide then
   begin
-    // Click on title/provider header left (X = 24..640, Y = 28..92) switches provider
-    if (VY >= 28) and (VY <= 92) and (VX >= 24) and (VX <= 640) then
+    // Click on title/provider header left (X = 24..740, Y = 28..92) switches provider
+    if (VY >= 28) and (VY <= 92) and (VX >= 24) and (VX <= 740) then
     begin
       SwitchProvider(1);
+      Exit;
+    end;
+    // Click on platform filter pill (X = 760..1180, Y = 28..92)
+    if (VY >= 28) and (VY <= 92) and (VX >= 760) and (VX <= 1180) then
+    begin
+      if VX < 970 then CyclePlatformFilter(-1, False) else CyclePlatformFilter(1, False);
       Exit;
     end;
     // Header time shift click (X = 1200..1650, Y = 28..92)
@@ -828,11 +887,12 @@ begin
     begin
       Slot := (VY - 144) div 88;
       TargetIdx := FGuideScrollTop + Slot;
-      if (TargetIdx >= 0) and (TargetIdx < FManager.ChannelCount) then
+      RealIdx := RealIdxFromFiltered(TargetIdx);
+      if RealIdx >= 0 then
       begin
         if TargetIdx = FGuideRowIdx then
         begin
-          TuneChannel(TargetIdx, True);
+          TuneChannel(RealIdx, True);
           CloseOverlays;
         end
         else
@@ -883,8 +943,8 @@ var
 begin
   if (AIdx < 0) or (AIdx >= FManager.ChannelCount) then Exit;
   FCurrentChanIdx := AIdx;
-  FListCursorIdx := AIdx;
-  FGuideRowIdx := AIdx;
+  FListCursorIdx := FindFilteredPos(AIdx);
+  FGuideRowIdx := FindFilteredPos(AIdx);
   Ch := FManager.GetChannel(AIdx);
 
   // Persist last watched channel & country immediately
@@ -976,6 +1036,7 @@ begin
   end;
   ShowStatusPill(I18n.Fmt('iptv.loadingCountry', ['country', GetIptvCountryLabel(NewCode)]), 3500);
   FCurrentChanIdx := -1;
+  FFilterPlatform := '';
   FListCursorIdx := 0;
   FListScrollTop := 0;
   FGuideRowIdx := 0;
@@ -983,6 +1044,7 @@ begin
   FPendingInitialTune := True;
   FManager.LoadSource(NewCode, FManager.ProviderCode, FActiveIncludeFast,
     FActiveCustomPlaylist, FActiveCustomEpg, False);
+  RebuildFilteredChannels;
   if FManager.ChannelCount > 0 then
   begin
     FPendingInitialTune := False;
@@ -1009,6 +1071,7 @@ begin
   end;
   ShowStatusPill(I18n.Fmt('iptv.switchingProvider', ['provider', GetIptvProviderLabel(NewProv)]), 3500);
   FCurrentChanIdx := -1;
+  FFilterPlatform := '';
   FListCursorIdx := 0;
   FListScrollTop := 0;
   FGuideRowIdx := 0;
@@ -1016,6 +1079,7 @@ begin
   FPendingInitialTune := True;
   FManager.LoadSource(FManager.CountryCode, NewProv, FActiveIncludeFast,
     FActiveCustomPlaylist, FActiveCustomEpg, False);
+  RebuildFilteredChannels;
   if FManager.ChannelCount > 0 then
   begin
     FPendingInitialTune := False;
@@ -1026,16 +1090,166 @@ begin
   FDirtyGuide := True;
 end;
 
+procedure TIptvSession.RebuildFilteredChannels;
+const
+  ORDER_TAGS: array[0..3] of string = ('tv', 'pluto', 'samsung', 'rakuten');
+var
+  Counts: array[0..3] of Integer;
+  I, J, Total, N, FIdx: Integer;
+  Ch: TIptvChannel;
+  Tag: string;
+  FilterStillValid: Boolean;
+begin
+  Total := FManager.ChannelCount;
+  for J := 0 to 3 do Counts[J] := 0;
+  for I := 0 to Total - 1 do
+  begin
+    Ch := FManager.GetChannel(I);
+    Tag := LowerCase(Trim(Ch.PlatformTag));
+    if Tag = 'pluto' then Inc(Counts[1])
+    else if Tag = 'samsung' then Inc(Counts[2])
+    else if Tag = 'rakuten' then Inc(Counts[3])
+    else Inc(Counts[0]);
+  end;
+
+  // Build available non-empty platform chips (always starting with '' = All)
+  SetLength(FAvailFilters, 1);
+  SetLength(FAvailFilterCounts, 1);
+  FAvailFilters[0] := '';
+  FAvailFilterCounts[0] := Total;
+  for J := 0 to 3 do
+  begin
+    if Counts[J] > 0 then
+    begin
+      FIdx := Length(FAvailFilters);
+      SetLength(FAvailFilters, FIdx + 1);
+      SetLength(FAvailFilterCounts, FIdx + 1);
+      FAvailFilters[FIdx] := ORDER_TAGS[J];
+      FAvailFilterCounts[FIdx] := Counts[J];
+    end;
+  end;
+  // If only 1 platform exists (e.g. only TV), keep just All so no redundant single-category chip appears
+  if Length(FAvailFilters) <= 2 then
+  begin
+    SetLength(FAvailFilters, 1);
+    SetLength(FAvailFilterCounts, 1);
+  end;
+
+  FilterStillValid := False;
+  for J := 0 to High(FAvailFilters) do
+    if FAvailFilters[J] = FFilterPlatform then
+    begin
+      FilterStillValid := True;
+      Break;
+    end;
+  if not FilterStillValid then
+    FFilterPlatform := '';
+
+  SetLength(FFilteredIndices, Total);
+  N := 0;
+  for I := 0 to Total - 1 do
+  begin
+    if FFilterPlatform = '' then
+    begin
+      FFilteredIndices[N] := I;
+      Inc(N);
+    end
+    else
+    begin
+      Ch := FManager.GetChannel(I);
+      Tag := LowerCase(Trim(Ch.PlatformTag));
+      if Tag = '' then Tag := 'tv';
+      if Tag = FFilterPlatform then
+      begin
+        FFilteredIndices[N] := I;
+        Inc(N);
+      end;
+    end;
+  end;
+  SetLength(FFilteredIndices, N);
+
+  if FListCursorIdx >= N then FListCursorIdx := Max(0, N - 1);
+  if FListScrollTop > FListCursorIdx then FListScrollTop := FListCursorIdx;
+  if FGuideRowIdx >= N then FGuideRowIdx := Max(0, N - 1);
+  if FGuideScrollTop > FGuideRowIdx then FGuideScrollTop := FGuideRowIdx;
+end;
+
+function TIptvSession.RealIdxFromFiltered(APos: Integer): Integer;
+begin
+  if (APos >= 0) and (APos <= High(FFilteredIndices)) then
+    Result := FFilteredIndices[APos]
+  else
+    Result := -1;
+end;
+
+function TIptvSession.FindFilteredPos(ARealIdx: Integer): Integer;
+var
+  I: Integer;
+begin
+  for I := 0 to High(FFilteredIndices) do
+    if FFilteredIndices[I] = ARealIdx then
+      Exit(I);
+  Result := 0;
+end;
+
+procedure TIptvSession.SetPlatformFilter(const ACode: string; AShowPill: Boolean = True);
+var
+  NewCode: string;
+begin
+  NewCode := LowerCase(Trim(ACode));
+  if NewCode = FFilterPlatform then Exit;
+  FFilterPlatform := NewCode;
+  RebuildFilteredChannels;
+  FListCursorIdx := FindFilteredPos(FCurrentChanIdx);
+  FListScrollTop := Max(0, FListCursorIdx - 2);
+  FGuideRowIdx := FindFilteredPos(FCurrentChanIdx);
+  FGuideScrollTop := Max(0, FGuideRowIdx - 2);
+  PlaySfx(uskTab);
+  if AShowPill then
+    ShowStatusPill(I18n.Fmt('iptv.filterSwitched', [
+      'filter', GetIptvPlatformLabel(FFilterPlatform),
+      'count', IntToStr(Length(FFilteredIndices))
+    ]), 2400);
+  if FOverlayMode = iomChannelList then FDirtyList := True;
+  if FOverlayMode = iomFullGuide then
+  begin
+    AlignGuideSelection;
+    FDirtyGuide := True;
+  end;
+end;
+
+procedure TIptvSession.CyclePlatformFilter(ADelta: Integer; AAutoOpenList: Boolean = False);
+var
+  I, CurIdx, NextIdx, FCnt: Integer;
+begin
+  RebuildFilteredChannels;
+  FCnt := Length(FAvailFilters);
+  if FCnt <= 1 then
+  begin
+    if AAutoOpenList and (FOverlayMode = iomNone) then OpenChannelList;
+    Exit;
+  end;
+  CurIdx := 0;
+  for I := 0 to FCnt - 1 do
+    if FAvailFilters[I] = FFilterPlatform then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  NextIdx := ((CurIdx + ADelta) mod FCnt + FCnt) mod FCnt;
+  if AAutoOpenList and (FOverlayMode = iomNone) then
+    OpenChannelList;
+  SetPlatformFilter(FAvailFilters[NextIdx], True);
+end;
+
 procedure TIptvSession.OpenChannelList;
 begin
+  RebuildFilteredChannels;
   FOverlayMode := iomChannelList;
   FInfoBannerVisible := False;
   ClearAssOverlay(OVL_ID_INFO);
   ClearAssOverlay(OVL_ID_GUIDE);
-  if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
-    FListCursorIdx := FCurrentChanIdx
-  else
-    FListCursorIdx := 0;
+  FListCursorIdx := FindFilteredPos(FCurrentChanIdx);
   if FListCursorIdx < FListScrollTop then FListScrollTop := FListCursorIdx
   else if FListCursorIdx >= FListScrollTop + LIST_VIS_ROWS then
     FListScrollTop := FListCursorIdx - LIST_VIS_ROWS + 1;
@@ -1049,14 +1263,12 @@ procedure TIptvSession.OpenFullGuide;
 var
   NowUtc: Int64;
 begin
+  RebuildFilteredChannels;
   FOverlayMode := iomFullGuide;
   FInfoBannerVisible := False;
   ClearAssOverlay(OVL_ID_INFO);
   ClearAssOverlay(OVL_ID_LIST);
-  if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
-    FGuideRowIdx := FCurrentChanIdx
-  else
-    FGuideRowIdx := 0;
+  FGuideRowIdx := FindFilteredPos(FCurrentChanIdx);
   if FGuideRowIdx < FGuideScrollTop then FGuideScrollTop := FGuideRowIdx
   else if FGuideRowIdx >= FGuideScrollTop + GUIDE_VIS_ROWS then
     FGuideScrollTop := FGuideRowIdx - GUIDE_VIS_ROWS + 1;
@@ -1200,10 +1412,12 @@ procedure TIptvSession.AlignGuideSelection;
 var
   Progs: TIptvProgrammeArray;
   NowUtc: Int64;
-  I: Integer;
+  I, RealIdx: Integer;
 begin
   FGuideSelProgIdx := 0;
-  Progs := FManager.GetProgrammesInWindow(FGuideRowIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC);
+  RealIdx := RealIdxFromFiltered(FGuideRowIdx);
+  if RealIdx < 0 then Exit;
+  Progs := FManager.GetProgrammesInWindow(RealIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC);
   if Length(Progs) = 0 then Exit;
   NowUtc := UtcNowUnix;
   for I := 0 to High(Progs) do
@@ -1216,11 +1430,11 @@ end;
 
 procedure TIptvSession.HandleNavAction(Sender: TObject; aAction: TNavAction);
 var
-  Cnt: Integer;
+  Cnt, RealIdx: Integer;
   Progs: TIptvProgrammeArray;
 begin
   if FQuitRequested then Exit;
-  Cnt := FManager.ChannelCount;
+  Cnt := Length(FFilteredIndices);
 
   // Global shortcuts regardless of active overlay
   case aAction of
@@ -1229,19 +1443,37 @@ begin
         FQuitRequested := True;
         Exit;
       end;
+    naIptvFilter:
+      begin
+        CyclePlatformFilter(1, FOverlayMode = iomNone);
+        Exit;
+      end;
     naPrevTab:
       begin
-        if FOverlayMode <> iomNone then SwitchCountry(-1)
-        else ZapChannel(-1);
+        if FOverlayMode <> iomNone then
+          CyclePlatformFilter(-1, False)
+        else
+          ZapChannel(-1);
         Exit;
       end;
     naNextTab:
       begin
-        if FOverlayMode <> iomNone then SwitchCountry(1)
-        else ZapChannel(1);
+        if FOverlayMode <> iomNone then
+          CyclePlatformFilter(1, False)
+        else
+          ZapChannel(1);
         Exit;
       end;
-    naContextMenu, naOptions:
+    naOptions:
+      begin
+        // Y / CEC Red: inside Channel List or Guide cycles platform filter; in fullscreen toggles Info banner
+        if FOverlayMode <> iomNone then
+          CyclePlatformFilter(1, False)
+        else
+          ToggleInfoBanner;
+        Exit;
+      end;
+    naContextMenu:
       begin
         ToggleInfoBanner;
         Exit;
@@ -1298,11 +1530,14 @@ begin
       naRight:
         SwitchCountry(1);
       naConfirm:
-        if (FListCursorIdx >= 0) and (FListCursorIdx < Cnt) then
         begin
-          PlaySfx(uskSelect);
-          TuneChannel(FListCursorIdx, True);
-          CloseOverlays;
+          RealIdx := RealIdxFromFiltered(FListCursorIdx);
+          if RealIdx >= 0 then
+          begin
+            PlaySfx(uskSelect);
+            TuneChannel(RealIdx, True);
+            CloseOverlays;
+          end;
         end;
       naBack:
         CloseOverlays;
@@ -1339,7 +1574,11 @@ begin
         end;
       naLeft:
         begin
-          Progs := FManager.GetProgrammesInWindow(FGuideRowIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC);
+          RealIdx := RealIdxFromFiltered(FGuideRowIdx);
+          if RealIdx >= 0 then
+            Progs := FManager.GetProgrammesInWindow(RealIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC)
+          else
+            SetLength(Progs, 0);
           if FGuideSelProgIdx > 0 then
             Dec(FGuideSelProgIdx)
           else
@@ -1352,24 +1591,34 @@ begin
         end;
       naRight:
         begin
-          Progs := FManager.GetProgrammesInWindow(FGuideRowIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC);
+          RealIdx := RealIdxFromFiltered(FGuideRowIdx);
+          if RealIdx >= 0 then
+            Progs := FManager.GetProgrammesInWindow(RealIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC)
+          else
+            SetLength(Progs, 0);
           if FGuideSelProgIdx < High(Progs) then
             Inc(FGuideSelProgIdx)
           else
           begin
             FGuideWinStartUtc := FGuideWinStartUtc + 1800;
-            Progs := FManager.GetProgrammesInWindow(FGuideRowIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC);
+            if RealIdx >= 0 then
+              Progs := FManager.GetProgrammesInWindow(RealIdx, FGuideWinStartUtc, FGuideWinStartUtc + GUIDE_WINDOW_SEC)
+            else
+              SetLength(Progs, 0);
             if Length(Progs) > 0 then FGuideSelProgIdx := High(Progs) else FGuideSelProgIdx := 0;
           end;
           PlaySfx(uskNav);
           FDirtyGuide := True;
         end;
       naConfirm:
-        if (FGuideRowIdx >= 0) and (FGuideRowIdx < Cnt) then
         begin
-          PlaySfx(uskSelect);
-          TuneChannel(FGuideRowIdx, True);
-          CloseOverlays;
+          RealIdx := RealIdxFromFiltered(FGuideRowIdx);
+          if RealIdx >= 0 then
+          begin
+            PlaySfx(uskSelect);
+            TuneChannel(RealIdx, True);
+            CloseOverlays;
+          end;
         end;
       naBack:
         CloseOverlays;
@@ -1614,13 +1863,14 @@ end;
 procedure TIptvSession.RenderChannelListOverlay;
 var
   SL: TStringList;
-  I, Slot, Cnt, RowY, BarX0, BarX1, BarFillX, SbH, SbY: Integer;
+  I, Slot, Cnt, RealIdx, RowY, BarX0, BarX1, BarFillX, SbH, SbY: Integer;
+  FCnt, ChipIdx, ChipW, CX0, CX1: Integer;
   Ch: TIptvChannel;
   NowProg, NextProg: TIptvProgramme;
   HasNow, HasNext: Boolean;
   NowUtc, TotalDur, Elapsed: Int64;
   Pct: Double;
-  Acc, CountryLbl, Prefix, SubLine, DescLine: string;
+  Acc, CountryLbl, Prefix, SubLine, DescLine, ChipLbl: string;
   Rad, RowRad: Integer;
 begin
   if FOverlayMode <> iomChannelList then
@@ -1633,7 +1883,7 @@ begin
   Rad := TileRadius(18);
   RowRad := TileRadius(10);
   NowUtc := UtcNowUnix;
-  Cnt := FManager.ChannelCount;
+  Cnt := Length(FFilteredIndices);
   if FManager.ProviderCode = 'custom' then
   begin
     if FActiveCustomPlaylist <> '' then
@@ -1659,11 +1909,40 @@ begin
     else
       SL.Add(AssText(1874, 42, 9, 21, True, Acc, FormatDateTime('hh:nn', Now)));
 
-    // Country / Source switcher pill inside channel list (Left/Right or Q/E or Click)
-    SL.Add(AssBox(1262, 84, 1874, 128, TileRadius(10), '261C15', '18', Acc, 1, '45'));
-    SL.Add(AssText(1284, 106, 4, 24, True, Acc, '◀'));
-    SL.Add(AssText(1568, 106, 5, 23, True, 'FFFFFF', TruncStr(CountryLbl, 28) + '  (' + IntToStr(Cnt) + ')'));
-    SL.Add(AssText(1852, 106, 6, 24, True, Acc, '▶'));
+    // Country / Source switcher pill inside channel list (Left/Right or Click)
+    SL.Add(AssBox(1262, 80, 1874, 122, TileRadius(10), '261C15', '18', Acc, 1, '45'));
+    SL.Add(AssText(1284, 101, 4, 23, True, Acc, '◀'));
+    SL.Add(AssText(1568, 101, 5, 22, True, 'FFFFFF', TruncStr(CountryLbl, 28) + '  (' + IntToStr(FManager.ChannelCount) + ')'));
+    SL.Add(AssText(1852, 101, 6, 23, True, Acc, '▶'));
+
+    // Platform filter chips bar (Y = 130..166): All | TV | Pluto | Samsung | Rakuten
+    FCnt := Length(FAvailFilters);
+    if FCnt > 1 then
+    begin
+      ChipW := (1874 - 1262 - (FCnt - 1) * 6) div FCnt;
+      for ChipIdx := 0 to FCnt - 1 do
+      begin
+        CX0 := 1262 + ChipIdx * (ChipW + 6);
+        if ChipIdx = FCnt - 1 then CX1 := 1874 else CX1 := CX0 + ChipW;
+        ChipLbl := GetIptvPlatformLabel(FAvailFilters[ChipIdx], True) + ' (' + IntToStr(FAvailFilterCounts[ChipIdx]) + ')';
+        if FAvailFilters[ChipIdx] = FFilterPlatform then
+        begin
+          SL.Add(AssBox(CX0, 130, CX1, 166, TileRadius(8), '36271C', '0E', Acc, 2, '05'));
+          SL.Add(AssText((CX0 + CX1) div 2, 148, 5, 17, True, 'FFFFFF', TruncStr(ChipLbl, 14)));
+        end
+        else
+        begin
+          SL.Add(AssBox(CX0, 130, CX1, 166, TileRadius(8), '211812', '24', '4E443C', 1, '45'));
+          SL.Add(AssText((CX0 + CX1) div 2, 148, 5, 16, False, 'D4C8BC', TruncStr(ChipLbl, 14)));
+        end;
+      end;
+    end
+    else
+    begin
+      SL.Add(AssBox(1262, 130, 1874, 166, TileRadius(8), '211812', '28', '423A32', 1, '50'));
+      SL.Add(AssText(1568, 148, 5, 17, True, 'B8B0A4',
+        GetIptvPlatformLabel('', False) + ' (' + IntToStr(Cnt) + ')'));
+    end;
 
     if Cnt = 0 then
     begin
@@ -1687,31 +1966,33 @@ begin
       begin
         I := FListScrollTop + Slot;
         if I >= Cnt then Break;
-        Ch := FManager.GetChannel(I);
-        FManager.GetNowAndNext(I, NowUtc, NowProg, HasNow, NextProg, HasNext);
-        RowY := 142 + Slot * 68;
+        RealIdx := RealIdxFromFiltered(I);
+        if RealIdx < 0 then Continue;
+        Ch := FManager.GetChannel(RealIdx);
+        FManager.GetNowAndNext(RealIdx, NowUtc, NowProg, HasNow, NextProg, HasNext);
+        RowY := 176 + Slot * 68;
 
         if I = FListCursorIdx then
           SL.Add(AssBox(1260, RowY, 1866, RowY + 62, RowRad, '36271C', '16', Acc, 2, '10'))
-        else if I = FCurrentChanIdx then
+        else if RealIdx = FCurrentChanIdx then
           SL.Add(AssBox(1260, RowY, 1866, RowY + 62, RowRad, '221B14', '2E', '524A42', 1, '40'))
         else
           SL.Add(AssBox(1260, RowY, 1866, RowY + 62, RowRad, '1B1410', '44'));
 
         // Channel number
-        if I = FCurrentChanIdx then
+        if RealIdx = FCurrentChanIdx then
           SL.Add(AssText(1274, RowY + 10, 7, 22, True, '80DE4A', '▶'))
         else
           SL.Add(AssText(1274, RowY + 10, 7, 20, True, '989088', Format('%.2d', [Ch.Number])));
 
         // Channel name
-        SL.Add(AssText(1312, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 30)));
+        SL.Add(AssText(1316, RowY + 6, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 30)));
 
         // Current EPG programme line + mini progress bar
         if HasNow then
         begin
           SubLine := FormatLocalTimeHHMM(NowProg.StartUtc) + '  ' + TruncStr(NowProg.Title, 34);
-          SL.Add(AssText(1312, RowY + 35, 7, 18, False, 'D4C8BC', SubLine));
+          SL.Add(AssText(1316, RowY + 35, 7, 18, False, 'D4C8BC', SubLine));
 
           BarX0 := 1770;
           BarX1 := 1852;
@@ -1726,60 +2007,62 @@ begin
         else
         begin
           if Ch.GroupTitle <> '' then SubLine := Ch.GroupTitle else SubLine := I18n.T('iptv.liveBroadcast');
-          SL.Add(AssText(1312, RowY + 35, 7, 17, False, '8E867E', TruncStr(SubLine, 36)));
+          SL.Add(AssText(1316, RowY + 35, 7, 17, False, '8E867E', TruncStr(SubLine, 36)));
         end;
       end;
 
       // Vertical scrollbar indicator when > LIST_VIS_ROWS channels
       if Cnt > LIST_VIS_ROWS then
       begin
-        SL.Add(AssBox(1876, 144, 1882, 818, 3, '2E2620', '40'));
-        SbH := Max(36, Round((LIST_VIS_ROWS / Cnt) * 674));
-        SbY := 144 + Round((FListScrollTop / Max(1, Cnt - LIST_VIS_ROWS)) * (674 - SbH));
+        SL.Add(AssBox(1876, 178, 1882, 786, 3, '2E2620', '40'));
+        SbH := Max(36, Round((LIST_VIS_ROWS / Cnt) * 608));
+        SbY := 178 + Round((FListScrollTop / Max(1, Cnt - LIST_VIS_ROWS)) * (608 - SbH));
         SL.Add(AssBox(1876, SbY, 1882, SbY + SbH, 3, Acc, '20'));
       end;
 
-      // Focused channel EPG detail card at bottom of right drawer (Y=834..1014)
-      Ch := FManager.GetChannel(FListCursorIdx);
-      FManager.GetNowAndNext(FListCursorIdx, NowUtc, NowProg, HasNow, NextProg, HasNext);
-      SL.Add(AssBox(1260, 832, 1876, 1014, TileRadius(12), '201610', '18', '5A4E44', 1, '35'));
+      // Focused channel EPG detail card at bottom of right drawer (Y=798..1014)
+      RealIdx := RealIdxFromFiltered(FListCursorIdx);
+      Ch := FManager.GetChannel(RealIdx);
+      FManager.GetNowAndNext(RealIdx, NowUtc, NowProg, HasNow, NextProg, HasNext);
+      SL.Add(AssBox(1260, 798, 1876, 1014, TileRadius(12), '201610', '18', '5A4E44', 1, '35'));
 
       if HasNow then
       begin
         Prefix := FormatLocalTimeHHMM(NowProg.StartUtc) + ' – ' + FormatLocalTimeHHMM(NowProg.StopUtc);
-        SL.Add(AssText(1278, 844, 7, 20, True, Acc, Prefix));
-        SL.Add(AssText(1278, 870, 7, 24, True, 'FFFFFF', TruncStr(NowProg.Title, 38)));
+        SL.Add(AssText(1278, 814, 7, 20, True, Acc, Prefix));
+        SL.Add(AssText(1278, 842, 7, 24, True, 'FFFFFF', TruncStr(NowProg.Title, 38)));
         DescLine := Trim(NowProg.Desc);
         if DescLine <> '' then
         begin
           if Length(DescLine) <= 58 then
-            SL.Add(AssText(1278, 902, 7, 18, False, 'D4C8BC', DescLine))
+            SL.Add(AssText(1278, 876, 7, 18, False, 'D4C8BC', DescLine))
           else
           begin
-            // Word-wrap cleanly at a space boundary before col 58
             SbH := 58;
             while (SbH > 20) and (DescLine[SbH] <> ' ') do Dec(SbH);
             if DescLine[SbH] <> ' ' then SbH := 58;
-            SL.Add(AssText(1278, 902, 7, 18, False, 'D4C8BC', TrimRight(Copy(DescLine, 1, SbH))));
-            SL.Add(AssText(1278, 926, 7, 18, False, 'D4C8BC', TruncStr(TrimLeft(Copy(DescLine, SbH + 1, 80)), 58)));
+            SL.Add(AssText(1278, 876, 7, 18, False, 'D4C8BC', TrimRight(Copy(DescLine, 1, SbH))));
+            SL.Add(AssText(1278, 902, 7, 18, False, 'D4C8BC', TruncStr(TrimLeft(Copy(DescLine, SbH + 1, 80)), 58)));
           end;
         end;
         if HasNext then
-          SL.Add(AssText(1278, 976, 7, 19, True, 'B8D4E8',
+          SL.Add(AssText(1278, 974, 7, 19, True, 'B8D4E8',
             I18n.T('iptv.nextBadge') + ' ' + FormatLocalTimeHHMM(NextProg.StartUtc) + ' · ' + TruncStr(NextProg.Title, 34)));
       end
       else
       begin
-        SL.Add(AssText(1278, 854, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 36)));
+        SL.Add(AssText(1278, 822, 7, 24, True, 'FFFFFF', TruncStr(Ch.Name, 36)));
+        if Ch.GroupTitle <> '' then
+          SL.Add(AssText(1278, 856, 7, 19, True, Acc, TruncStr(Ch.GroupTitle, 44)));
         if FManager.LoadingEpg then
-          SL.Add(AssText(1278, 892, 7, 20, False, Acc, I18n.T('iptv.loadingEpg')))
+          SL.Add(AssText(1278, 894, 7, 20, False, Acc, I18n.T('iptv.loadingEpg')))
         else
-          SL.Add(AssText(1278, 892, 7, 20, False, '9E968E', I18n.T('iptv.noEpgAvailable')));
+          SL.Add(AssText(1278, 894, 7, 20, False, '9E968E', I18n.T('iptv.noEpgAvailable')));
       end;
     end;
 
     // Footer shortcut hints
-    SL.Add(AssText(1568, 1036, 5, 18, False, 'B0A8A0', I18n.T('iptv.listHints')));
+    SL.Add(AssText(1568, 1036, 5, 17, False, 'B0A8A0', I18n.T('iptv.listHints')));
 
     PushAssOverlay(OVL_ID_LIST, SL.Text);
   finally
@@ -1796,13 +2079,13 @@ const
   GRID_TIME_W = GRID_TIME_X1 - GRID_TIME_X0; // 1500 px = 3 hours (500 px/hour, 250 px/30min)
 var
   SL: TStringList;
-  I, J, Slot, Cnt, RowY, BX0, BX1, NowLineX, MaxCh: Integer;
+  I, J, Slot, Cnt, RealIdx, RowY, BX0, BX1, NowLineX, MaxCh: Integer;
   Ch: TIptvChannel;
   Progs: TIptvProgrammeArray;
   SelProg: TIptvProgramme;
   HasSelProg: Boolean;
   NowUtc, WinEndUtc, ClampedStart, ClampedStop: Int64;
-  Acc, CountryLbl, WinRangeStr, SlotTime, DescStr: string;
+  Acc, CountryLbl, FilterLbl, WinRangeStr, SlotTime, DescStr: string;
   Rad, CellRad: Integer;
 begin
   if FOverlayMode <> iomFullGuide then
@@ -1816,11 +2099,12 @@ begin
   CellRad := TileRadius(8);
   NowUtc := UtcNowUnix;
   WinEndUtc := FGuideWinStartUtc + GUIDE_WINDOW_SEC;
-  Cnt := FManager.ChannelCount;
+  Cnt := Length(FFilteredIndices);
   if FManager.ProviderCode = 'custom' then
     CountryLbl := GetIptvProviderLabel('custom', True)
   else
     CountryLbl := GetIptvCountryLabel(FManager.CountryCode) + ' · ' + GetIptvProviderLabel(FManager.ProviderCode, True);
+  FilterLbl := GetIptvPlatformLabel(FFilterPlatform, False) + ' (' + IntToStr(Cnt) + ')';
   WinRangeStr := FormatLocalTimeHHMM(FGuideWinStartUtc) + '  –  ' + FormatLocalTimeHHMM(WinEndUtc);
 
   SL := TStringList.Create;
@@ -1828,8 +2112,14 @@ begin
     // Fullscreen translucent backdrop (~91% opaque -> live TV still audible & subtly visible behind)
     SL.Add(AssBox(24, 20, 1896, 1060, Rad, '140B08', '17', Acc, 2, '45'));
 
-    // Top Header
-    SL.Add(AssText(48, 34, 7, 34, True, 'FFFFFF', TruncStr(I18n.T('iptv.guideTitle') + '  ·  ' + CountryLbl, 38)));
+    // Top Header: Title · Country · Provider | Platform Filter Pill [F] | Time Window | Clock
+    SL.Add(AssText(48, 36, 7, 32, True, 'FFFFFF', TruncStr(I18n.T('iptv.guideTitle') + '  ·  ' + CountryLbl, 36)));
+
+    SL.Add(AssBox(760, 36, 1180, 82, TileRadius(10), '241A14', '20', Acc, 1, '45'));
+    SL.Add(AssText(782, 59, 4, 20, True, Acc, '◀'));
+    SL.Add(AssText(970, 59, 5, 22, True, 'FFFFFF', TruncStr(FilterLbl + ' [F]', 24)));
+    SL.Add(AssText(1158, 59, 6, 20, True, Acc, '▶'));
+
     SL.Add(AssBox(1220, 36, 1620, 82, TileRadius(10), '241A14', '20', Acc, 1, '45'));
     SL.Add(AssText(1242, 59, 4, 22, True, Acc, '◀'));
     SL.Add(AssText(1420, 59, 5, 24, True, 'FFFFFF', WinRangeStr));
@@ -1869,7 +2159,9 @@ begin
       begin
         I := FGuideScrollTop + Slot;
         if I >= Cnt then Break;
-        Ch := FManager.GetChannel(I);
+        RealIdx := RealIdxFromFiltered(I);
+        if RealIdx < 0 then Continue;
+        Ch := FManager.GetChannel(RealIdx);
         RowY := 144 + Slot * 88;
 
         // Channel column cell
@@ -1878,17 +2170,17 @@ begin
         else
           SL.Add(AssBox(GRID_LEFT_COL_X0, RowY, GRID_LEFT_COL_X1, RowY + 80, CellRad, '1D1610', '28', '3E3630', 1, '50'));
 
-        if I = FCurrentChanIdx then
+        if RealIdx = FCurrentChanIdx then
           SL.Add(AssText(GRID_LEFT_COL_X0 + 14, RowY + 40, 4, 22, True, '80DE4A', '▶'))
         else
           SL.Add(AssText(GRID_LEFT_COL_X0 + 14, RowY + 40, 4, 20, True, '989088', Format('%.2d', [Ch.Number])));
 
-        SL.Add(AssText(GRID_LEFT_COL_X0 + 52, RowY + 26, 4, 24, True, 'FFFFFF', TruncStr(Ch.Name, 19)));
+        SL.Add(AssText(GRID_LEFT_COL_X0 + 54, RowY + 26, 4, 24, True, 'FFFFFF', TruncStr(Ch.Name, 19)));
         if Ch.GroupTitle <> '' then
-          SL.Add(AssText(GRID_LEFT_COL_X0 + 52, RowY + 56, 4, 16, False, '9E968E', TruncStr(Ch.GroupTitle, 22)));
+          SL.Add(AssText(GRID_LEFT_COL_X0 + 54, RowY + 56, 4, 16, False, '9E968E', TruncStr(Ch.GroupTitle, 22)));
 
         // Programme timeline cells
-        Progs := FManager.GetProgrammesInWindow(I, FGuideWinStartUtc, WinEndUtc);
+        Progs := FManager.GetProgrammesInWindow(RealIdx, FGuideWinStartUtc, WinEndUtc);
         if Length(Progs) = 0 then
         begin
           if I = FGuideRowIdx then
@@ -1941,7 +2233,8 @@ begin
       end;
 
       // Bottom Selected Programme Detail Box (Y=860..1016)
-      Ch := FManager.GetChannel(FGuideRowIdx);
+      RealIdx := RealIdxFromFiltered(FGuideRowIdx);
+      Ch := FManager.GetChannel(RealIdx);
       SL.Add(AssBox(44, 860, 1874, 1016, TileRadius(12), '201610', '18', '5A4E44', 1, '35'));
       if HasSelProg then
       begin
@@ -1984,7 +2277,7 @@ procedure TIptvSession.RenderStatusPillOverlay;
 var
   SL: TStringList;
   Acc, Txt: string;
-  PillW, X0, X1: Integer;
+  PillW, X0, X1, Y0, Y1: Integer;
 begin
   if (FStatusPillText = '') or (GetTickCount64 >= FStatusPillExpireTick) then
   begin
@@ -1993,7 +2286,9 @@ begin
   end;
   Acc := AccentAssBGR;
   Txt := TruncStr(FStatusPillText, 38);
-  PillW := Min(580, Max(320, Length(Txt) * 14 + 64));
+  PillW := Min(560, Max(320, Length(Txt) * 14 + 64));
+  Y0 := 34;
+  Y1 := 92;
   if FOverlayMode = iomChannelList then
   begin
     X0 := 36;
@@ -2001,8 +2296,11 @@ begin
   end
   else if FOverlayMode = iomFullGuide then
   begin
-    X0 := 620;
-    X1 := Min(1196, X0 + PillW);
+    // Anchor cleanly on bottom-right of detail box so Guide header stays 100% unobstructed
+    X1 := 1858;
+    X0 := X1 - PillW;
+    Y0 := 872;
+    Y1 := 926;
   end
   else
   begin
@@ -2011,8 +2309,8 @@ begin
   end;
   SL := TStringList.Create;
   try
-    SL.Add(AssBox(X0, 34, X1, 92, TileRadius(12), '180E0A', '20', Acc, 2, '20'));
-    SL.Add(AssText((X0 + X1) div 2, 63, 5, 25, True, 'FFFFFF', Txt));
+    SL.Add(AssBox(X0, Y0, X1, Y1, TileRadius(12), '180E0A', '1C', Acc, 2, '20'));
+    SL.Add(AssText((X0 + X1) div 2, (Y0 + Y1) div 2, 5, 24, True, 'FFFFFF', Txt));
     PushAssOverlay(OVL_ID_PILL, SL.Text);
   finally
     SL.Free;
@@ -2089,6 +2387,7 @@ begin
   DataUpdated := FManager.PollFetchCompletion;
   if DataUpdated then
   begin
+    RebuildFilteredChannels;
     if FManager.LastNotice <> '' then
       ShowStatusPill(FManager.LastNotice, 4000);
     if FPendingInitialTune and (FManager.ChannelCount > 0) then
@@ -2195,6 +2494,7 @@ begin
 
   FManager.LoadSource(CountryCode, ProvCode, FActiveIncludeFast,
     FActiveCustomPlaylist, FActiveCustomEpg, False);
+  RebuildFilteredChannels;
 
   if not StartMpvProcess then
   begin

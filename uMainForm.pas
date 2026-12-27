@@ -3528,6 +3528,7 @@ begin
           else if Cmd.StrVal1 = 'contextMenu' then NavAct := naContextMenu
           else if (Cmd.StrVal1 = 'settings') or (Cmd.StrVal1 = 'quickPanel') or (Cmd.StrVal1 = 'iptvGuide') then NavAct := naSettings
           else if Cmd.StrVal1 = 'iptvList' then NavAct := naLiveTv
+          else if Cmd.StrVal1 = 'iptvFilter' then NavAct := naIptvFilter
           else if Cmd.StrVal1 = 'iptvProvider' then NavAct := naNewCategory
           else if (Cmd.StrVal1 = 'powerMenu') or (Cmd.StrVal1 = 'killExternalApp') then NavAct := naKillExternalApp;
           if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then

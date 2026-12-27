@@ -11,15 +11,17 @@ Source0:        playontv.tar.gz
 
 %if 0%{?suse_version}
 Requires:       libQt6Pas.so.6()(64bit), libQt6Gui6, libX11-6
-Recommends:     curl, rsvg-convert, libcec-utils, libXtst6, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
+Recommends:     mpv, curl, rsvg-convert, libcec-utils, libXtst6, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
 %else
 Requires:       qt6pas, qt6-qtbase-gui, libX11
-Recommends:     curl, librsvg2-tools, cec-utils, libXtst, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
+Recommends:     mpv, curl, librsvg2-tools, cec-utils, libXtst, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
 %endif
 
 %description
 Fullscreen 10-foot media launcher for TVs optimized for remotes, gamepads,
-and keyboards with TV-friendly configuration, PWA web apps, built-in gamepad mouse & keyboard emulation, and automatic input suspension.
+and keyboards with native Live TV/IPTV player (Free-TV, iptv-org, FAST channels,
+custom M3U/EPG), TV-friendly configuration, PWA web apps, built-in gamepad mouse
+& keyboard emulation, and automatic input suspension.
 
 %prep
 %setup -q -n playontv-%{pkg_version}

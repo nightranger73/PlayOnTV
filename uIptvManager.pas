@@ -47,6 +47,7 @@ type
     TvgId: string;
     NormKey: string;
     GroupTitle: string;
+    PlatformTag: string; // 'tv', 'pluto', 'samsung', 'rakuten'
     LogoUrl: string;
     StreamUrl: string;
     UserAgent: string;
@@ -302,6 +303,7 @@ function NormalizeIptvProviderCode(const Raw: string): string;
 function GetIptvProviderLabel(const ACode: string; AShortBadge: Boolean = False): string;
 function CycleIptvProviderCode(const Current: string; Delta: Integer = 1;
   IncludeDefault: Boolean = False; AllowCustom: Boolean = True): string;
+function GetIptvPlatformLabel(const ATag: string; AShort: Boolean = False): string;
 function NormalizeIptvMatchKey(const S: string): string;
 function ParseM3uPlaylistFileEx(const AFilePath: string; out AHeaderEpgUrl: string): TIptvChannelArray;
 function ParseM3uPlaylistFile(const AFilePath: string): TIptvChannelArray;
@@ -519,6 +521,62 @@ begin
   Result := Opts[Idx];
 end;
 
+function GetIptvPlatformLabel(const ATag: string; AShort: Boolean = False): string;
+var
+  Clean: string;
+begin
+  Clean := LowerCase(Trim(ATag));
+  if Clean = 'tv' then
+  begin
+    Result := I18n.T('iptv.filterTv');
+    if (Result = '') or (Pos('iptv.', Result) > 0) then Result := 'TV';
+  end
+  else if Clean = 'pluto' then
+  begin
+    if AShort then Exit('Pluto');
+    Result := I18n.T('iptv.filterPluto');
+    if (Result = '') or (Pos('iptv.', Result) > 0) then Result := 'Pluto TV';
+  end
+  else if Clean = 'samsung' then
+  begin
+    if AShort then Exit('Samsung');
+    Result := I18n.T('iptv.filterSamsung');
+    if (Result = '') or (Pos('iptv.', Result) > 0) then Result := 'Samsung TV+';
+  end
+  else if Clean = 'rakuten' then
+  begin
+    if AShort then Exit('Rakuten');
+    Result := I18n.T('iptv.filterRakuten');
+    if (Result = '') or (Pos('iptv.', Result) > 0) then Result := 'Rakuten TV';
+  end
+  else
+  begin
+    Result := I18n.T('iptv.filterAll');
+    if (Result = '') or (Pos('iptv.', Result) > 0) then Result := 'All';
+  end;
+end;
+
+function DetectChannelPlatformTag(const AName, AGroup, ATvgId, AUrl: string): string;
+var
+  Combined: string;
+begin
+  Combined := LowerCase(AName + ' ' + AGroup + ' ' + ATvgId + ' ' + AUrl);
+  if (Pos('pluto', Combined) > 0) then Exit('pluto');
+  if (Pos('rakuten', Combined) > 0) then Exit('rakuten');
+  if (Pos('samsung', Combined) > 0) or (Pos('tvplus', Combined) > 0) then Exit('samsung');
+  Result := 'tv';
+end;
+
+function GetIptvOrgStreamPrefix(const AIso2: string): string;
+var
+  Low: string;
+begin
+  Low := LowerCase(Trim(AIso2));
+  if Low = 'all' then Exit('');
+  if Low = 'gb' then Exit('uk');
+  Result := Low;
+end;
+
 function NormalizeIptvMatchKey(const S: string): string;
 var
   Low, Clean: string;
@@ -726,6 +784,7 @@ begin
             Result[Cnt - 1].Id := 'ch_' + IntToStr(Cnt);
           Result[Cnt - 1].NormKey := NormalizeIptvMatchKey(CurName);
           Result[Cnt - 1].GroupTitle := CurGroup;
+          Result[Cnt - 1].PlatformTag := DetectChannelPlatformTag(CurName, CurGroup, CurTvgId, StreamU);
           Result[Cnt - 1].LogoUrl := CurLogo;
           Result[Cnt - 1].StreamUrl := StreamU;
           Result[Cnt - 1].UserAgent := CurUA;
@@ -759,7 +818,7 @@ begin
 end;
 
 procedure AppendChannelsMerged(var ADest: TIptvChannelArray; const AExtra: TIptvChannelArray;
-  const AGroupPrefix: string; ADedupByName: Boolean);
+  const AGroupPrefix: string; ADedupByName: Boolean; const AForcePlatformTag: string = '');
 var
   SeenUrls, SeenNames: TStringList;
   I, N: Integer;
@@ -798,6 +857,8 @@ begin
       SetLength(ADest, N);
       ADest[N - 1] := AExtra[I];
       ADest[N - 1].Number := N;
+      if AForcePlatformTag <> '' then
+        ADest[N - 1].PlatformTag := AForcePlatformTag;
 
       if AGroupPrefix <> '' then
       begin
@@ -1353,11 +1414,13 @@ begin
   end;
 
   // Include FAST channels (Pluto TV, Samsung TV Plus, Rakuten TV)
+  // Combines both i.mjh.nz (with rich EPG) and direct iptv-org/streams/<cc>_{pluto,samsung,rakuten}.m3u!
   if AIncludeFast then
   begin
     HasPluto := False;
     HasSamsung := False;
 
+    // 1) Pluto TV (i.mjh.nz + iptv-org streams/<cc>_pluto.m3u)
     if IPTV_COUNTRIES[Idx].PlutoM3uUrl <> '' then
     begin
       PlutoFile := ACacheDir + 'm3u_pluto_' + IPTV_COUNTRIES[Idx].Iso2 + '.m3u8';
@@ -1367,11 +1430,25 @@ begin
         if Length(ExtraList) > 0 then
         begin
           HasPluto := True;
-          AppendChannelsMerged(AChannels, ExtraList, 'Pluto TV', False);
+          AppendChannelsMerged(AChannels, ExtraList, 'Pluto TV', False, 'pluto');
+        end;
+      end;
+    end;
+    if GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) <> '' then
+    begin
+      PlutoFile := ACacheDir + 'm3u_iptvorg_pluto_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8';
+      if FileExists(PlutoFile) then
+      begin
+        ExtraList := ParseM3uPlaylistFile(PlutoFile);
+        if Length(ExtraList) > 0 then
+        begin
+          HasPluto := True;
+          AppendChannelsMerged(AChannels, ExtraList, 'Pluto TV', True, 'pluto');
         end;
       end;
     end;
 
+    // 2) Samsung TV Plus (i.mjh.nz + iptv-org streams/<cc>_samsung.m3u)
     if IPTV_COUNTRIES[Idx].SamsungM3uUrl <> '' then
     begin
       SamsungFile := ACacheDir + 'm3u_samsung_' + IPTV_COUNTRIES[Idx].Iso2 + '.m3u8';
@@ -1381,18 +1458,42 @@ begin
         if Length(ExtraList) > 0 then
         begin
           HasSamsung := True;
-          AppendChannelsMerged(AChannels, ExtraList, 'Samsung TV Plus', False);
+          AppendChannelsMerged(AChannels, ExtraList, 'Samsung TV Plus', False, 'samsung');
+        end;
+      end;
+    end;
+    if GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) <> '' then
+    begin
+      SamsungFile := ACacheDir + 'm3u_iptvorg_samsung_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8';
+      if FileExists(SamsungFile) then
+      begin
+        ExtraList := ParseM3uPlaylistFile(SamsungFile);
+        if Length(ExtraList) > 0 then
+        begin
+          HasSamsung := True;
+          AppendChannelsMerged(AChannels, ExtraList, 'Samsung TV Plus', True, 'samsung');
         end;
       end;
     end;
 
-    // Extract Rakuten TV (and any Pluto/Samsung channels if i.mjh.nz isn't available for this country) from iptv-org
+    // 3) Rakuten TV (iptv-org streams/<cc>_rakuten.m3u + optional regional feed + fallback extraction from countries/<cc>.m3u)
+    if GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) <> '' then
+    begin
+      RakutenFile := ACacheDir + 'm3u_iptvorg_rakuten_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8';
+      if FileExists(RakutenFile) then
+      begin
+        ExtraList := ParseM3uPlaylistFile(RakutenFile);
+        if Length(ExtraList) > 0 then
+          AppendChannelsMerged(AChannels, ExtraList, 'Rakuten TV', True, 'rakuten');
+      end;
+    end;
+
     if (AProviderCode = 'freetv') and FileExists(IptvOrgFile) then
     begin
       ExtraList := ParseM3uPlaylistFileEx(IptvOrgFile, DummyEpg);
       FastSub := FilterFastChannelsFromList(ExtraList, not HasPluto, not HasSamsung, True);
       if Length(FastSub) > 0 then
-        AppendChannelsMerged(AChannels, FastSub, '', False);
+        AppendChannelsMerged(AChannels, FastSub, '', True);
     end;
 
     if IPTV_COUNTRIES[Idx].RakutenM3uUrl <> '' then
@@ -1402,7 +1503,7 @@ begin
       begin
         ExtraList := ParseM3uPlaylistFile(RakutenFile);
         if Length(ExtraList) > 0 then
-          AppendChannelsMerged(AChannels, ExtraList, 'Rakuten TV', False);
+          AppendChannelsMerged(AChannels, ExtraList, 'Rakuten TV', True, 'rakuten');
       end;
     end;
   end;
@@ -1546,15 +1647,39 @@ begin
       end;
     end;
 
-    // 2. Fetch FAST playlists (Pluto TV, Samsung TV Plus, optional Rakuten feed)
+    // 2. Fetch FAST playlists (i.mjh.nz + direct iptv-org/streams/<cc>_{pluto,samsung,rakuten}.m3u)
     if (FProviderCode <> 'custom') and FIncludeFast and (not Terminated) then
     begin
       if IPTV_COUNTRIES[Idx].PlutoM3uUrl <> '' then
-        EnsureUrlCached(IPTV_COUNTRIES[Idx].PlutoM3uUrl, PlutoCache, 20);
+        EnsureUrlCached(IPTV_COUNTRIES[Idx].PlutoM3uUrl, PlutoCache, 18);
       if (not Terminated) and (IPTV_COUNTRIES[Idx].SamsungM3uUrl <> '') then
-        EnsureUrlCached(IPTV_COUNTRIES[Idx].SamsungM3uUrl, SamsungCache, 20);
+        EnsureUrlCached(IPTV_COUNTRIES[Idx].SamsungM3uUrl, SamsungCache, 18);
       if (not Terminated) and (IPTV_COUNTRIES[Idx].RakutenM3uUrl <> '') then
         EnsureUrlCached(IPTV_COUNTRIES[Idx].RakutenM3uUrl, RakutenCache, 15);
+      if (not Terminated) and (GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) <> '') then
+      begin
+        // Fetch iptv-org dedicated regional FAST streams (<cc>_pluto.m3u, <cc>_samsung.m3u, <cc>_rakuten.m3u)
+        EnsureUrlCached(
+          'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/' +
+            GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '_pluto.m3u',
+          CacheDir + 'm3u_iptvorg_pluto_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8',
+          15
+        );
+        if not Terminated then
+          EnsureUrlCached(
+            'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/' +
+              GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '_samsung.m3u',
+            CacheDir + 'm3u_iptvorg_samsung_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8',
+            15
+          );
+        if not Terminated then
+          EnsureUrlCached(
+            'https://raw.githubusercontent.com/iptv-org/iptv/master/streams/' +
+              GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '_rakuten.m3u',
+            CacheDir + 'm3u_iptvorg_rakuten_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8',
+            15
+          );
+      end;
     end;
 
     if Terminated then Exit;
@@ -1835,6 +1960,13 @@ begin
         NeedBgFetch := NeedBgFetch or (not IsCacheFresh(PlutoCache, CACHE_TTL_HOURS));
       if FIncludeFast and (IPTV_COUNTRIES[Idx].SamsungM3uUrl <> '') then
         NeedBgFetch := NeedBgFetch or (not IsCacheFresh(SamsungCache, CACHE_TTL_HOURS));
+      if FIncludeFast and (GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) <> '') then
+      begin
+        NeedBgFetch := NeedBgFetch or
+          (not IsCacheFresh(CacheDir + 'm3u_iptvorg_pluto_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8', CACHE_TTL_HOURS)) or
+          (not IsCacheFresh(CacheDir + 'm3u_iptvorg_samsung_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8', CACHE_TTL_HOURS)) or
+          (not IsCacheFresh(CacheDir + 'm3u_iptvorg_rakuten_' + GetIptvOrgStreamPrefix(IPTV_COUNTRIES[Idx].Iso2) + '.m3u8', CACHE_TTL_HOURS));
+      end;
       if IPTV_COUNTRIES[Idx].EpgUrl <> '' then
         NeedBgFetch := NeedBgFetch or (not IsCacheFresh(CountryEpgCache, CACHE_TTL_HOURS));
       if FIncludeFast and (IPTV_COUNTRIES[Idx].PlutoEpgUrl <> '') then

@@ -65,6 +65,7 @@ Source: "staging\GAMEPAD_MOUSE_CHEATSHEET.md"; DestDir: "{app}"; Flags: ignoreve
 Source: "staging\README.md"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "staging\*.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "staging\mpv\*"; DestDir: "{app}\mpv"; Flags: ignoreversion recursesubdirs createallsubdirs skipifsourcedoesntexist
 
 [Registry]
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "PlayOnTV"; ValueData: """{app}\PlayOnTV.exe"" --autostart"; Flags: uninsdeletevalue; Tasks: autostart

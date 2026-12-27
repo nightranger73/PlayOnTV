@@ -4,11 +4,11 @@ _pkgname=playontv
 pkgname=${_pkgname}-git
 pkgver=1.4.0.r44.g0000000
 pkgrel=1
-pkgdesc="10-foot TV launcher built in Lazarus/FPC (Qt6) with remote, built-in gamepad mouse, and PWA support"
+pkgdesc="10-foot TV launcher built in Lazarus/FPC (Qt6) with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support"
 arch=('x86_64' 'aarch64')
 url="https://github.com/nightranger73/PlayOnTV"
 license=('CC0-1.0')
-depends=('qt6pas' 'qt6-base' 'libx11' 'hicolor-icon-theme')
+depends=('qt6pas' 'qt6-base' 'libx11' 'hicolor-icon-theme' 'mpv')
 makedepends=('git' 'fpc' 'lazarus-qt6')
 optdepends=(
   'curl: HTTPS PWA icon and cover fetching (falls back to wget if absent)'

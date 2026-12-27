@@ -31,7 +31,7 @@ type
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naToggleDesignMode, naContextMenu, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
-    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv,
+    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv, naIptvFilter,
     naCecTvStandby, naCecTvPowerOn
   );
 

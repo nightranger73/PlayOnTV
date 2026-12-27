@@ -423,8 +423,8 @@
     "volumeLabel": "VOL",
     "channelNotFound": "Canale {num} non trovato",
     "infoHints": "[Su/Giù] Canale  ·  [Dx/OK] Lista  ·  [P] Provider  ·  [G] Guida  ·  [I] Info  ·  [Esc] Esci",
-    "listHints": "[Su/Giù] Scegli  ·  [OK] Guarda  ·  [Sx/Dx] Nazione  ·  [P] Provider  ·  [G] Guida",
-    "guideHints": "[Su/Giù] Canali  ·  [Sx/Dx] Orario  ·  [OK] Guarda  ·  [Q/E] Nazione  ·  [P] Provider",
+    "listHints": "[Su/Giù] Scegli · [OK] Guarda · [F/LB-RB] Filtro · [P/X] Provider · [G] Guida",
+    "guideHints": "[Su/Giù] Canali · [Sx/Dx] Orario · [F/LB-RB] Filtro · [P/X] Provider · [OK] Guarda",
     "guideNoEpgSelectHint": "Premi Invio / OK per sintonizzare questo canale in diretta",
     "mpvMissingErr": "Player mpv non trovato. Installa mpv per usare il modulo Live TV integrato.",
     "mpvStartErr": "Impossibile avviare il player Live TV (mpv).",
@@ -434,6 +434,12 @@
     "providerCustom": "Lista Personalizzata (M3U)",
     "switchingProvider": "Cambio provider: {provider}...",
     "fallbackUsed": "Fallback automatico su {provider}",
-    "customNotConfigured": "Nessuna lista M3U personalizzata configurata (Impostazioni o Editor Tile)"
+    "customNotConfigured": "Nessuna lista M3U personalizzata configurata (Impostazioni o Editor Tile)",
+    "filterAll": "Tutti",
+    "filterTv": "TV",
+    "filterPluto": "Pluto TV",
+    "filterSamsung": "Samsung TV+",
+    "filterRakuten": "Rakuten TV",
+    "filterSwitched": "Filtro: {filter} ({count})"
   }
 }

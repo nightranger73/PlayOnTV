@@ -177,11 +177,15 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       </div>
       <div id="liveTvBar" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
         <div class="muted" style="font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px;color:var(--acc);">Live TV</div>
-        <div class="grid4">
+        <div class="grid4" style="margin-bottom:6px;">
           <button class="sm primary" data-nav="iptvList">List</button>
           <button class="sm" data-nav="iptvGuide">Guide</button>
           <button class="sm" data-nav="contextMenu">Info</button>
-          <button class="sm" data-nav="iptvProvider">Provider</button>
+          <button class="sm" data-nav="iptvFilter">Filter</button>
+        </div>
+        <div class="grid2">
+          <button class="sm" data-nav="iptvProvider">Switch Provider</button>
+          <button class="sm" data-nav="prevTab">◄ Filter</button>
         </div>
       </div>
     </div>

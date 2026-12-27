@@ -423,8 +423,8 @@
     "volumeLabel": "LAUTST.",
     "channelNotFound": "Sender {num} nicht gefunden",
     "infoHints": "[Hoch/Runter] Sender  ·  [Rechts/OK] Liste  ·  [P] Anbieter  ·  [G] Guide  ·  [I] Info",
-    "listHints": "[Hoch/Runter] Wählen  ·  [OK] Starten  ·  [L/R] Land  ·  [P] Anbieter  ·  [G] Guide",
-    "guideHints": "[Hoch/Runter] Sender  ·  [L/R] Zeit  ·  [OK] Starten  ·  [Q/E] Land  ·  [P] Anbieter",
+    "listHints": "[Hoch/Runter] Wählen · [OK] Starten · [F/LB-RB] Filter · [P/X] Anbieter · [G] Guide",
+    "guideHints": "[Hoch/Runter] Sender · [L/R] Zeit · [F/LB-RB] Filter · [P/X] Anbieter · [OK] Starten",
     "guideNoEpgSelectHint": "Enter / OK drücken, um diesen Sender einzuschalten",
     "mpvMissingErr": "mpv-Player nicht gefunden. Bitte mpv für Live-TV installieren.",
     "mpvStartErr": "mpv Live-TV-Player konnte nicht gestartet werden.",
@@ -434,6 +434,12 @@
     "providerCustom": "Eigene Liste (M3U)",
     "switchingProvider": "Wechsle Anbieter: {provider}...",
     "fallbackUsed": "Auto-Fallback auf {provider}",
-    "customNotConfigured": "Keine eigene M3U-Playlist konfiguriert"
+    "customNotConfigured": "Keine eigene M3U-Playlist konfiguriert",
+    "filterAll": "Alle",
+    "filterTv": "TV",
+    "filterPluto": "Pluto TV",
+    "filterSamsung": "Samsung TV+",
+    "filterRakuten": "Rakuten TV",
+    "filterSwitched": "Filter: {filter} ({count})"
   }
 }

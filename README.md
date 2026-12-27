@@ -4,7 +4,7 @@
 https://github.com/user-attachments/assets/8a573e35-94ee-4014-92ce-c1dc55a8edd5
 
 
-A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for the living room to run full-screen PWAs, games, and native apps.
+A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for the living room to watch **built-in Live TV / IPTV** and run full-screen PWAs, games, and native apps.
 
 ## Supported Controls
 - Keyboard and mouse
@@ -14,15 +14,16 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - Smartphone or another PC through local network via web
 
 ## Features
-- **3 grid layouts** (Bento, Android TV, Side Rail)
-- **Apps, Games and PWA** presented as tiles with their own customizable cover (Cover Studio with image search available in app)
-- **Mouse emulation** (via remote and gamepad) with built-in virtual keyboard
+- **Built-in Live TV / IPTV Player (with EPG & FAST Channels)**: Watch free Live TV directly inside PlayOnTV with translucent fullscreen overlays (**Bottom Programme Info Banner** auto-shown on zap and next show, **Collapsible Right-Side Channel List + EPG**, and **Fullscreen Multi-Channel TV Guide**). Supports **Free-TV**, **iptv-org**, **combined mode** with automatic fallback, **custom M3U/M3U8 playlists** (local file or remote URL + custom/auto XMLTV EPG), automatic inclusion of **Pluto TV**, **Samsung TV Plus**, and **Rakuten TV** regional streams with instant platform filtering (`All` · `TV` · `Pluto` · `Samsung` · `Rakuten`), and configurable **Live TV tiles** anywhere in your grid.
+- **3 grid layouts** (Bento, Android TV, Side Rail) with customizable **Rounded or Square tile corners** and an automatic **Favorites & Recent** category tab
+- **Apps, Games, PWAs and Live TV** presented as resizable tiles (`1x1`, `2x1`, `1x2`, `2x2`) with customizable cover artwork (built-in **Cover Studio** with online image search)
+- **Built-in Mouse Emulation & 10-Foot Virtual Keyboard** (control PWAs and desktop apps via TV remote or gamepad with zero external tools)
 - **Quick Menu Overlay** to switch audio outputs, adjust volume, view system stats, or close active PWAs
-- **Built-in Mouse Emulation & Virtual Keyboard** (control PWAs via TV remote or gamepad with zero external tools)
-- **PWA in kiosk mode** with installed browser run with shared or isolated profile (You can have your plugins or have different profile per PWA)
-- **Power Off, Suspend and Sleep Timer** (With monitors or TV with HDMI/CEC suspend on display turned off)
-- **Update notification** (and auto-update on Windows)
-- **Full Backup/restore** of settings and tile configuration
+- **PWA in kiosk mode** with installed browser run with shared or isolated profile (keep your VPN/addons or use a dedicated profile per PWA)
+- **LAN Web Companion** to type, navigate, control Live TV, adjust volume, and manage tiles from any smartphone or PC on your local network
+- **Power Off, Suspend and Sleep Timer** (including auto-suspend on display off / HDMI-CEC TV standby)
+- **Update notification** (and one-click auto-update on Windows)
+- **Full Backup/restore** of settings, categories, tiles, and artwork
 - **Multi-Language UI** (English, Italian, French, German, Spanish and Portuguese)
 
 
@@ -40,11 +41,22 @@ https://github.com/user-attachments/assets/d08b8122-b1e2-4f87-8454-874d97af59a7
 
 ## Installation
 Download the latest package for your system from the **Releases** page:
-- **Windows**: `PlayOnTV-Setup-*-win64.exe` (includes optional autostart at login).
-- **Debian / Ubuntu**: `PlayOnTV-*-linux-amd64.deb`.
-- **Universal Linux**: `PlayOnTV-*-x86_64.AppImage` (portable, bundles Qt5 libraries and plugins).
-- **Fedora / openSUSE**: `PlayOnTV-*-fedora.x86_64.rpm` or `PlayOnTV-*-opensuse.x86_64.rpm`.
-- **Arch Linux & derivatives**: Install `playontv-git` from the AUR using any AUR package manager (e.g. `yay -S playontv-git` or `paru -S playontv-git`), or build directly using `packaging/arch/PKGBUILD`.
+- **Windows**: `PlayOnTV-Setup-*-win64.exe` (bundles `mpv` for out-of-the-box Live TV playback and includes optional autostart at login).
+- **Debian / Ubuntu**: `PlayOnTV-*-linux-amd64.deb` (pulls `mpv` automatically via `apt`).
+- **Universal Linux**: `PlayOnTV-*-x86_64.AppImage` (portable, bundles Qt5 libraries and plugins; install `mpv` from your distro package manager to use built-in Live TV).
+- **Fedora / openSUSE**: `PlayOnTV-*-fedora.x86_64.rpm` or `PlayOnTV-*-opensuse.x86_64.rpm` (recommends `mpv`; on Fedora, enable RPM Fusion to install `mpv`).
+- **Arch Linux & derivatives**: Install `playontv-git` from the AUR using any AUR package manager (e.g. `yay -S playontv-git` or `paru -S playontv-git`), or build directly using `packaging/arch/PKGBUILD` (includes `mpv` as a dependency).
+
+## Built-in Live TV / IPTV
+PlayOnTV includes a native fullscreen Live TV player powered by `mpv` (bundled automatically on Windows, installed via package dependencies on Linux):
+- **Add as a Tile**: Enter **Design Mode (`D`) → `+ Add App` → `Live TV` tab** to place one or more Live TV tiles anywhere in your grid (each tile can inherit global Settings or target a specific provider, country, or custom `.m3u`/`.m3u8` playlist). You can also launch Live TV anytime with **`L` / `F8`**.
+- **Providers & Automatic Fallback**: Choose between **Free-TV (Curated)**, **iptv-org**, **Free-TV + iptv-org (Combined)**, or **Custom M3U/M3U8** (local file or remote URL + optional custom XMLTV EPG) in **Settings (`S`) → System & Updates** or switch live inside the player (`P` / Gamepad `X` / CEC Green). If Free-TV or iptv-org is temporarily unreachable, PlayOnTV automatically falls back to the other source.
+- **FAST Channels & Multi-Source EPG**: With **Include FAST Channels** enabled (on by default), regional **Pluto TV**, **Samsung TV Plus**, and **Rakuten TV** streams (from both `i.mjh.nz` and `iptv-org/iptv` regional streams) are merged into your selected country along with multi-source XMLTV EPG.
+- **Translucent Overlays & Controls** (Keyboard, Mouse, Gamepad, IR/BT Remote, HDMI-CEC, and Web Companion):
+  - **Zapping**: `Up` / `Down`, `Ch+` / `Ch-`, `0–9` direct channel number, or mouse wheel.
+  - **Bottom Info Banner**: Auto-shown on launch, zap, and next EPG event transition; toggle anytime with **`I`** / `Tab` / `Space` / `Left` / Gamepad **`Y`** / Remote **Info**.
+  - **Right-Side Channel List + Platform Filters**: Open with **`Right` / `OK` / `L` / `Menu`** (or click right edge). Switch country with **`Left` / `Right`**, filter instantly by **`All` · `TV` · `Pluto` · `Samsung` · `Rakuten`** with **`F` / `LB`-`RB` / Gamepad `Y` / CEC Red** (or click any chip), and switch provider with **`P` / Gamepad `X` / CEC Green**.
+  - **Fullscreen Multi-Channel TV Guide**: Open anytime with **`G` / `F2`** / Gamepad **`Select`** / CEC **Yellow** (or the **Live TV** quick bar in the LAN Web Companion).
 
 ## Controls & Shortcuts
 PlayOnTV starts in **clean daily-use mode** (immutable layout: no "+ Add App" tile, no "+ Category" button, and tile-editing shortcuts disabled to prevent accidental changes; **System Settings** stays always accessible).
@@ -57,7 +69,7 @@ PlayOnTV starts in **clean daily-use mode** (immutable layout: no "+ Add App" ti
   - **Add App** tile & **+ Category [C]** button become visible.
   - **T** / **R3** (Gamepad) / **F6**: Cycle the focused tile size (`1x1` → `2x1` → `1x2` → `2x2`).
   - **R** / **L3** (Gamepad) / **F5**: Toggle **Reorder Mode** (move tiles with Arrows/D-Pad, move a tile to another category with **Q / E** or **LB / RB**, or reorder category tabs when focused).
-  - **M** / **F1** / **Y** (Gamepad) / **Red**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**) with **Tile Size** and **Online Cover Studio**.
+  - **M** / **F1** / **Y** (Gamepad) / **Red**: Open the Add / Edit dialog (**Application**, **URL / PWA**, **Submenu**, **Live TV**) with **Tile Size** and **Online Cover Studio**.
   - **Delete**: Remove selected item · **C** / **F2** / **X** / **Green**: New Category · **S** / **F3** / **Select** / **Yellow**: Settings.
 - **O** / **F9** (Keyboard) / **R3** or **Guide** (Gamepad, daily mode) / **Sound Select / Top Menu / Setup Menu** (TV Remote): Open the **Right-Side Quick Menu** (switch audio output device, adjust volume & mute, view CPU/GPU & system telemetry, or close an active PWA). Also available during active **PWAs** via **R3**, quick tap **Back/Select**, or **F9** (disabled during native games).
 - **P** / **F4** / **Start** / **Power**: Power Menu (**0** Exit App, **1** Sleep / Standby, **2** Reboot, **3** Power Off, **4** Scheduled Sleep Timer, **5 / Esc** Cancel).
@@ -129,10 +141,10 @@ Enable **Enable Web Companion (LAN)** in **Settings [S] → System & Updates** (
 
 ## Building from Source
 PlayOnTV is built with **Lazarus / Free Pascal**:
-- **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (no external runtime DLLs required; optional Pulse-Eight `libCEC` for HDMI-CEC).
-- **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`).
-- **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`).
-- **Optional Linux Tools**: `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input, `wireplumber` / `pulseaudio-utils` / `alsa-utils` (Quick Menu audio control & UI sounds), and `tar` (full backups).
+- **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (place `mpv.exe` in `mpv\mpv.exe` next to `PlayOnTV.exe` or on `PATH` for built-in Live TV — bundled automatically in official GitHub Release installers; optional Pulse-Eight `libCEC` for HDMI-CEC).
+- **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`, and `mpv` for Live TV).
+- **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`, and `mpv` for Live TV).
+- **Optional Linux Tools**: `mpv` (built-in Live TV / IPTV player), `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input, `wireplumber` / `pulseaudio-utils` / `alsa-utils` (Quick Menu audio control & UI sounds), and `tar` (full backups).
 
 ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
 PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.
@@ -141,13 +153,13 @@ PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry
 - **Raspberry Pi OS (64-bit) / Debian / Armbian (Qt5)**:
   ```bash
   sudo apt update
-  sudo apt install lazarus fpc lcl-qt5 lcl-units libqt5pas-dev qtbase5-dev libx11-dev
+  sudo apt install lazarus fpc lcl-qt5 lcl-units libqt5pas-dev qtbase5-dev libx11-dev mpv
   lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi
   ```
 - **Arch Linux ARM / Manjaro ARM (Qt6 — Raspberry Pi, Pinebook Pro, Pine64 SBCs)**:
   Install `playontv-git` from the AUR using any AUR package manager (e.g. `yay -S playontv-git` or `paru -S playontv-git`), build via `packaging/arch/PKGBUILD` (`makepkg -si`, already supports `aarch64`), or compile directly with:
   ```bash
-  sudo pacman -S lazarus-qt6 fpc qt6pas qt6-base libx11
+  sudo pacman -S lazarus-qt6 fpc qt6pas qt6-base libx11 mpv
   lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
   ```
   *(If `qt6pas` is not pre-built in your ARM mirror, either build it from Lazarus `lcl/interfaces/qt6/cbindings` or compile PlayOnTV with `--widgetset=qt5` using `qt5pas`.)*

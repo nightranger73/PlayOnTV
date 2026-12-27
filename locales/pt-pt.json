@@ -423,8 +423,8 @@
     "volumeLabel": "VOL",
     "channelNotFound": "Canal {num} não encontrado",
     "infoHints": "[Cima/Baixo] Canal  ·  [Dir/OK] Lista  ·  [P] Fonte  ·  [G] Guia  ·  [I] Info",
-    "listHints": "[Cima/Baixo] Escolher  ·  [OK] Ver  ·  [Esq/Dir] País  ·  [P] Fonte  ·  [G] Guia",
-    "guideHints": "[Cima/Baixo] Canais  ·  [Esq/Dir] Hora  ·  [OK] Ver  ·  [Q/E] País  ·  [P] Fonte",
+    "listHints": "[Cima/Baixo] Escolher · [OK] Ver · [F/LB-RB] Filtro · [P/X] Fonte · [G] Guia",
+    "guideHints": "[Cima/Baixo] Canais · [Esq/Dir] Hora · [F/LB-RB] Filtro · [P/X] Fonte · [OK] Ver",
     "guideNoEpgSelectHint": "Prima Enter / OK para sintonizar este canal",
     "mpvMissingErr": "Leitor mpv não encontrado. Instale o mpv para usar a TV em direto.",
     "mpvStartErr": "Não foi possível iniciar o leitor mpv.",
@@ -434,6 +434,12 @@
     "providerCustom": "Lista personalizada (M3U)",
     "switchingProvider": "A mudar fornecedor: {provider}...",
     "fallbackUsed": "Fallback automático para {provider}",
-    "customNotConfigured": "Nenhuma lista M3U personalizada configurada"
+    "customNotConfigured": "Nenhuma lista M3U personalizada configurada",
+    "filterAll": "Todos",
+    "filterTv": "TV",
+    "filterPluto": "Pluto TV",
+    "filterSamsung": "Samsung TV+",
+    "filterRakuten": "Rakuten TV",
+    "filterSwitched": "Filtro: {filter} ({count})"
   }
 }

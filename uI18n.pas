@@ -635,6 +635,12 @@ begin
   SetTranslation('iptv.providerCustom', 'Custom Playlist (M3U)');
   SetTranslation('iptv.switchingProvider', 'Switching provider: {provider}...');
   SetTranslation('iptv.fallbackUsed', 'Auto-fallback to {provider}');
+  SetTranslation('iptv.filterAll', 'All');
+  SetTranslation('iptv.filterTv', 'TV');
+  SetTranslation('iptv.filterPluto', 'Pluto TV');
+  SetTranslation('iptv.filterSamsung', 'Samsung TV+');
+  SetTranslation('iptv.filterRakuten', 'Rakuten TV');
+  SetTranslation('iptv.filterSwitched', 'Filter: {filter} ({count})');
   SetTranslation('iptv.customNotConfigured', 'No custom M3U playlist configured — set one in Settings or Tile Editor');
   SetTranslation('iptv.loading', 'Loading...');
   SetTranslation('iptv.loadingCountry', 'Loading {country} channels...');
