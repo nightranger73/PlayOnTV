@@ -431,9 +431,9 @@
     "streamErrorHint": "Stream unavailable or geo-blocked — Up/Down: next channel · [P]: switch provider",
     "volumeLabel": "VOL",
     "channelNotFound": "Channel {num} not found",
-    "infoHints": "[Up/Down] Ch · [Dx/OK] List · [S] ★Fav · [G] Guide · [O] Quick · [P] Provider",
-    "listHints": "[OK] Watch · [F/LB-RB] Filter · [S/Hold X] ★Fav · [P/X] Provider · [O] Quick",
-    "guideHints": "[Up/Down] Ch · [L/R] Time · [F/LB-RB] Filter · [P/X] Provider · [OK] Watch",
+    "infoHints": "[Up/Down] Ch · [OK] List · [Hold X / Info] Options · [G] Guide · [O/R3] Quick",
+    "listHints": "[Up/Down] Browse · [OK] Watch · [Hold X / Info] Options (Fav, Filter, Provider) · [B] Close",
+    "guideHints": "[Arrows] Browse · [OK] Watch · [Hold X / Info] Options · [B/Esc] Close",
     "guideNoEpgSelectHint": "Press Enter / OK to tune this channel live",
     "mpvMissingErr": "mpv player not found. Install mpv to use the built-in Live TV player.",
     "mpvStartErr": "Could not launch mpv Live TV player.",
@@ -453,6 +453,16 @@
     "filterFavorites": "★ Favorites",
     "filterFavShort": "★ Fav",
     "favAdded": "Added to Favorites: {name}",
-    "favRemoved": "Removed from Favorites: {name}"
+    "favRemoved": "Removed from Favorites: {name}",
+    "holdXHint": "Hold X for Options (Favorites, Filter, Provider)",
+    "ctxTitle": "Live TV Options",
+    "ctxSubtitle": "Channel & List Options",
+    "ctxFavAdd": "Add to Favorites",
+    "ctxFavRemove": "Remove from Favorites",
+    "ctxFilter": "Filter",
+    "ctxProvider": "Provider",
+    "ctxCountry": "Country",
+    "ctxQuickPanel": "Quick Menu (Audio & Picture)",
+    "ctxHints": "[Up/Down] Move · [Left/Right / OK] Change · [B/Esc] Close"
   }
 }

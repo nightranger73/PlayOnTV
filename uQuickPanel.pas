@@ -955,7 +955,7 @@ begin
       AdjustVolumeBy(5);
     naConfirm:
       ActivateFocusedRow;
-    naBack, naQuickPanel:
+    naBack, naQuickPanel, naResizeTile:
       begin
         PlayUiSound(uskBack, FUiSoundsEnabled);
         CloseWithResult(qprDismiss);

@@ -431,9 +431,9 @@
     "streamErrorHint": "Stream nicht verfügbar — Hoch/Runter: nächster Sender · [P]: Anbieter wechseln",
     "volumeLabel": "LAUTST.",
     "channelNotFound": "Sender {num} nicht gefunden",
-    "infoHints": "[H/R] Sender · [Re/OK] Liste · [S] ★Fav · [G] Guide · [O] Schnell · [P] Anbieter",
-    "listHints": "[OK] Starten · [F/LB-RB] Filter · [S/Hold X] ★Fav · [P/X] Anbieter · [O] Schnell",
-    "guideHints": "[Hoch/Runter] Sender · [L/R] Zeit · [F/LB-RB] Filter · [P/X] Anbieter · [OK] Starten",
+    "infoHints": "[Hoch/Runter] Sender · [OK] Liste · [X halten / Info] Optionen · [G] Guide · [O/R3] Schnellmenü",
+    "listHints": "[Hoch/Runter] Wählen · [OK] Ansehen · [X halten / Info] Optionen (Fav, Filter, Anbieter) · [B] Schließen",
+    "guideHints": "[Pfeile] Wählen · [OK] Ansehen · [X halten / Info] Optionen · [B/Esc] Schließen",
     "guideNoEpgSelectHint": "Enter / OK drücken, um diesen Sender einzuschalten",
     "mpvMissingErr": "mpv-Player nicht gefunden. Bitte mpv für Live-TV installieren.",
     "mpvStartErr": "mpv Live-TV-Player konnte nicht gestartet werden.",
@@ -453,6 +453,16 @@
     "filterFavorites": "★ Favoriten",
     "filterFavShort": "★ Fav",
     "favAdded": "Zu Favoriten hinzugefügt: {name}",
-    "favRemoved": "Aus Favoriten entfernt: {name}"
+    "favRemoved": "Aus Favoriten entfernt: {name}",
+    "holdXHint": "X gedrückt halten für Optionen (Favoriten, Filter, Anbieter)",
+    "ctxTitle": "Live-TV Optionen",
+    "ctxSubtitle": "Sender- & Listenoptionen",
+    "ctxFavAdd": "Zu Favoriten hinzufügen",
+    "ctxFavRemove": "Aus Favoriten entfernen",
+    "ctxFilter": "Filter",
+    "ctxProvider": "Anbieter",
+    "ctxCountry": "Land",
+    "ctxQuickPanel": "Schnellmenü (Audio & Bild)",
+    "ctxHints": "[Hoch/Runter] Wählen · [Links/Rechts / OK] Ändern · [B/Esc] Schließen"
   }
 }

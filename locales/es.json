@@ -431,9 +431,9 @@
     "streamErrorHint": "Señal no disponible — Arriba/Abajo: siguiente canal · [P]: cambiar proveedor",
     "volumeLabel": "VOL",
     "channelNotFound": "Canal {num} no encontrado",
-    "infoHints": "[Arr/Abj] Canal · [Der/OK] Lista · [S] ★Fav · [G] Guía · [O] Rápido · [P] Fuente",
-    "listHints": "[OK] Ver · [F/LB-RB] Filtro · [S/Hold X] ★Fav · [P/X] Fuente · [O] Rápido",
-    "guideHints": "[Arr/Abj] Canales · [Izq/Der] Hora · [F/LB-RB] Filtro · [P/X] Proveedor · [OK] Ver",
+    "infoHints": "[Arr/Abj] Canal · [OK] Lista · [Mant. X / Info] Opciones · [G] Guía · [O/R3] Rápido",
+    "listHints": "[Arr/Abj] Navegar · [OK] Ver · [Mant. X / Info] Opciones (Fav, Filtro, Proveedor) · [B] Cerrar",
+    "guideHints": "[Flechas] Navegar · [OK] Ver · [Mant. X / Info] Opciones · [B/Esc] Cerrar",
     "guideNoEpgSelectHint": "Pulsa Enter / OK para sintonizar este canal en directo",
     "mpvMissingErr": "Reproductor mpv no encontrado. Instala mpv para usar TV en vivo.",
     "mpvStartErr": "No se pudo iniciar el reproductor mpv.",
@@ -453,6 +453,16 @@
     "filterFavorites": "★ Favoritos",
     "filterFavShort": "★ Fav",
     "favAdded": "Añadido a Favoritos: {name}",
-    "favRemoved": "Eliminado de Favoritos: {name}"
+    "favRemoved": "Eliminado de Favoritos: {name}",
+    "holdXHint": "Mantén X para Opciones (Favoritos, Filtro, Proveedor)",
+    "ctxTitle": "Opciones Live TV",
+    "ctxSubtitle": "Opciones de Canal y Lista",
+    "ctxFavAdd": "Añadir a Favoritos",
+    "ctxFavRemove": "Quitar de Favoritos",
+    "ctxFilter": "Filtro",
+    "ctxProvider": "Proveedor",
+    "ctxCountry": "País",
+    "ctxQuickPanel": "Menú Rápido (Audio e Imagen)",
+    "ctxHints": "[Arr/Abj] Mover · [Izq/Der / OK] Cambiar · [B/Esc] Cerrar"
   }
 }

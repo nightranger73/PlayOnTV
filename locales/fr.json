@@ -431,9 +431,9 @@
     "streamErrorHint": "Flux indisponible — Haut/Bas : chaîne suivante · [P] : changer de fournisseur",
     "volumeLabel": "VOL",
     "channelNotFound": "Chaîne {num} introuvable",
-    "infoHints": "[Haut/Bas] Ch · [Dr/OK] Liste · [S] ★Fav · [G] Guide · [O] Rapide · [P] Source",
-    "listHints": "[OK] Voir · [F/LB-RB] Filtre · [S/Hold X] ★Fav · [P/X] Source · [O] Rapide",
-    "guideHints": "[Haut/Bas] Chaînes · [G/D] Heure · [F/LB-RB] Filtre · [P/X] Source · [OK] Voir",
+    "infoHints": "[Haut/Bas] Chaîne · [OK] Liste · [Maint. X / Info] Options · [G] Guide · [O/R3] Rapide",
+    "listHints": "[Haut/Bas] Parcourir · [OK] Regarder · [Maint. X / Info] Options (Fav, Filtre, Source) · [B] Fermer",
+    "guideHints": "[Flèches] Parcourir · [OK] Regarder · [Maint. X / Info] Options · [B/Échap] Fermer",
     "guideNoEpgSelectHint": "Appuyez sur Entrée / OK pour regarder cette chaîne",
     "mpvMissingErr": "Lecteur mpv introuvable. Installez mpv pour utiliser la TV en direct.",
     "mpvStartErr": "Impossible de démarrer le lecteur mpv.",
@@ -453,6 +453,16 @@
     "filterFavorites": "★ Favoris",
     "filterFavShort": "★ Fav",
     "favAdded": "Ajouté aux favoris : {name}",
-    "favRemoved": "Retiré des favoris : {name}"
+    "favRemoved": "Retiré des favoris : {name}",
+    "holdXHint": "Maintenez X pour Options (Favoris, Filtre, Source)",
+    "ctxTitle": "Options Live TV",
+    "ctxSubtitle": "Options Chaîne & Liste",
+    "ctxFavAdd": "Ajouter aux Favoris",
+    "ctxFavRemove": "Retirer des Favoris",
+    "ctxFilter": "Filtre",
+    "ctxProvider": "Fournisseur",
+    "ctxCountry": "Pays",
+    "ctxQuickPanel": "Menu Rapide (Audio & Image)",
+    "ctxHints": "[Haut/Bas] Choisir · [G/D / OK] Modifier · [B/Échap] Fermer"
   }
 }

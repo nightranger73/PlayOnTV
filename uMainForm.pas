@@ -1098,7 +1098,7 @@ begin
     FinishExternalAppSession(True);
     Exit;
   end;
-  if (Screen.ActiveForm = Self) and (not IsExternalOverlayOpen) and (not IsEmbeddedModalActive) then
+  if (Screen.ActiveForm = Self) and (not IsExternalOverlayOpen) and (not IsEmbeddedModalActive) and (not FLiveTvActive) then
     FInputMgr.PausePolling(False);
 end;
 
@@ -3548,7 +3548,7 @@ begin
           else if Cmd.StrVal1 = 'iptvList' then NavAct := naLiveTv
           else if Cmd.StrVal1 = 'iptvFilter' then NavAct := naIptvFilter
           else if Cmd.StrVal1 = 'iptvFav' then NavAct := naIptvFav
-          else if Cmd.StrVal1 = 'iptvProvider' then NavAct := naNewCategory
+          else if Cmd.StrVal1 = 'iptvProvider' then NavAct := naReorder
           else if (Cmd.StrVal1 = 'powerMenu') or (Cmd.StrVal1 = 'killExternalApp') then NavAct := naKillExternalApp;
           if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
             FInputMgr.OnNavAction(Self, NavAct);

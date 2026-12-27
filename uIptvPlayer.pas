@@ -25,7 +25,7 @@ uses
   {$ENDIF}
   Classes, SysUtils, Math, DateUtils, Forms, Controls, ExtCtrls, Process, FileUtil,
   fpjson, jsonparser,
-  uTypes, uI18n, uInputManager, uUiAudio, uIptvManager, uQuickPanel, uDialogCommon, uWebCompanion;
+  uTypes, uI18n, uInputManager, uSystemPower, uUiAudio, uIptvManager, uQuickPanel, uDialogCommon, uWebCompanion;
 
 function RunIptvLiveTvPlayer(
   AOwner: TForm;
@@ -72,6 +72,7 @@ type
     FReqId: Integer;
     FRunning: Boolean;
     FQuitRequested: Boolean;
+    FLauncherParked: Boolean;
     FTickTimer: TTimer;
 
     // Playback & channel state
@@ -115,10 +116,13 @@ type
     FOsdH: Integer;
 
     // Dirty flags so ASS overlays are only pushed when needed
+    FContextMenuOpen: Boolean;
+    FContextMenuIdx: Integer;
     FDirtyInfo: Boolean;
     FDirtyList: Boolean;
     FDirtyGuide: Boolean;
     FDirtyPill: Boolean;
+    FDirtyCtx: Boolean;
     FLastClockMin: Integer;
     FLastGuideTimeMin: Integer;
     FActiveCustomPlaylist: string;
@@ -157,6 +161,11 @@ type
     procedure CyclePlatformFilter(ADelta: Integer; AAutoOpenList: Boolean = False);
     procedure ToggleFavoriteForChannel(ARealIdx: Integer);
     procedure ToggleSelectedFavorite;
+    function GetContextTargetRealIdx: Integer;
+    procedure OpenContextMenu;
+    procedure CloseContextMenu;
+    procedure ExecuteContextMenuAction(ADelta: Integer);
+    procedure ParkLauncherBehindMpv;
     procedure OpenLiveTvQuickPanel;
     procedure OpenChannelList;
     procedure OpenFullGuide;
@@ -183,6 +192,7 @@ type
     procedure RenderInfoBannerOverlay;
     procedure RenderChannelListOverlay;
     procedure RenderFullGuideOverlay;
+    procedure RenderContextMenuOverlay;
     procedure RenderStatusPillOverlay;
     procedure FlushDirtyOverlays;
 
@@ -203,6 +213,8 @@ const
   OVL_ID_LIST  = 2;
   OVL_ID_GUIDE = 3;
   OVL_ID_PILL  = 4;
+  OVL_ID_CTX   = 5;
+  CTX_ITEM_COUNT = 5;
   LIST_VIS_ROWS  = 9;
   GUIDE_VIS_ROWS = 8;
   GUIDE_WINDOW_SEC = 3 * 3600; // 3-hour EPG grid window
@@ -245,6 +257,7 @@ begin
   FColorTempSeq := 0;
   FRunning := False;
   FQuitRequested := False;
+  FLauncherParked := False;
 
   FCurrentChanIdx := -1;
   FFilterPlatform := '';
@@ -277,10 +290,13 @@ begin
   FOsdW := 1920;
   FOsdH := 1080;
 
+  FContextMenuOpen := False;
+  FContextMenuIdx := 0;
   FDirtyInfo := False;
   FDirtyList := False;
   FDirtyGuide := False;
   FDirtyPill := False;
+  FDirtyCtx := False;
   FLastClockMin := -1;
   FLastGuideTimeMin := -1;
 end;
@@ -986,7 +1002,15 @@ begin
   else if AKeyName = 'back' then HandleNavAction(Self, naBack)
   else if AKeyName = 'ch_up' then ZapChannel(-1)
   else if AKeyName = 'ch_down' then ZapChannel(1)
-  else if AKeyName = 'info' then ToggleInfoBanner
+  else if AKeyName = 'info' then
+  begin
+    if FOverlayMode <> iomNone then
+    begin
+      if FContextMenuOpen then CloseContextMenu else OpenContextMenu;
+    end
+    else
+      ToggleInfoBanner;
+  end
   else if AKeyName = 'guide' then
   begin
     if FOverlayMode = iomFullGuide then CloseOverlays else OpenFullGuide;
@@ -1025,16 +1049,59 @@ end;
 procedure TIptvSession.HandleMouseClick(ARightButton: Boolean);
 var
   VX, VY, Slot, TargetIdx, RealIdx, FCnt, ChipW, ChipIdx: Integer;
+  CtxX0, CtxX1, CtxY0, CtxRowY: Integer;
 begin
   if FOsdW <= 0 then FOsdW := 1920;
   if FOsdH <= 0 then FOsdH := 1080;
   VX := Round((FMouseX / FOsdW) * ASS_CANVAS_W);
   VY := Round((FMouseY / FOsdH) * ASS_CANVAS_H);
 
+  // If Context Menu is open, route clicks to it first
+  if FContextMenuOpen then
+  begin
+    if ARightButton then
+    begin
+      CloseContextMenu;
+      Exit;
+    end;
+    if FOverlayMode = iomChannelList then CtxX0 := 540 else CtxX0 := 640;
+    CtxX1 := CtxX0 + 640;
+    CtxY0 := 280;
+    if (VX < CtxX0) or (VX > CtxX1) or (VY < CtxY0) or (VY > CtxY0 + 506) then
+    begin
+      CloseContextMenu;
+      Exit;
+    end;
+    CtxRowY := CtxY0 + 114;
+    if (VY >= CtxRowY) and (VY < CtxRowY + CTX_ITEM_COUNT * 68) then
+    begin
+      Slot := (VY - CtxRowY) div 68;
+      if (Slot >= 0) and (Slot < CTX_ITEM_COUNT) then
+      begin
+        FContextMenuIdx := Slot;
+        if (Slot in [1, 2, 3]) and (VX < CtxX0 + 420) and (VX >= CtxX0 + 260) then
+          ExecuteContextMenuAction(-1)
+        else
+          ExecuteContextMenuAction(1);
+      end;
+    end;
+    Exit;
+  end;
+
   if ARightButton then
   begin
-    if FOverlayMode = iomNone then OpenChannelList
-    else CloseOverlays;
+    // Right-click selects channel row under cursor if in Channel List, then opens Context Menu
+    if (FOverlayMode = iomChannelList) and (VX >= 1236) and (VY >= 176) and (VY <= 792) then
+    begin
+      Slot := (VY - 176) div 68;
+      TargetIdx := FListScrollTop + Slot;
+      if RealIdxFromFiltered(TargetIdx) >= 0 then
+      begin
+        FListCursorIdx := TargetIdx;
+        FDirtyList := True;
+      end;
+    end;
+    OpenContextMenu;
     Exit;
   end;
 
@@ -1549,9 +1616,79 @@ begin
     ToggleFavoriteForChannel(TargetReal);
 end;
 
+function TIptvSession.GetContextTargetRealIdx: Integer;
+begin
+  Result := -1;
+  if FOverlayMode = iomChannelList then
+    Result := RealIdxFromFiltered(FListCursorIdx)
+  else if FOverlayMode = iomFullGuide then
+    Result := RealIdxFromFiltered(FGuideRowIdx)
+  else
+    Result := FCurrentChanIdx;
+end;
+
+procedure TIptvSession.OpenContextMenu;
+begin
+  FContextMenuOpen := True;
+  FContextMenuIdx := 0;
+  PlaySfx(uskSelect);
+  FDirtyCtx := True;
+end;
+
+procedure TIptvSession.CloseContextMenu;
+begin
+  if not FContextMenuOpen then Exit;
+  FContextMenuOpen := False;
+  ClearAssOverlay(OVL_ID_CTX);
+  PlaySfx(uskBack);
+end;
+
+procedure TIptvSession.ExecuteContextMenuAction(ADelta: Integer);
+begin
+  if ADelta = 0 then ADelta := 1;
+  case FContextMenuIdx of
+    0:
+      begin
+        ToggleSelectedFavorite;
+        CloseContextMenu;
+      end;
+    1:
+      begin
+        CyclePlatformFilter(ADelta, False);
+        FDirtyCtx := True;
+      end;
+    2:
+      begin
+        SwitchProvider(ADelta);
+        FDirtyCtx := True;
+      end;
+    3:
+      begin
+        SwitchCountry(ADelta);
+        FDirtyCtx := True;
+      end;
+    4:
+      begin
+        CloseContextMenu;
+        OpenLiveTvQuickPanel;
+      end;
+  end;
+end;
+
+procedure TIptvSession.ParkLauncherBehindMpv;
+begin
+  if FLauncherParked or (not Assigned(FOwner)) then Exit;
+  FLauncherParked := True;
+  {$IFDEF WINDOWS}
+  if FOwner.HandleAllocated then
+    MinimizeLauncherWindowNoActivate(PtrUInt(FOwner.Handle));
+  {$ENDIF}
+  FOwner.Hide;
+end;
+
 procedure TIptvSession.OpenLiveTvQuickPanel;
 var
-  ActiveTitle: string;
+  ActiveTitle, PrevWinRef: string;
   Ch: TIptvChannel;
   Res: TQuickPanelResult;
   PassChanged: Boolean;
@@ -1559,6 +1696,9 @@ var
   OrigB, OrigC, OrigT: Integer;
 begin
   if not Assigned(FConfig) then Exit;
+  ParkLauncherBehindMpv;
+  PrevWinRef := CaptureExternalForegroundWindow;
+
   ActiveTitle := I18n.T('iptv.title');
   if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
   begin
@@ -1624,6 +1764,9 @@ begin
       if Assigned(FInputMgr) then FInputMgr.PausePolling(False);
     end;
   end;
+
+  if PrevWinRef <> '' then
+    RestoreExternalForegroundWindow(PrevWinRef);
 end;
 
 procedure TIptvSession.OpenChannelList;
@@ -1669,6 +1812,11 @@ end;
 
 procedure TIptvSession.CloseOverlays;
 begin
+  if FContextMenuOpen then
+  begin
+    FContextMenuOpen := False;
+    ClearAssOverlay(OVL_ID_CTX);
+  end;
   if FOverlayMode = iomChannelList then ClearAssOverlay(OVL_ID_LIST)
   else if FOverlayMode = iomFullGuide then ClearAssOverlay(OVL_ID_GUIDE);
   FOverlayMode := iomNone;
@@ -1782,6 +1930,7 @@ begin
       ShowInfoBannerTimed(7500);
     FDirtyInfo := True;
     if FOverlayMode = iomChannelList then FDirtyList := True;
+    if FContextMenuOpen then FDirtyCtx := True;
     if FOverlayMode = iomFullGuide then FDirtyGuide := True;
   end
   else if HasNow and (FLastAnnouncedProgStart = 0) then
@@ -1819,6 +1968,45 @@ var
 begin
   if FQuitRequested then Exit;
   Cnt := Length(FFilteredIndices);
+
+  if FContextMenuOpen then
+  begin
+    case aAction of
+      naUp:
+        begin
+          FContextMenuIdx := (FContextMenuIdx - 1 + CTX_ITEM_COUNT) mod CTX_ITEM_COUNT;
+          PlaySfx(uskNav);
+          FDirtyCtx := True;
+        end;
+      naDown:
+        begin
+          FContextMenuIdx := (FContextMenuIdx + 1) mod CTX_ITEM_COUNT;
+          PlaySfx(uskNav);
+          FDirtyCtx := True;
+        end;
+      naLeft:
+        if FContextMenuIdx in [1, 2, 3] then
+          ExecuteContextMenuAction(-1);
+      naRight:
+        if FContextMenuIdx in [1, 2, 3] then
+          ExecuteContextMenuAction(1);
+      naConfirm:
+        ExecuteContextMenuAction(1);
+      naBack, naContextMenu:
+        CloseContextMenu;
+      naQuickPanel, naResizeTile:
+        begin
+          CloseContextMenu;
+          OpenLiveTvQuickPanel;
+        end;
+      naKillExternalApp, naReturnToLauncher, naPowerMenu, naCecTvStandby:
+        begin
+          CloseContextMenu;
+          FQuitRequested := True;
+        end;
+    end;
+    Exit;
+  end;
 
   // Global shortcuts regardless of active overlay
   case aAction of
@@ -1864,11 +2052,8 @@ begin
       end;
     naContextMenu:
       begin
-        // Hold X (Gamepad) / CEC Info: inside Channel List or Guide toggles Favorite; in fullscreen toggles Info banner
-        if FOverlayMode <> iomNone then
-          ToggleSelectedFavorite
-        else
-          ToggleInfoBanner;
+        // Hold X (Gamepad) / Info: open Live TV Context Menu (Favorite, Filter, Provider, Country, Quick Menu)
+        OpenContextMenu;
         Exit;
       end;
     naLiveTv:
@@ -1876,14 +2061,15 @@ begin
         if FOverlayMode = iomChannelList then CloseOverlays else OpenChannelList;
         Exit;
       end;
-    naNewCategory, naResizeTile:
+    naNewCategory:
       begin
-        SwitchProvider(1);
+        // Short tap X no longer switches provider accidentally; guide user to Hold X
+        ShowStatusPill(I18n.T('iptv.holdXHint'), 2400);
         Exit;
       end;
     naReorder:
       begin
-        SwitchProvider(-1);
+        SwitchProvider(1);
         Exit;
       end;
     naSettings:
@@ -1891,7 +2077,7 @@ begin
         if FOverlayMode = iomFullGuide then CloseOverlays else OpenFullGuide;
         Exit;
       end;
-    naQuickPanel:
+    naQuickPanel, naResizeTile:
       begin
         OpenLiveTvQuickPanel;
         Exit;
@@ -1923,10 +2109,8 @@ begin
           PlaySfx(uskNav);
           FDirtyList := True;
         end;
-      naLeft:
-        SwitchCountry(-1);
-      naRight:
-        SwitchCountry(1);
+      naLeft, naRight:
+        ; // Intentionally ignored inside Channel List to prevent accidental country/channel switches while scrolling
       naConfirm:
         begin
           RealIdx := RealIdxFromFiltered(FListCursorIdx);
@@ -2675,6 +2859,129 @@ begin
   end;
 end;
 
+procedure TIptvSession.RenderContextMenuOverlay;
+var
+  SL: TStringList;
+  Acc, TitleTxt, RowLbl, RowVal, FilterDisp, CountryDisp: string;
+  X0, X1, Y0, Y1, RowY, I, TargetReal: Integer;
+  Ch: TIptvChannel;
+  IsFav, IsSel: Boolean;
+begin
+  if not FContextMenuOpen then
+  begin
+    ClearAssOverlay(OVL_ID_CTX);
+    Exit;
+  end;
+
+  Acc := AccentAssBGR;
+  // Position left of Channel List when Channel List is open so changes remain visible live
+  if FOverlayMode = iomChannelList then X0 := 540 else X0 := 640;
+  X1 := X0 + 640;
+  Y0 := 280;
+  Y1 := Y0 + 506;
+
+  TargetReal := GetContextTargetRealIdx;
+  IsFav := False;
+  TitleTxt := I18n.T('iptv.ctxTitle');
+  if (TargetReal >= 0) and (TargetReal < FManager.ChannelCount) then
+  begin
+    Ch := FManager.GetChannel(TargetReal);
+    if Ch.Name <> '' then
+      TitleTxt := TruncStr(Ch.Name, 30);
+    if Assigned(FConfig) then
+      IsFav := FConfig.IsIptvFavorite(Ch.Id);
+  end;
+
+  if FFilterPlatform = '' then
+    FilterDisp := GetIptvPlatformLabel('', False)
+  else
+    FilterDisp := GetIptvPlatformLabel(FFilterPlatform, False);
+
+  if FManager.ProviderCode = 'custom' then
+    CountryDisp := GetIptvProviderLabel('custom', True)
+  else
+    CountryDisp := GetIptvCountryLabel(FManager.CountryCode);
+
+  SL := TStringList.Create;
+  try
+    // Glass modal card
+    SL.Add(AssBox(X0, Y0, X1, Y1, TileRadius(20), '16100C', '14', Acc, 2, '20'));
+    // Header bar
+    SL.Add(AssBox(X0 + 18, Y0 + 16, X1 - 18, Y0 + 98, TileRadius(12), '241A14', '26', '50443C', 1, '55'));
+    SL.Add(AssText(X0 + 36, Y0 + 28, 7, 26, True, 'FFFFFF', TitleTxt));
+    SL.Add(AssText(X0 + 36, Y0 + 62, 7, 19, False, Acc, I18n.T('iptv.ctxSubtitle')));
+
+    for I := 0 to CTX_ITEM_COUNT - 1 do
+    begin
+      RowY := Y0 + 114 + I * 68;
+      IsSel := (I = FContextMenuIdx);
+      if IsSel then
+        SL.Add(AssBox(X0 + 22, RowY, X1 - 22, RowY + 58, TileRadius(12), '34261C', '1A', Acc, 2, '10'))
+      else
+        SL.Add(AssBox(X0 + 22, RowY, X1 - 22, RowY + 58, TileRadius(12), '201812', '34', '463C34', 1, '70'));
+
+      RowLbl := '';
+      RowVal := '';
+      case I of
+        0:
+          begin
+            if IsFav then
+              RowLbl := '★  ' + I18n.T('iptv.ctxFavRemove')
+            else
+              RowLbl := '☆  ' + I18n.T('iptv.ctxFavAdd');
+          end;
+        1:
+          begin
+            RowLbl := I18n.T('iptv.ctxFilter');
+            RowVal := '◄  ' + TruncStr(FilterDisp, 16) + '  ►';
+          end;
+        2:
+          begin
+            RowLbl := I18n.T('iptv.ctxProvider');
+            RowVal := '◄  ' + TruncStr(GetIptvProviderLabel(FManager.ProviderCode, True), 16) + '  ►';
+          end;
+        3:
+          begin
+            RowLbl := I18n.T('iptv.ctxCountry');
+            RowVal := '◄  ' + TruncStr(CountryDisp, 16) + '  ►';
+          end;
+        4:
+          RowLbl := I18n.T('iptv.ctxQuickPanel');
+      end;
+
+      if I = 0 then
+      begin
+        if IsFav then
+          SL.Add(AssText(X0 + 42, RowY + 29, 4, 23, True, '24C4FA', RowLbl))
+        else if IsSel then
+          SL.Add(AssText(X0 + 42, RowY + 29, 4, 23, True, 'FFFFFF', RowLbl))
+        else
+          SL.Add(AssText(X0 + 42, RowY + 29, 4, 23, False, 'E0DDD8', RowLbl));
+      end
+      else
+      begin
+        if IsSel then
+          SL.Add(AssText(X0 + 42, RowY + 29, 4, 22, True, 'FFFFFF', RowLbl))
+        else
+          SL.Add(AssText(X0 + 42, RowY + 29, 4, 22, False, 'D8D4CE', RowLbl));
+        if RowVal <> '' then
+        begin
+          if IsSel then
+            SL.Add(AssText(X1 - 40, RowY + 29, 6, 22, True, Acc, RowVal))
+          else
+            SL.Add(AssText(X1 - 40, RowY + 29, 6, 21, False, 'B4ACA4', RowVal));
+        end;
+      end;
+    end;
+
+    // Footer hint
+    SL.Add(AssText((X0 + X1) div 2, Y1 - 24, 5, 18, False, 'A8A098', I18n.T('iptv.ctxHints')));
+    PushAssOverlay(OVL_ID_CTX, SL.Text);
+  finally
+    SL.Free;
+  end;
+end;
+
 procedure TIptvSession.RenderStatusPillOverlay;
 var
   SL: TStringList;
@@ -2737,6 +3044,11 @@ begin
     FDirtyGuide := False;
     RenderFullGuideOverlay;
   end;
+  if FDirtyCtx then
+  begin
+    FDirtyCtx := False;
+    RenderContextMenuOverlay;
+  end;
   if FDirtyPill then
   begin
     FDirtyPill := False;
@@ -2762,6 +3074,7 @@ begin
   begin
     if TryConnectIpc then
     begin
+      ParkLauncherBehindMpv;
       // Observe mouse coordinates and OSD dimensions for crisp mouse hit-testing
       SendMpvCommand('"observe_property",10,"mouse-pos"');
       SendMpvCommand('"observe_property",11,"osd-dimensions"');
@@ -2803,6 +3116,7 @@ begin
     end;
     FDirtyInfo := True;
     if FOverlayMode = iomChannelList then FDirtyList := True;
+    if FContextMenuOpen then FDirtyCtx := True;
     if FOverlayMode = iomFullGuide then
     begin
       AlignGuideSelection;
