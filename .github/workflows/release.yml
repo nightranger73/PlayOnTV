@@ -423,7 +423,9 @@ jobs:
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $arc
           $extDir = Join-Path $tmpDir "extracted"
           New-Item -ItemType Directory -Force -Path $extDir | Out-Null
-          & 7z x -y "-o$extDir" $arc | Out-Null
+          $sevenZip = Get-Command 7z.exe -ErrorAction SilentlyContinue
+          $sevenZipExe = if ($sevenZip) { $sevenZip.Source } elseif (Test-Path "C:\Program Files\7-Zip\7z.exe") { "C:\Program Files\7-Zip\7z.exe" } else { "7z" }
+          & $sevenZipExe x -y "-o$extDir" $arc | Out-Null
           $mpvExe = Get-ChildItem -Path $extDir -Recurse -Filter "mpv.exe" | Select-Object -First 1
           if (-not $mpvExe) { throw "mpv.exe not found inside $($asset.name)" }
           $mpvSrcDir = $mpvExe.DirectoryName
@@ -431,7 +433,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $mpvDstDir | Out-Null
           Copy-Item (Join-Path $mpvSrcDir "mpv.exe") $mpvDstDir -Force
           Get-ChildItem -Path $mpvSrcDir -Filter "*.dll" -ErrorAction SilentlyContinue | Copy-Item -Destination $mpvDstDir -Force
-          Write-Host "Staged mpv files in $mpvDstDir:"
+          Write-Host "Staged mpv files in ${mpvDstDir}:"
           Get-ChildItem $mpvDstDir | Format-Table Name, Length
 
       - name: Prepare staging + Inno Setup Installer
