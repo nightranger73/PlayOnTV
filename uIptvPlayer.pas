@@ -41,6 +41,9 @@ function RunIptvLiveTvPlayer(
 implementation
 
 uses
+  {$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
+  qt6,
+  {$ENDIF}
   StrUtils;
 
 type
@@ -74,6 +77,8 @@ type
     FActiveLogoSig: array[0..31] of string;
     FMpvProc: TProcess;
     FMpvExe: string;
+    FMpvSafeMode: Boolean;
+    FMpvLaunchAttempt: Integer;
     FSockPath: string;
     FInputConfPath: string;
     FColorTempShaderPath: string;
@@ -168,7 +173,7 @@ type
 
     function FindMpvExecutable: string;
     procedure WriteMpvInputConf;
-    function StartMpvProcess: Boolean;
+    function StartMpvProcess(ASafeFallback: Boolean = False): Boolean;
     function TryConnectIpc: Boolean;
     procedure CloseIpc;
     procedure SendIpcRaw(const AJsonLine: string);
@@ -314,6 +319,8 @@ begin
   FManager := TIptvManager.Create;
   FLogoCache := TIptvLogoCache.Create;
   FMpvProc := nil;
+  FMpvSafeMode := False;
+  FMpvLaunchAttempt := 0;
   {$IFDEF UNIX}
   FSockFD := -1;
   {$ENDIF}
@@ -386,19 +393,40 @@ begin
 end;
 
 destructor TIptvSession.Destroy;
+var
+  WaitMs: Integer;
 begin
   if Assigned(FTickTimer) then
   begin
     FTickTimer.Enabled := False;
     FreeAndNil(FTickTimer);
   end;
+  if FIpcConnected then
+    SendIpcRaw('{"command":["quit"]}');
   CloseIpc;
   if Assigned(FMpvProc) then
   begin
     if FMpvProc.Running then
     begin
       FMpvProc.Terminate(0);
-      Sleep(120);
+      WaitMs := 0;
+      while (WaitMs < 800) and FMpvProc.Running do
+      begin
+        Sleep(40);
+        Inc(WaitMs, 40);
+      end;
+      {$IFDEF UNIX}
+      if FMpvProc.Running and (FMpvProc.ProcessID > 0) then
+      begin
+        fpKill(FMpvProc.ProcessID, SIGKILL);
+        WaitMs := 0;
+        while (WaitMs < 300) and FMpvProc.Running do
+        begin
+          Sleep(30);
+          Inc(WaitMs, 30);
+        end;
+      end;
+      {$ENDIF}
     end;
     FreeAndNil(FMpvProc);
   end;
@@ -555,24 +583,114 @@ begin
   end;
 end;
 
-function TIptvSession.StartMpvProcess: Boolean;
+function IsLauncherQtWayland: Boolean;
+{$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
 var
-  PidTag: string;
+  PlatW: WideString;
+  PlatS: string;
+begin
+  PlatW := '';
+  QGuiApplication_platformName(@PlatW);
+  PlatS := LowerCase(Trim(UTF8Encode(PlatW)));
+  if PlatS <> '' then
+    Exit(Pos('wayland', PlatS) > 0);
+  Result := IsWaylandSession and (LowerCase(Trim(SysUtils.GetEnvironmentVariable('QT_QPA_PLATFORM'))) <> 'xcb');
+end;
+{$ELSE}
+begin
+  Result := IsWaylandSession and (LowerCase(Trim(SysUtils.GetEnvironmentVariable('QT_QPA_PLATFORM'))) <> 'xcb');
+end;
+{$ENDIF}
+
+function GetMonitorOutputName(AMonIdx: Integer): string;
+{$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
+var
+  Scr: QScreenH;
+  WName: WideString;
+  Raw: string;
+  I: Integer;
+  Ok: Boolean;
+begin
+  Result := '';
+  if AMonIdx < 0 then Exit;
+  Scr := QGuiApplication_screenFromNumber(AMonIdx);
+  if Scr = nil then Exit;
+  WName := '';
+  QScreen_name(Scr, @WName);
+  Raw := Trim(UTF8Encode(WName));
+  if Raw = '' then Exit;
+  Ok := True;
+  for I := 1 to Length(Raw) do
+    if not (Raw[I] in ['A'..'Z', 'a'..'z', '0'..'9', '-', '_', '.']) then
+    begin
+      Ok := False;
+      Break;
+    end;
+  if Ok then
+    Result := Raw;
+end;
+{$ELSE}
+begin
+  if AMonIdx < 0 then ;
+  Result := '';
+end;
+{$ENDIF}
+
+function GetIptvRuntimeDir: string;
+{$IFDEF UNIX}
+var
+  XdgRun, Dir: string;
+begin
+  XdgRun := Trim(SysUtils.GetEnvironmentVariable('XDG_RUNTIME_DIR'));
+  if (XdgRun <> '') and DirectoryExists(XdgRun) then
+  begin
+    Dir := IncludeTrailingPathDelimiter(XdgRun) + 'playontv';
+    if ForceDirectories(Dir) and DirectoryExists(Dir) then
+    begin
+      fpChmod(Dir, $1C0); // 0700 private user runtime dir on tmpfs
+      Exit(IncludeTrailingPathDelimiter(Dir));
+    end;
+  end;
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False));
+end;
+{$ELSE}
+begin
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False));
+end;
+{$ENDIF}
+
+function TIptvSession.StartMpvProcess(ASafeFallback: Boolean = False): Boolean;
+var
+  PidTag, OutName, RunDir: string;
   MonIdx: Integer;
 begin
   Result := False;
   FMpvExe := FindMpvExecutable;
   if FMpvExe = '' then Exit;
+  FMpvSafeMode := ASafeFallback;
 
-  PidTag := IntToStr(GetProcessID) + '_' + IntToStr(GetTickCount64 mod 100000);
+  if Assigned(FMpvProc) then
+    FreeAndNil(FMpvProc);
+  if (FSockPath <> '') and FileExists(FSockPath) then
+    SysUtils.DeleteFile(FSockPath);
+
+  PidTag := IntToStr(GetProcessID) + '_' + IntToStr(GetTickCount64 mod 100000) + '_' + IntToStr(FMpvLaunchAttempt);
+  RunDir := GetIptvRuntimeDir;
   {$IFDEF WINDOWS}
   FSockPath := '\\.\pipe\playontv_mpv_' + PidTag;
   {$ELSE}
-  FSockPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_mpv_' + PidTag + '.sock';
+  // Respect sockaddr_un.sun_path 108-byte limit even with unusually long XDG_RUNTIME_DIR
+  if Length(RunDir) + Length('playontv_mpv_' + PidTag + '.sock') < 100 then
+    FSockPath := RunDir + 'playontv_mpv_' + PidTag + '.sock'
+  else
+    FSockPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_mpv_' + PidTag + '.sock';
   if FileExists(FSockPath) then SysUtils.DeleteFile(FSockPath);
   {$ENDIF}
-  FInputConfPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_mpv_input_' + PidTag + '.conf';
-  WriteMpvInputConf;
+  if FInputConfPath = '' then
+  begin
+    FInputConfPath := RunDir + 'playontv_mpv_input_' + PidTag + '.conf';
+    WriteMpvInputConf;
+  end;
 
   FMpvProc := TProcess.Create(nil);
   FMpvProc.Executable := FMpvExe;
@@ -581,10 +699,16 @@ begin
   {$IFDEF WINDOWS}
   FMpvProc.Parameters.Add('--ontop');
   {$ELSE}
-  // Avoid mpv gpu-next + Vulkan Wayland WSI duplicate wp_color_management_surface_v1
-  // protocol error (VK_ERROR_SURFACE_LOST_KHR) on modern Wayland compositors/Mesa.
-  if IsWaylandSession then
+  // On X11 WMs (XFCE/Xfwm4, Cinnamon/Muffin, MATE/Marco, KDE X11) keep mpv above desktop panels
+  if not IsWaylandSession then
+    FMpvProc.Parameters.Add('--ontop')
+  else if not ASafeFallback then
+  begin
+    // Avoid mpv gpu-next + Vulkan Wayland WSI duplicate wp_color_management_surface_v1
+    // protocol error (VK_ERROR_SURFACE_LOST_KHR) on modern Wayland compositors/Mesa.
+    FMpvProc.Parameters.Add('--vo=gpu');
     FMpvProc.Parameters.Add('--gpu-api=opengl');
+  end;
   {$ENDIF}
   FMpvProc.Parameters.Add('--idle=yes');
   FMpvProc.Parameters.Add('--force-window=immediate');
@@ -592,27 +716,43 @@ begin
   FMpvProc.Parameters.Add('--no-osc');
   FMpvProc.Parameters.Add('--no-osd-bar');
   FMpvProc.Parameters.Add('--osd-level=0');
-  FMpvProc.Parameters.Add('--hwdec=auto-safe');
+  if ASafeFallback then
+    FMpvProc.Parameters.Add('--hwdec=no')
+  else
+    FMpvProc.Parameters.Add('--hwdec=auto-safe');
   FMpvProc.Parameters.Add('--cache=yes');
   FMpvProc.Parameters.Add('--demuxer-max-bytes=32MiB');
   FMpvProc.Parameters.Add('--network-timeout=15');
+  FMpvProc.Parameters.Add('--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5');
+  FMpvProc.Parameters.Add('--deinterlace=auto');
   FMpvProc.Parameters.Add('--title=PlayOnTV Live TV');
   FMpvProc.Parameters.Add('--input-default-bindings=no');
   FMpvProc.Parameters.Add('--input-vo-keyboard=yes');
   FMpvProc.Parameters.Add('--input-conf=' + FInputConfPath);
   FMpvProc.Parameters.Add('--input-ipc-server=' + FSockPath);
   FMpvProc.Parameters.Add('--user-agent=' + DEFAULT_MPV_USER_AGENT);
+  // Explicitly drive Wayland idle-inhibit-unstable-v1 / X11 screensaver inhibition from mpv
+  if (not Assigned(FConfig)) or FConfig.Settings.PreventScreenSleep then
+    FMpvProc.Parameters.Add('--stop-screensaver=yes')
+  else
+    FMpvProc.Parameters.Add('--stop-screensaver=no');
 
   if Assigned(FConfig) then
   begin
     MonIdx := FConfig.Settings.TargetMonitorIndex;
     if (MonIdx >= 0) and (MonIdx < Screen.MonitorCount) then
-      FMpvProc.Parameters.Add('--fs-screen=' + IntToStr(MonIdx));
+    begin
+      OutName := GetMonitorOutputName(MonIdx);
+      if OutName <> '' then
+        FMpvProc.Parameters.Add('--fs-screen-name=' + OutName)
+      else
+        FMpvProc.Parameters.Add('--fs-screen=' + IntToStr(MonIdx));
+    end;
     if FConfig.Settings.IptvBrightness <> 0 then
       FMpvProc.Parameters.Add('--brightness=' + IntToStr(FConfig.Settings.IptvBrightness));
     if FConfig.Settings.IptvContrast <> 0 then
       FMpvProc.Parameters.Add('--contrast=' + IntToStr(FConfig.Settings.IptvContrast));
-    if Abs(FConfig.Settings.IptvColorTemp - 6500) >= 50 then
+    if (not ASafeFallback) and (Abs(FConfig.Settings.IptvColorTemp - 6500) >= 50) then
     begin
       FColorTempShaderPath := WriteColorTempShader(FConfig.Settings.IptvColorTemp);
       if FColorTempShaderPath <> '' then
@@ -714,6 +854,9 @@ var
   Payload: RawByteString;
 {$IFDEF UNIX}
   Sent, Total: ssize_t;
+  Err, PollRes, RemainMs: LongInt;
+  Pfd: TPollFD;
+  DeadlineTick, NowTick: QWord;
 {$ENDIF}
 {$IFDEF WINDOWS}
   Written: DWORD;
@@ -725,11 +868,54 @@ begin
   Payload := AJsonLine + #10;
   {$IFDEF UNIX}
   Total := 0;
+  DeadlineTick := GetTickCount64 + 500;
   while Total < Length(Payload) do
   begin
     Sent := fpSend(FSockFD, @Payload[Total + 1], Length(Payload) - Total, MSG_NOSIGNAL);
-    if Sent <= 0 then Break;
-    Inc(Total, Sent);
+    if Sent > 0 then
+    begin
+      Inc(Total, Sent);
+      Continue;
+    end;
+    if Sent = 0 then
+    begin
+      CloseIpc;
+      Break;
+    end;
+    Err := socketerror;
+    if Err = ESysEINTR then
+      Continue;
+    if (Err = ESysEAGAIN) or (Err = ESysEWOULDBLOCK) then
+    begin
+      NowTick := GetTickCount64;
+      if NowTick >= DeadlineTick then
+      begin
+        // Never leave a half-written JSON line without #10 on the IPC stream
+        if Total > 0 then
+          CloseIpc;
+        Break;
+      end;
+      RemainMs := Integer(DeadlineTick - NowTick);
+      if RemainMs > 100 then RemainMs := 100;
+      Pfd.fd := FSockFD;
+      Pfd.events := POLLOUT;
+      Pfd.revents := 0;
+      PollRes := fpPoll(@Pfd, 1, RemainMs);
+      if (PollRes < 0) and (fpgeterrno <> ESysEINTR) then
+      begin
+        CloseIpc;
+        Break;
+      end;
+      if (PollRes > 0) and ((Pfd.revents and (POLLERR or POLLHUP or POLLNVAL)) <> 0) then
+      begin
+        CloseIpc;
+        Break;
+      end;
+      Continue;
+    end;
+    // Fatal socket error (EPIPE, ECONNRESET, etc.)
+    CloseIpc;
+    Break;
   end;
   {$ENDIF}
   {$IFDEF WINDOWS}
@@ -838,20 +1024,22 @@ end;
 
 procedure TIptvSession.MapVirtualRectToOsd(VX, VY, VW, VH: Integer; out PX, PY, PW, PH: Integer);
 var
-  Scale: Double;
-  OffX, OffY, W, H: Integer;
+  ScaleX, ScaleY: Double;
+  W, H: Integer;
 begin
   W := FOsdW;
   H := FOsdH;
   if W <= 0 then W := ASS_CANVAS_W;
   if H <= 0 then H := ASS_CANVAS_H;
-  Scale := Math.Min(W / Double(ASS_CANVAS_W), H / Double(ASS_CANVAS_H));
-  OffX := Round((W - ASS_CANVAS_W * Scale) * 0.5);
-  OffY := Round((H - ASS_CANVAS_H * Scale) * 0.5);
-  PX := OffX + Round(VX * Scale);
-  PY := OffY + Round(VY * Scale);
-  PW := Math.Max(16, Round(VW * Scale));
-  PH := Math.Max(12, Round(VH * Scale));
+  // Match mpv/libass osd-overlay (PlayResX=1920, PlayResY=1080, margins=0) mapping exactly:
+  // libass maps X across [0..W] and Y across [0..H] without letterbox offsets.
+  // TIptvLogoCache preserves the logo's own aspect ratio inside PW x PH with transparency.
+  ScaleX := W / Double(ASS_CANVAS_W);
+  ScaleY := H / Double(ASS_CANVAS_H);
+  PX := Round(VX * ScaleX);
+  PY := Round(VY * ScaleY);
+  PW := Math.Max(16, Round(VW * ScaleX));
+  PH := Math.Max(12, Round(VH * ScaleY));
 end;
 
 procedure TIptvSession.RemoveLogoSlot(ASlotId: Integer);
@@ -976,7 +1164,7 @@ begin
   FS.DecimalSeparator := '.';
 
   Inc(FColorTempSeq);
-  OutPath := IncludeTrailingPathDelimiter(GetTempDir(False)) +
+  OutPath := GetIptvRuntimeDir +
     'playontv_ctemp_' + IntToStr(GetProcessID) + '_' + IntToStr(FColorTempSeq) + '.glsl';
   SL := TStringList.Create;
   try
@@ -1228,6 +1416,10 @@ begin
   begin
     for I := 0 to High(FQpAudioDevs) do
       FQpAudioDevs[I].IsDefault := (I = ADevIdx);
+    // Re-open mpv's audio output on the new default sink (essential on PipeWire/WirePlumber
+    // where wpctl set-default does not move already-open streams immediately).
+    if FIpcConnected then
+      SendMpvCommand('"ao-reload"');
     QueryAudioState(FQpAudioStatus, FQpAudioDevs);
     QpRebuildRows;
     if not FQpAudioStatus.Muted then PlaySfx(uskSelect);
@@ -1290,32 +1482,54 @@ var
   Line: string;
 {$IFDEF UNIX}
   R: ssize_t;
+  Err: LongInt;
 {$ENDIF}
 {$IFDEF WINDOWS}
-  Avail, Got, WaitRes: DWORD;
+  Avail, Got, WaitRes, LastErr: DWORD;
   Ov: TOverlapped;
 {$ENDIF}
 begin
   if not FIpcConnected then Exit;
 
   {$IFDEF UNIX}
-  repeat
+  while FIpcConnected do
+  begin
     R := fpRecv(FSockFD, @Buf[0], SizeOf(Buf), 0);
     if R > 0 then
     begin
       SetString(Line, PAnsiChar(@Buf[0]), R);
       FIpcReadBuf := FIpcReadBuf + Line;
+      if R < SizeOf(Buf) then Break;
+    end
+    else if R = 0 then
+    begin
+      // Peer (mpv) closed the UNIX IPC socket
+      CloseIpc;
+      Break;
     end
     else
+    begin
+      Err := socketerror;
+      if Err = ESysEINTR then Continue;
+      if (Err <> ESysEAGAIN) and (Err <> ESysEWOULDBLOCK) then
+        CloseIpc;
       Break;
-  until R < SizeOf(Buf);
+    end;
+  end;
   {$ENDIF}
 
   {$IFDEF WINDOWS}
-  while FReadEvent <> 0 do
+  while FIpcConnected and (FReadEvent <> 0) do
   begin
     Avail := 0;
-    if (not PeekNamedPipe(FPipeH, nil, 0, nil, @Avail, nil)) or (Avail = 0) then Break;
+    if not PeekNamedPipe(FPipeH, nil, 0, nil, @Avail, nil) then
+    begin
+      LastErr := GetLastError;
+      if (LastErr = ERROR_BROKEN_PIPE) or (LastErr = ERROR_PIPE_NOT_CONNECTED) then
+        CloseIpc;
+      Break;
+    end;
+    if Avail = 0 then Break;
     N := Avail;
     if N > SizeOf(Buf) then N := SizeOf(Buf);
     FillChar(Ov, SizeOf(Ov), 0);
@@ -1537,68 +1751,7 @@ begin
   // If Context Menu is open, route clicks to it first
   if FContextMenuOpen then
   begin
-    if FOverlayMode = iomQuickPanel then
-  begin
-    if ARightButton or (VX < 1260) then
-    begin
-      CloseOverlays;
-      Exit;
-    end;
-    // Close [X] button top-right (X=1840..1880, Y=36..76)
-    if (VX >= 1840) and (VX <= 1880) and (VY >= 36) and (VY <= 76) then
-    begin
-      CloseOverlays;
-      Exit;
-    end;
-    // Scrollable rows (Y=128..812, 9 rows * 76px)
-    if (VY >= 128) and (VY < 128 + QP_VIS_ROWS * 76) then
-    begin
-      Slot := (VY - 128) div 76;
-      TargetIdx := FQpScrollTop + Slot;
-      if (TargetIdx >= 0) and (TargetIdx <= High(FQpRows)) then
-      begin
-        FQpFocusIdx := TargetIdx;
-        FDirtyQuick := True;
-        case FQpRows[TargetIdx].Kind of
-          lqkVolume:
-            begin
-              if (VX >= 1300) and (VX <= 1354) then QpAdjustVolume(-5)
-              else if (VX >= 1810) and (VX <= 1864) then QpAdjustVolume(5)
-              else if (VX > 1354) and (VX < 1810) then
-                QpSetVolume(Round(((VX - 1364) * 100.0) / 436.0))
-              else
-                QpToggleMute;
-            end;
-          lqkPicBrightness:
-            begin
-              if (VX >= 1300) and (VX <= 1354) then QpSetBrightness(FConfig.Settings.IptvBrightness - 5)
-              else if (VX >= 1810) and (VX <= 1864) then QpSetBrightness(FConfig.Settings.IptvBrightness + 5)
-              else if (VX > 1354) and (VX < 1810) then
-                QpSetBrightness(Round((((VX - 1364) / 436.0) * 100.0) - 50.0));
-            end;
-          lqkPicContrast:
-            begin
-              if (VX >= 1300) and (VX <= 1354) then QpSetContrast(FConfig.Settings.IptvContrast - 5)
-              else if (VX >= 1810) and (VX <= 1864) then QpSetContrast(FConfig.Settings.IptvContrast + 5)
-              else if (VX > 1354) and (VX < 1810) then
-                QpSetContrast(Round((((VX - 1364) / 436.0) * 100.0) - 50.0));
-            end;
-          lqkPicColorTemp:
-            begin
-              if (VX >= 1300) and (VX <= 1354) then QpSetColorTemp(FConfig.Settings.IptvColorTemp - 250)
-              else if (VX >= 1810) and (VX <= 1864) then QpSetColorTemp(FConfig.Settings.IptvColorTemp + 250)
-              else if (VX > 1354) and (VX < 1810) then
-                QpSetColorTemp(3500 + Round(((VX - 1364) / 436.0) * 6000.0));
-            end;
-        else
-          QpActivateFocused;
-        end;
-      end;
-    end;
-    Exit;
-  end;
-
-  if ARightButton then
+    if ARightButton then
     begin
       CloseContextMenu;
       Exit;
@@ -2394,8 +2547,16 @@ begin
   {$IFDEF WINDOWS}
   if FOwner.HandleAllocated then
     MinimizeLauncherWindowNoActivate(PtrUInt(FOwner.Handle));
-  {$ENDIF}
   FOwner.Hide;
+  {$ELSE}
+  // On native Wayland, avoid FOwner.Hide so Qt6 does not destroy MainForm's wl_surface
+  // (which triggers GNOME "PlayOnTV is ready" notifications and loses monitor placement/focus
+  // on return). On X11/XWayland, Hide keeps panels and MainForm cleanly behind mpv.
+  if IsLauncherQtWayland then
+    FOwner.SendToBack
+  else
+    FOwner.Hide;
+  {$ENDIF}
 end;
 
 procedure TIptvSession.EnforceMpvAboveTaskbar(AForceForeground: Boolean);
@@ -2418,7 +2579,9 @@ begin
 end;
 {$ELSE}
 begin
-  if AForceForeground then ;
+  if (not IsWaylandSession) and AForceForeground and Assigned(FMpvProc) and
+     FMpvProc.Running and (FMpvProc.ProcessID > 0) then
+    FocusLaunchedProcessWindow(FMpvProc.ProcessID, 400);
 end;
 {$ENDIF}
 
@@ -3122,20 +3285,96 @@ begin
   Result := AssBox(CX - Rad, CY - Rad, CX + Rad, CY + Rad, Rad, FillBGR, AlphaHex);
 end;
 
+{$IFNDEF WINDOWS}
+var
+  GResolvedLinuxAssFont: string = '';
+
+function ResolveLinuxAssFontName: string;
+const
+  PREFERRED_FONTS: array[0..4] of string = (
+    'Noto Sans', 'Liberation Sans', 'DejaVu Sans', 'Ubuntu', 'Cantarell'
+  );
+var
+  FcExe, Matched, FirstLine: string;
+  I, NL: Integer;
+
+  function QueryFcMatch(const Pattern: string): string;
+  var
+    Proc: TProcess;
+    Buf: array[0..511] of Byte;
+    N: LongInt;
+    OutS: RawByteString;
+  begin
+    Result := '';
+    if FcExe = '' then Exit;
+    Proc := TProcess.Create(nil);
+    try
+      try
+        Proc.Executable := FcExe;
+        Proc.Parameters.Add('-f');
+        Proc.Parameters.Add('%{family}\n');
+        Proc.Parameters.Add(Pattern);
+        SanitizeAppImageChildEnvironment(Proc);
+        Proc.Options := [poUsePipes, poNoConsole, poWaitOnExit];
+        Proc.Execute;
+        OutS := '';
+        while (Proc.Output <> nil) do
+        begin
+          N := Proc.Output.Read(Buf[0], SizeOf(Buf));
+          if N <= 0 then Break;
+          OutS := OutS + Copy(PAnsiChar(@Buf[0]), 1, N);
+          if Length(OutS) >= 256 then Break;
+        end;
+        Result := Trim(string(OutS));
+      except
+        Result := '';
+      end;
+    finally
+      Proc.Free;
+    end;
+  end;
+begin
+  if GResolvedLinuxAssFont <> '' then
+    Exit(GResolvedLinuxAssFont);
+  GResolvedLinuxAssFont := 'Sans';
+  FcExe := FindDefaultExecutablePath('fc-match');
+  if FcExe = '' then
+    Exit(GResolvedLinuxAssFont);
+
+  for I := Low(PREFERRED_FONTS) to High(PREFERRED_FONTS) do
+  begin
+    Matched := QueryFcMatch(PREFERRED_FONTS[I]);
+    NL := Pos(#10, Matched);
+    if NL > 0 then FirstLine := Trim(Copy(Matched, 1, NL - 1)) else FirstLine := Trim(Matched);
+    if SameText(FirstLine, PREFERRED_FONTS[I]) then
+    begin
+      GResolvedLinuxAssFont := PREFERRED_FONTS[I];
+      Exit(GResolvedLinuxAssFont);
+    end;
+  end;
+
+  Matched := QueryFcMatch('sans-serif');
+  NL := Pos(#10, Matched);
+  if NL > 0 then FirstLine := Trim(Copy(Matched, 1, NL - 1)) else FirstLine := Trim(Matched);
+  if (FirstLine <> '') and (Pos('{', FirstLine) = 0) and (Pos('}', FirstLine) = 0) and (Pos('\', FirstLine) = 0) then
+    GResolvedLinuxAssFont := FirstLine;
+  Result := GResolvedLinuxAssFont;
+end;
+{$ENDIF}
+
 function TIptvSession.AssText(X, Y, Align, FontSz: Integer; Bold: Boolean; const ColorBGR, TextStr: string;
   const AlphaHex: string = '00'): string;
-const
-  {$IFDEF WINDOWS}
-  ASS_FONT_NAME = 'Segoe UI';
-  {$ELSE}
-  ASS_FONT_NAME = 'DejaVu Sans';
-  {$ENDIF}
 var
-  BTag: string;
+  FontName, BTag: string;
 begin
+  {$IFDEF WINDOWS}
+  FontName := 'Segoe UI';
+  {$ELSE}
+  FontName := ResolveLinuxAssFontName;
+  {$ENDIF}
   if Bold then BTag := '\b1' else BTag := '\b0';
   Result := Format('{\fn%s\an%d\pos(%d,%d)\fs%d%s\bord1\shad1\1c&H%s&\1a&H%s&\3c&H000000&\4c&H000000&\3a&H60&\4a&H80&}%s',
-    [ASS_FONT_NAME, Align, X, Y, FontSz, BTag, ColorBGR, AlphaHex, AssEsc(TextStr)]);
+    [FontName, Align, X, Y, FontSz, BTag, ColorBGR, AlphaHex, AssEsc(TextStr)]);
 end;
 
 procedure TIptvSession.RenderInfoBannerOverlay;
@@ -4234,6 +4473,15 @@ begin
 
   if (FMpvProc = nil) or (not FMpvProc.Running) or FQuitRequested then
   begin
+    // Automatic safe-mode fallback if mpv crashed immediately on startup before IPC connected
+    // (e.g. GPU driver/VM incompatible with --gpu-api=opengl or --hwdec=auto-safe)
+    if (not FQuitRequested) and (not FIpcConnected) and (FMpvLaunchAttempt = 0) then
+    begin
+      Inc(FMpvLaunchAttempt);
+      LogDiag('WARN', 'mpv exited before IPC connected; retrying in safe fallback mode (--hwdec=no)');
+      if StartMpvProcess(True) then
+        Exit;
+    end;
     FRunning := False;
     Exit;
   end;
@@ -4390,10 +4638,14 @@ begin
   // Detect live EPG event transition -> auto-show translucent bottom banner on new show!
   CheckLiveEventTransition;
 
-  // Refresh Quick Panel telemetry & clock every 2s while open
+  // Refresh Quick Panel telemetry, clock & live system volume/mute every 2s while open
+  // (keeps slider synced even when GNOME/KDE/Cinnamon intercepts hardware volume keys globally)
   if (FOverlayMode = iomQuickPanel) and (NowTick - FQpLastSysTick >= 2000) then
   begin
-    QpRefreshState(False);
+    TuneIdx := Length(FQpAudioDevs);
+    QpRefreshState(True);
+    if Length(FQpAudioDevs) <> TuneIdx then
+      QpRebuildRows;
     FDirtyQuick := True;
   end;
 

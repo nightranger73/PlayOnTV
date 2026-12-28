@@ -21,7 +21,7 @@ unit uIptvManager;
 interface
 
 uses
-  Classes, SysUtils, DateUtils, Process, SyncObjs, Math, zstream,
+  Classes, SysUtils, DateUtils, Process, SyncObjs, Math, zstream, FileUtil,
   FPImage, FPReadPNG, FPReadJPEG, FPReadBMP, FPReadGIF,
   uTypes, uI18n;
 
@@ -1250,17 +1250,111 @@ begin
   end;
 end;
 
+{$IFNDEF WINDOWS}
+var
+  GDownloaderChecked: Boolean = False;
+  GCurlExePath: string = '';
+  GWgetExePath: string = '';
+  GMissingDownloaderLogged: Boolean = False;
+  GLogoConvertersChecked: Boolean = False;
+  GRsvgConvertExe: string = '';
+  GDwebpExe: string = '';
+  GFfmpegExe: string = '';
+
+procedure EnsureDownloadToolsChecked;
+begin
+  if GDownloaderChecked then Exit;
+  GDownloaderChecked := True;
+  GCurlExePath := FindDefaultExecutablePath('curl');
+  GWgetExePath := FindDefaultExecutablePath('wget');
+end;
+
+procedure EnsureLogoConvertersChecked;
+begin
+  if GLogoConvertersChecked then Exit;
+  GLogoConvertersChecked := True;
+  GRsvgConvertExe := FindDefaultExecutablePath('rsvg-convert');
+  GDwebpExe := FindDefaultExecutablePath('dwebp');
+  GFfmpegExe := FindDefaultExecutablePath('ffmpeg');
+end;
+
+function RunLogoConverterCmd(const AExe: string; const AArgs: array of string; const AExpectedOut: string): Boolean;
+var
+  Proc: TProcess;
+  I: Integer;
+  StartTick: QWord;
+begin
+  Result := False;
+  if AExe = '' then Exit;
+  if FileExists(AExpectedOut) then SysUtils.DeleteFile(AExpectedOut);
+  Proc := TProcess.Create(nil);
+  try
+    try
+      Proc.Executable := AExe;
+      for I := Low(AArgs) to High(AArgs) do
+        Proc.Parameters.Add(AArgs[I]);
+      SanitizeAppImageChildEnvironment(Proc);
+      Proc.Options := [poNoConsole];
+      Proc.Execute;
+      StartTick := GetTickCount64;
+      while Proc.Running do
+      begin
+        if GetTickCount64 - StartTick >= 4000 then
+        begin
+          try Proc.Terminate(0); except end;
+          Sleep(25);
+          if FileExists(AExpectedOut) then SysUtils.DeleteFile(AExpectedOut);
+          Exit(False);
+        end;
+        Sleep(20);
+      end;
+      Result := (Proc.ExitStatus = 0) and FileExists(AExpectedOut);
+      if (not Result) and FileExists(AExpectedOut) then
+        SysUtils.DeleteFile(AExpectedOut);
+    except
+      if FileExists(AExpectedOut) then SysUtils.DeleteFile(AExpectedOut);
+      Result := False;
+    end;
+  finally
+    Proc.Free;
+  end;
+end;
+{$ENDIF}
+
 function DownloadUrlToFile(const AUrl, ADestFile: string; ATimeoutSec: Integer = 25;
   ACancelFlag: PBoolean = nil): Boolean;
 var
   Proc: TProcess;
   TmpFile: string;
   StartTick: QWord;
+  {$IFNDEF WINDOWS}
+  UseWget: Boolean;
+  {$ENDIF}
 begin
   Result := False;
   if (Trim(AUrl) = '') or (Trim(ADestFile) = '') then Exit;
   if not IsRemoteUrl(AUrl) then Exit;
   if (ACancelFlag <> nil) and ACancelFlag^ then Exit;
+
+  {$IFNDEF WINDOWS}
+  EnsureDownloadToolsChecked;
+  UseWget := False;
+  if GCurlExePath = '' then
+  begin
+    if GWgetExePath <> '' then
+      UseWget := True
+    else
+    begin
+      if not GMissingDownloaderLogged then
+      begin
+        GMissingDownloaderLogged := True;
+        LogDiag('ERROR', 'IPTV download failed: neither curl nor wget was found in PATH');
+      end;
+      Exit(False);
+    end;
+  end;
+  {$ENDIF}
+
   TmpFile := ADestFile + '.tmp';
   if FileExists(TmpFile) then SysUtils.DeleteFile(TmpFile);
 
@@ -1269,9 +1363,6 @@ begin
     try
       {$IFDEF WINDOWS}
       Proc.Executable := 'curl.exe';
-      {$ELSE}
-      Proc.Executable := 'curl';
-      {$ENDIF}
       Proc.Parameters.Add('-fsSL');
       Proc.Parameters.Add('--connect-timeout'); Proc.Parameters.Add('8');
       Proc.Parameters.Add('--max-time'); Proc.Parameters.Add(IntToStr(ATimeoutSec));
@@ -1279,6 +1370,31 @@ begin
       Proc.Parameters.Add('-o'); Proc.Parameters.Add(TmpFile);
       Proc.Parameters.Add('--');
       Proc.Parameters.Add(AUrl);
+      {$ELSE}
+      if not UseWget then
+      begin
+        Proc.Executable := GCurlExePath;
+        Proc.Parameters.Add('-fsSL');
+        Proc.Parameters.Add('--connect-timeout'); Proc.Parameters.Add('8');
+        Proc.Parameters.Add('--max-time'); Proc.Parameters.Add(IntToStr(ATimeoutSec));
+        Proc.Parameters.Add('-A'); Proc.Parameters.Add('PlayOnTV/' + APP_VERSION);
+        Proc.Parameters.Add('-o'); Proc.Parameters.Add(TmpFile);
+        Proc.Parameters.Add('--');
+        Proc.Parameters.Add(AUrl);
+      end
+      else
+      begin
+        Proc.Executable := GWgetExePath;
+        Proc.Parameters.Add('-q');
+        Proc.Parameters.Add('--connect-timeout=8');
+        Proc.Parameters.Add('--read-timeout=' + IntToStr(ATimeoutSec));
+        Proc.Parameters.Add('--tries=1');
+        Proc.Parameters.Add('--user-agent=PlayOnTV/' + APP_VERSION);
+        Proc.Parameters.Add('-O'); Proc.Parameters.Add(TmpFile);
+        Proc.Parameters.Add('--');
+        Proc.Parameters.Add(AUrl);
+      end;
+      {$ENDIF}
       SanitizeAppImageChildEnvironment(Proc);
       Proc.Options := [poNoConsole];
       Proc.Execute;
@@ -2140,7 +2256,7 @@ end;
 function ConvertLogoImageToBgraFile(const AImgFile, ADestBgra: string; ADestW, ADestH: Integer): Boolean;
 var
   FS: TFileStream;
-  Hdr: array[0..11] of Byte;
+  Hdr: array[0..511] of Byte;
   GotHdr: LongInt;
   Reader: TFPCustomImageReader;
   Img: TFPMemoryImage;
@@ -2153,12 +2269,17 @@ var
   Buf: array of Byte;
   OutIdx: Integer;
   OutF: TFileStream;
-  TmpPath: string;
+  TmpPath, LoadFile: string;
+  {$IFNDEF WINDOWS}
+  ConvPng, SniffText: string;
+  IsWebP, IsSvg, ConvOk: Boolean;
+  RsvgW, RsvgH: Integer;
+  {$ENDIF}
 begin
   Result := False;
   if (not FileExists(AImgFile)) or (ADestW < 8) or (ADestH < 8) or (ADestW > 512) or (ADestH > 512) then Exit;
 
-  // Sniff magic bytes to pick exact FCL image reader (PNG / JPEG / GIF / BMP)
+  // Sniff magic bytes to pick exact FCL image reader (PNG / JPEG / GIF / BMP) or optional SVG/WebP converter
   FillChar(Hdr, SizeOf(Hdr), 0);
   GotHdr := 0;
   FS := nil;
@@ -2173,8 +2294,12 @@ begin
   finally
     FreeAndNil(FS);
   end;
-  if GotHdr < 8 then Exit;
+  if GotHdr < 12 then Exit;
 
+  LoadFile := AImgFile;
+  {$IFNDEF WINDOWS}
+  ConvPng := '';
+  {$ENDIF}
   Reader := nil;
   if (Hdr[0] = $89) and (Hdr[1] = $50) and (Hdr[2] = $4E) and (Hdr[3] = $47) then
     Reader := TFPReaderPNG.Create
@@ -2185,12 +2310,60 @@ begin
   else if (Hdr[0] = Ord('B')) and (Hdr[1] = Ord('M')) then
     Reader := TFPReaderBMP.Create
   else
+  begin
+    {$IFNDEF WINDOWS}
+    IsWebP := (Hdr[0] = Ord('R')) and (Hdr[1] = Ord('I')) and (Hdr[2] = Ord('F')) and (Hdr[3] = Ord('F')) and
+              (Hdr[8] = Ord('W')) and (Hdr[9] = Ord('E')) and (Hdr[10] = Ord('B')) and (Hdr[11] = Ord('P'));
+    IsSvg := False;
+    if not IsWebP then
+    begin
+      SetString(SniffText, PAnsiChar(@Hdr[0]), GotHdr);
+      SniffText := LowerCase(SniffText);
+      IsSvg := (Pos('<svg', SniffText) > 0) and (Pos('<html', SniffText) = 0);
+    end;
+
+    if IsWebP or IsSvg then
+    begin
+      EnsureLogoConvertersChecked;
+      ConvPng := AImgFile + '.conv.png';
+      ConvOk := False;
+      if IsWebP then
+      begin
+        if GDwebpExe <> '' then
+          ConvOk := RunLogoConverterCmd(GDwebpExe, ['-quiet', AImgFile, '-o', ConvPng], ConvPng);
+        if (not ConvOk) and (GFfmpegExe <> '') then
+          ConvOk := RunLogoConverterCmd(GFfmpegExe, ['-nostdin', '-loglevel', 'error', '-y', '-i', AImgFile, '-frames:v', '1', ConvPng], ConvPng);
+      end
+      else if IsSvg then
+      begin
+        if GRsvgConvertExe <> '' then
+        begin
+          RsvgW := Math.Min(512, ADestW * 2);
+          RsvgH := Math.Min(512, ADestH * 2);
+          ConvOk := RunLogoConverterCmd(GRsvgConvertExe,
+            ['-w', IntToStr(RsvgW), '-h', IntToStr(RsvgH), '--keep-aspect-ratio', '-f', 'png', '-o', ConvPng, AImgFile],
+            ConvPng);
+        end;
+      end;
+      if ConvOk then
+      begin
+        LoadFile := ConvPng;
+        Reader := TFPReaderPNG.Create;
+      end
+      else
+        Exit;
+    end
+    else
+      Exit;
+    {$ELSE}
     Exit; // Skip SVG/WebP/HTML cleanly without stalling
+    {$ENDIF}
+  end;
 
   Img := TFPMemoryImage.Create(0, 0);
   try
     try
-      Img.LoadFromFile(AImgFile, Reader);
+      Img.LoadFromFile(LoadFile, Reader);
     except
       Exit;
     end;
@@ -2276,6 +2449,10 @@ begin
   finally
     Img.Free;
     Reader.Free;
+    {$IFNDEF WINDOWS}
+    if (ConvPng <> '') and FileExists(ConvPng) then
+      SysUtils.DeleteFile(ConvPng);
+    {$ENDIF}
   end;
 end;
 

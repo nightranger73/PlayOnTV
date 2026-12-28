@@ -938,7 +938,7 @@ begin
       FpClose(FD);
   end;
   FIrEvGrabbed := False;
-  UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused));
+  UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused) and (not FInternalPlayerActive));
 end;
 
 procedure TInputManager.UpdateLinuxIRGrabState(aWantGrab: Boolean);
@@ -1081,7 +1081,7 @@ var
   NowTick: QWord;
 begin
   if FIrEvCount = 0 then Exit;
-  UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused));
+  UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused) and (not FInternalPlayerActive));
   NowTick := GetTickCount64;
   Ev := Default(TLinuxInputEvent);
   for I := 0 to FIrEvCount - 1 do
@@ -1098,7 +1098,7 @@ begin
           begin
             FRemoteMouseEnabled := not FRemoteMouseEnabled;
             ResetRemoteMouseState;
-            UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused));
+            UpdateLinuxIRGrabState(FRemoteMouseEnabled and (not FIsLauncherFocused) and (not FInternalPlayerActive));
           end;
           BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
           Continue;
@@ -1106,9 +1106,10 @@ begin
         if (Ev.code = KEY_F9) or (Ev.code = KEY_OPTION) or (Ev.code = KEY_AUDIO) then
         begin
           if Ev.value = 1 then FPendingRemoteAction := naQuickPanel;
+          BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
           Continue;
         end;
-        if not FRemoteMouseEnabled then
+        if (not FRemoteMouseEnabled) or FInternalPlayerActive then
         begin
           BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
           Continue;
@@ -2338,7 +2339,15 @@ begin
   // Clear FInPollTick defensively so entering the internal player loop from a Gamepad/CEC
   // callback can never freeze subsequent PollHardwareTick iterations.
   if AActive then
+  begin
     FInPollTick := False;
+    // Release any active IR/remote grab defensively while Live TV / internal player owns input
+    {$IFDEF WINDOWS}
+    StopWinRemoteHook;
+    {$ELSE}
+    StopLinuxRemoteGrab;
+    {$ENDIF}
+  end;
   FKillComboTick := 0;
   FStartTapTick := 0;
   FStartTapArmed := False;
