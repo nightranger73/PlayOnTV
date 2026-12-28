@@ -17,6 +17,9 @@ procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 procedure ActivateModalOverlayForm(aForm: TForm);
 procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
 function IsEmbeddedModalActive: Boolean;
+procedure PushTopLevelModal(aForm: TForm);
+procedure PopTopLevelModal(aForm: TForm);
+function IsAnyModalActive: Boolean;
 function DispatchKeyToActiveModal(aKey: Word; aShift: TShiftState = []): Boolean;
 function DispatchUtf8TextToActiveModal(const aText: string; aSendEnter: Boolean): Boolean;
 function ShowModalOverOwner(aOwner: TComponent; aChild: TForm; aDockRight: Boolean = False): TModalResult;
@@ -285,10 +288,71 @@ type
 
 var
   GActiveEmbeddedBridge: TEmbeddedModalBridge = nil;
+  GTopLevelModals: array of TForm;
+
+procedure PushTopLevelModal(aForm: TForm);
+var
+  Len: Integer;
+begin
+  if not Assigned(aForm) then Exit;
+  Len := Length(GTopLevelModals);
+  SetLength(GTopLevelModals, Len + 1);
+  GTopLevelModals[Len] := aForm;
+end;
+
+procedure PopTopLevelModal(aForm: TForm);
+var
+  I, J: Integer;
+begin
+  if not Assigned(aForm) then Exit;
+  for I := High(GTopLevelModals) downto 0 do
+  begin
+    if GTopLevelModals[I] = aForm then
+    begin
+      for J := I to High(GTopLevelModals) - 1 do
+        GTopLevelModals[J] := GTopLevelModals[J + 1];
+      SetLength(GTopLevelModals, Length(GTopLevelModals) - 1);
+      Exit;
+    end;
+  end;
+end;
+
+function GetActiveTopLevelModal: TForm;
+var
+  I: Integer;
+  F: TCustomForm;
+begin
+  for I := High(GTopLevelModals) downto 0 do
+  begin
+    if Assigned(GTopLevelModals[I]) and
+       (not (csDestroying in GTopLevelModals[I].ComponentState)) and
+       GTopLevelModals[I].Visible then
+      Exit(GTopLevelModals[I]);
+  end;
+  if (Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Application.MainForm) and
+     (not (csDestroying in Screen.ActiveForm.ComponentState)) and
+     Screen.ActiveForm.Visible and (Screen.ActiveForm is TForm) then
+    Exit(TForm(Screen.ActiveForm));
+  for I := Screen.CustomFormCount - 1 downto 0 do
+  begin
+    F := Screen.CustomForms[I];
+    if (F <> nil) and (F <> Application.MainForm) and (F is TForm) and
+       (not (csDestroying in F.ComponentState)) and
+       F.Visible and (fsModal in F.FormState) then
+      Exit(TForm(F));
+  end;
+  Result := nil;
+end;
+
+function IsAnyModalActive: Boolean;
+begin
+  Result := IsEmbeddedModalActive or (GetActiveTopLevelModal <> nil);
+end;
 
 function DispatchKeyToActiveModal(aKey: Word; aShift: TShiftState = []): Boolean;
 var
   K: Word;
+  Target: TForm;
 begin
   Result := False;
   if aKey = 0 then Exit;
@@ -298,11 +362,11 @@ begin
     GActiveEmbeddedBridge.DispatchKeyDown(K, aShift);
     Exit(True);
   end;
-  if (Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Application.MainForm) and
-     Screen.ActiveForm.Visible then
+  Target := GetActiveTopLevelModal;
+  if Assigned(Target) then
   begin
-    if Assigned(Screen.ActiveForm.OnKeyDown) then
-      Screen.ActiveForm.OnKeyDown(Screen.ActiveForm, K, aShift);
+    if Assigned(Target.OnKeyDown) then
+      Target.OnKeyDown(Target, K, aShift);
     Exit(True);
   end;
 end;
@@ -313,6 +377,7 @@ var
   B: Byte;
   UCh: TUTF8Char;
   K: Word;
+  Target: TForm;
 begin
   Result := False;
   if Assigned(GActiveEmbeddedBridge) and Assigned(GActiveEmbeddedBridge.FChildUtf8Key) then
@@ -338,8 +403,8 @@ begin
     end;
     Exit(True);
   end;
-  if (Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Application.MainForm) and
-     Screen.ActiveForm.Visible and Assigned(Screen.ActiveForm.OnUTF8KeyPress) then
+  Target := GetActiveTopLevelModal;
+  if Assigned(Target) and Assigned(Target.OnUTF8KeyPress) then
   begin
     I := 1;
     while I <= Length(aText) do
@@ -352,13 +417,13 @@ begin
       else CharLen := 1;
       if I + CharLen - 1 > Length(aText) then CharLen := Length(aText) - I + 1;
       UCh := Copy(aText, I, CharLen);
-      Screen.ActiveForm.OnUTF8KeyPress(Screen.ActiveForm, UCh);
+      Target.OnUTF8KeyPress(Target, UCh);
       Inc(I, CharLen);
     end;
-    if aSendEnter and Assigned(Screen.ActiveForm.OnKeyDown) then
+    if aSendEnter and Assigned(Target.OnKeyDown) then
     begin
       K := VK_RETURN;
-      Screen.ActiveForm.OnKeyDown(Screen.ActiveForm, K, []);
+      Target.OnKeyDown(Target, K, []);
     end;
     Exit(True);
   end;
@@ -667,9 +732,11 @@ begin
 
   // Fallback top-level ShowModal path (when host form is hidden/minimized or absent)
   Guard := TModalRaiseGuard.Create(aChild, OwnerForm);
+  PushTopLevelModal(aChild);
   try
     Result := aChild.ShowModal;
   finally
+    PopTopLevelModal(aChild);
     Guard.Free;
     if Assigned(OwnerForm) and OwnerForm.Visible then
       ActivateModalOverlayForm(OwnerForm);
@@ -1157,6 +1224,8 @@ begin
 
   FInput := TInputManager.Create(Self);
   FInput.OnNavAction := @OnNavKB;
+  if FExternalMode then
+    FInput.SetInternalPlayerActive(True);
   FInput.PausePolling(True);
 end;
 
@@ -1721,6 +1790,7 @@ var
 begin
   SendEnterAfter := False;
   KB := TVirtualKeyboardForm.CreateKB(AOwner, I18n.T('keyboard.browserPrompt'), TextValue, True);
+  PushTopLevelModal(KB);
   try
     Result := KB.ShowModal = mrOk;
     if Result then
@@ -1729,6 +1799,7 @@ begin
       SendEnterAfter := KB.SendEnterAfter;
     end;
   finally
+    PopTopLevelModal(KB);
     KB.Free;
   end;
 end;

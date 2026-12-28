@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.4.5}
+%{!?pkg_version: %define pkg_version 1.4.5.2}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -78,6 +78,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Mon Dec 28 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.5.2-1
+- PlayOnTV 1.4.5.2: Fix Web Companion Quick Panel toggle & gamepad B handling over Live TV, fixed 1.5x1.5 uniform tiles in Favorites & Recent (Bento/Side Rail), and fix mpv Wayland Vulkan wp_color_manager_v1 crash (--gpu-api=opengl)
+
 * Sun Dec 27 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.5-1
 - PlayOnTV 1.4.5: Async channel logos in Live TV, Live TV context menu (Hold X), page scrolling (LB/RB), auto-retry & critical mpv/Windows ASS overlay fixes
 

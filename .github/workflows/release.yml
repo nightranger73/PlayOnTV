@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.4.5)'
+        description: 'Release version (e.g. 1.4.5.2)'
         required: false
-        default: '1.4.5'
+        default: '1.4.5.2'
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            RAW_VER="${INPUT_VER:-1.4.5}"
+            RAW_VER="${INPUT_VER:-1.4.5.2}"
             VER="${RAW_VER#v}"
           fi
           if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then

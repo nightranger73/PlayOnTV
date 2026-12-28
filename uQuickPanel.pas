@@ -473,6 +473,8 @@ begin
 
   FInput := TInputManager.Create(Self);
   FInput.OnNavAction := @OnNavAction;
+  if FExternalMode then
+    FInput.SetInternalPlayerActive(True);
   FInput.PausePolling(True);
 
   RefreshAudioAndSystem(True);
@@ -984,6 +986,10 @@ begin
       begin OnNavAction(Self, naConfirm); Key := 0; end;
     VK_ESCAPE, VK_BACK, VK_BROWSER_BACK, VK_F9, Ord('O'):
       begin OnNavAction(Self, naBack); Key := 0; end;
+    VK_PRIOR:
+      begin OnNavAction(Self, naPrevTab); Key := 0; end;
+    VK_NEXT:
+      begin OnNavAction(Self, naNextTab); Key := 0; end;
     Ord('M'), QP_VK_VOL_MUTE:
       begin ToggleMuteAction; Key := 0; end;
     VK_ADD, QP_VK_OEM_PLUS, QP_VK_VOL_UP:
@@ -2013,7 +2019,14 @@ begin
   );
   try
     if AExternalMode then
-      Panel.ShowModal
+    begin
+      PushTopLevelModal(Panel);
+      try
+        Panel.ShowModal;
+      finally
+        PopTopLevelModal(Panel);
+      end;
+    end
     else
       ShowModalOverOwner(AOwner, Panel, True);
     Result := Panel.PanelResult;

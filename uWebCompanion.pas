@@ -3669,6 +3669,8 @@ begin
 
   FInput := TInputManager.Create(Self);
   FInput.OnNavAction := @HandleNav;
+  if FExternalMode then
+    FInput.SetInternalPlayerActive(True);
 end;
 
 destructor TCompanionQRDialog.Destroy;
@@ -3959,7 +3961,14 @@ begin
   Dlg := TCompanionQRDialog.CreateDialog(AOwner, AAccentHex, AExternalMode);
   try
     if AExternalMode then
-      Dlg.ShowModal
+    begin
+      PushTopLevelModal(Dlg);
+      try
+        Dlg.ShowModal;
+      finally
+        PopTopLevelModal(Dlg);
+      end;
+    end
     else
       ShowModalOverOwner(AOwner, Dlg);
     Result := Dlg.PasswordChanged;

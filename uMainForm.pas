@@ -57,7 +57,9 @@ type
     FTileGlass2x1: TBitmap;
     FTileGlass1x2: TBitmap;
     FTileGlass2x2: TBitmap;
+    FFavTileGlass: TBitmap;
     FTileGlassSize: Integer;
+    FFavTileGlassSize: Integer;
     FTileGlassScaleKey: Integer;
     FTopBtnGlass: TBitmap;
     FOverlayGlass: TBitmap;
@@ -158,6 +160,7 @@ type
     function ScF(aFontPt: Integer): Integer;
     procedure PlaySfx(aKind: TUISoundKind);
     procedure ResetScrollAndFocusAnim(aSnapScroll: Boolean);
+    function GetTileSizeForScale(aFavFixed: Boolean): Integer;
     function GetTileSize: Integer;
     function GetTileGap: Integer;
     function GetTileIconSize: Integer;
@@ -166,6 +169,7 @@ type
     function GetTotalTabCount: Integer;
     function IsFavRecentTabIndex(AVisTabIdx: Integer): Boolean;
     function IsCurrentTabVirtual: Boolean;
+    function IsFavRecentFixedTileGrid: Boolean;
     function ToRealTabIndex(AVisTabIdx: Integer): Integer;
     function GetTabDisplayLabel(AVisTabIdx: Integer): string;
     function GetTabIconId(AVisTabIdx: Integer): string;
@@ -196,6 +200,7 @@ type
     procedure HandleFocusGuardChanged(Sender: TObject; aIsSuspended: Boolean);
     function GetCurrentItemsCount: Integer;
     function GetCurrentItem(aIdx: Integer): TLauncherItem;
+    function GetGridColsForScale(aFavFixed: Boolean): Integer;
     function GetGridCols: Integer;
     function GetGridVisibleRows: Integer;
     function ComputeBentoLayout(Cols: Integer; out TotalRows: Integer): TBentoPlacementArray;
@@ -431,7 +436,7 @@ begin
   PaintBoxUI.Invalidate;
 end;
 
-function TMainForm.GetTileSize: Integer;
+function TMainForm.GetTileSizeForScale(aFavFixed: Boolean): Integer;
 var
   BaseSz, Cols, TileGp, AvailW: Integer;
 begin
@@ -441,14 +446,21 @@ begin
     if FConfig.Settings.TileScale = 'small' then BaseSz := 192
     else if FConfig.Settings.TileScale = 'large' then BaseSz := 276;
   end;
+  if aFavFixed then
+    BaseSz := Round(BaseSz * 1.5);
   TileGp := GetTileGap;
   AvailW := PaintBoxUI.Width - GetGridStartX * 2 - GetSideRailWidth;
-  Cols := GetGridCols;
+  Cols := GetGridColsForScale(aFavFixed);
   if (Cols > 0) and (AvailW > 0) then
     Result := (AvailW - (Cols - 1) * TileGp) div Cols
   else
     Result := Sc(BaseSz);
   if Result < 112 then Result := 112;
+end;
+
+function TMainForm.GetTileSize: Integer;
+begin
+  Result := GetTileSizeForScale(IsFavRecentFixedTileGrid);
 end;
 
 function TMainForm.GetTileGap: Integer;
@@ -498,6 +510,11 @@ end;
 function TMainForm.IsCurrentTabVirtual: Boolean;
 begin
   Result := (Length(FSubmenuStack) = 0) and IsFavRecentTabIndex(FActiveTabIndex);
+end;
+
+function TMainForm.IsFavRecentFixedTileGrid: Boolean;
+begin
+  Result := IsCurrentTabVirtual and (ActiveLayoutMode <> 'android-tv');
 end;
 
 function TMainForm.ToRealTabIndex(AVisTabIdx: Integer): Integer;
@@ -741,6 +758,8 @@ end;
 
 function TMainForm.GetTileGlassBitmap(ColSpan, RowSpan: Integer): TBitmap;
 begin
+  if IsFavRecentFixedTileGrid and Assigned(FFavTileGlass) then
+    Exit(FFavTileGlass);
   if (ColSpan >= 2) and (RowSpan >= 2) then Result := FTileGlass2x2
   else if ColSpan >= 2 then Result := FTileGlass2x1
   else if RowSpan >= 2 then Result := FTileGlass1x2
@@ -749,39 +768,55 @@ end;
 
 procedure TMainForm.RebuildTileGlassIfNeeded;
 var
-  WantSz, WantGp, DoubleSz, ScaleKey, RadTile, RadBtn, RadOvl: Integer;
+  WantSz, WantFavSz, WantGp, DoubleSz, ScaleKey, RadTile, RadBtn, RadOvl: Integer;
+  NeedBase, NeedFav: Boolean;
 begin
-  WantSz := GetTileSize;
+  WantSz := GetTileSizeForScale(False);
+  WantFavSz := GetTileSizeForScale(True);
   WantGp := GetTileGap;
   ScaleKey := Sc(100) * 10000 + WantGp * 10 + Ord((not Assigned(FConfig)) or FConfig.Settings.TileRoundedCorners);
-  DoubleSz := WantSz * 2 + WantGp;
-  if (FTileGlass1x1 = nil) or (FTileGlassSize <> WantSz) or (FTileGlassScaleKey <> ScaleKey) then
+  NeedBase := (FTileGlass1x1 = nil) or (FTileGlassSize <> WantSz) or (FTileGlassScaleKey <> ScaleKey);
+  NeedFav := (FFavTileGlass = nil) or (FFavTileGlassSize <> WantFavSz) or (FTileGlassScaleKey <> ScaleKey);
+  if NeedBase or NeedFav then
   begin
     RadTile := GetTileCornerRadius(22, 10);
-    RadBtn := Sc(10);
-    if RadBtn < 6 then RadBtn := 6;
-    RadOvl := Sc(20);
-    if RadOvl < 12 then RadOvl := 12;
 
-    FreeAndNil(FTileGlass1x1);
-    FreeAndNil(FTileGlass2x1);
-    FreeAndNil(FTileGlass1x2);
-    FreeAndNil(FTileGlass2x2);
-    FreeAndNil(FTopBtnGlass);
-    FreeAndNil(FOverlayGlass);
-    FreeAndNil(FLaunchGlass);
+    if NeedBase then
+    begin
+      DoubleSz := WantSz * 2 + WantGp;
+      RadBtn := Sc(10);
+      if RadBtn < 6 then RadBtn := 6;
+      RadOvl := Sc(20);
+      if RadOvl < 12 then RadOvl := 12;
 
-    FTileGlass1x1 := CreateTranslucentRoundedBitmap(WantSz, WantSz, RadTile, RGBToColor(18, 18, 22), 62);
-    FTileGlass2x1 := CreateTranslucentRoundedBitmap(DoubleSz, WantSz, RadTile, RGBToColor(18, 18, 22), 62);
-    FTileGlass1x2 := CreateTranslucentRoundedBitmap(WantSz, DoubleSz, RadTile, RGBToColor(18, 18, 22), 62);
-    FTileGlass2x2 := CreateTranslucentRoundedBitmap(DoubleSz, DoubleSz, RadTile, RGBToColor(18, 18, 22), 62);
-    FTopBtnGlass := CreateTranslucentRoundedBitmap(Sc(128), Sc(40), RadBtn, RGBToColor(24, 24, 30), 60);
-    FOverlayGlass := CreateTranslucentRoundedBitmap(Sc(560), Sc(500), RadOvl, RGBToColor(16, 16, 20), 86);
-    FLaunchGlass := CreateTranslucentRoundedBitmap(Sc(560), Sc(176), RadOvl, RGBToColor(16, 16, 22), 88);
+      FreeAndNil(FTileGlass1x1);
+      FreeAndNil(FTileGlass2x1);
+      FreeAndNil(FTileGlass1x2);
+      FreeAndNil(FTileGlass2x2);
+      FreeAndNil(FTopBtnGlass);
+      FreeAndNil(FOverlayGlass);
+      FreeAndNil(FLaunchGlass);
 
-    FTileGlassSize := WantSz;
+      FTileGlass1x1 := CreateTranslucentRoundedBitmap(WantSz, WantSz, RadTile, RGBToColor(18, 18, 22), 62);
+      FTileGlass2x1 := CreateTranslucentRoundedBitmap(DoubleSz, WantSz, RadTile, RGBToColor(18, 18, 22), 62);
+      FTileGlass1x2 := CreateTranslucentRoundedBitmap(WantSz, DoubleSz, RadTile, RGBToColor(18, 18, 22), 62);
+      FTileGlass2x2 := CreateTranslucentRoundedBitmap(DoubleSz, DoubleSz, RadTile, RGBToColor(18, 18, 22), 62);
+      FTopBtnGlass := CreateTranslucentRoundedBitmap(Sc(128), Sc(40), RadBtn, RGBToColor(24, 24, 30), 60);
+      FOverlayGlass := CreateTranslucentRoundedBitmap(Sc(560), Sc(500), RadOvl, RGBToColor(16, 16, 20), 86);
+      FLaunchGlass := CreateTranslucentRoundedBitmap(Sc(560), Sc(176), RadOvl, RGBToColor(16, 16, 22), 88);
+
+      FTileGlassSize := WantSz;
+    end;
+
+    if NeedFav then
+    begin
+      FreeAndNil(FFavTileGlass);
+      FFavTileGlass := CreateTranslucentRoundedBitmap(WantFavSz, WantFavSz, RadTile, RGBToColor(18, 18, 22), 62);
+      FFavTileGlassSize := WantFavSz;
+    end;
+
     FTileGlassScaleKey := ScaleKey;
-    FTargetScrollY := FScrollRow * (WantSz + WantGp);
+    FTargetScrollY := FScrollRow * (GetTileSize + WantGp);
     FScrollOffsetY := FTargetScrollY;
   end;
 end;
@@ -873,10 +908,12 @@ begin
   FTileGlass2x1 := nil;
   FTileGlass1x2 := nil;
   FTileGlass2x2 := nil;
+  FFavTileGlass := nil;
   FTopBtnGlass := nil;
   FOverlayGlass := nil;
   FLaunchGlass := nil;
   FTileGlassSize := 0;
+  FFavTileGlassSize := 0;
   FTileGlassScaleKey := 0;
   RebuildFavRecentList;
   RebuildTileGlassIfNeeded;
@@ -1171,6 +1208,7 @@ begin
   FreeAndNil(FTileGlass2x1);
   FreeAndNil(FTileGlass1x2);
   FreeAndNil(FTileGlass2x2);
+  FreeAndNil(FFavTileGlass);
   FreeAndNil(FTopBtnGlass);
   FreeAndNil(FOverlayGlass);
   FreeAndNil(FLaunchGlass);
@@ -1556,7 +1594,7 @@ begin
     Result := GetTabItem(FActiveTabIndex, aIdx);
 end;
 
-function TMainForm.GetGridCols: Integer;
+function TMainForm.GetGridColsForScale(aFavFixed: Boolean): Integer;
 var
   BaseSz, TargetSz, TileGp, AvailW: Integer;
 begin
@@ -1566,6 +1604,8 @@ begin
     if FConfig.Settings.TileScale = 'small' then BaseSz := 192
     else if FConfig.Settings.TileScale = 'large' then BaseSz := 276;
   end;
+  if aFavFixed then
+    BaseSz := Round(BaseSz * 1.5);
   TargetSz := Sc(BaseSz);
   if TargetSz < 112 then TargetSz := 112;
   TileGp := GetTileGap;
@@ -1579,6 +1619,11 @@ begin
   if Result < 1 then Result := 1;
   while (Result > 1) and ((AvailW - (Result - 1) * TileGp) div Result < 112) do
     Dec(Result);
+end;
+
+function TMainForm.GetGridCols: Integer;
+begin
+  Result := GetGridColsForScale(IsFavRecentFixedTileGrid);
 end;
 
 function TMainForm.GetGridVisibleRows: Integer;
@@ -1597,11 +1642,18 @@ function TMainForm.ComputeBentoLayout(Cols: Integer; out TotalRows: Integer): TB
 var
   Sizes: array of string;
   TotalItems, I: Integer;
+  FixedFavGrid: Boolean;
 begin
   TotalItems := GetCurrentItemsCount;
   SetLength(Sizes, TotalItems);
+  FixedFavGrid := IsFavRecentFixedTileGrid;
   for I := 0 to TotalItems - 1 do
-    Sizes[I] := GetCurrentItem(I).TileSize;
+  begin
+    if FixedFavGrid then
+      Sizes[I] := '1x1'
+    else
+      Sizes[I] := GetCurrentItem(I).TileSize;
+  end;
   Result := ComputeBentoLayoutForSizes(Sizes, Cols, FDesignMode and (not IsCurrentTabVirtual), TotalRows);
 end;
 
@@ -3474,19 +3526,18 @@ var
   It: TLauncherItem;
 begin
   ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
-  ModalActive := IsEmbeddedModalActive or FLiveTvActive or
-    ((Screen.ActiveForm <> nil) and (Screen.ActiveForm <> Self) and Screen.ActiveForm.Visible);
+  ModalActive := IsAnyModalActive;
   case Cmd.Kind of
     ccTypeText:
       begin
+        if DispatchUtf8TextToActiveModal(Cmd.TextVal, Cmd.BoolVal) then Exit;
+        if ModalActive then Exit;
         if FLiveTvActive then
         begin
           PrevWinRef := CaptureExternalForegroundWindow;
           SendTextToExternalWindow(PrevWinRef, Cmd.TextVal, Cmd.BoolVal, not Cmd.BoolVal2);
           Exit;
         end;
-        if DispatchUtf8TextToActiveModal(Cmd.TextVal, Cmd.BoolVal) then Exit;
-        if ModalActive and (not ExtRunning) then Exit;
         if ExtRunning then
           PrevWinRef := CaptureExternalForegroundWindow
         else
@@ -3496,16 +3547,6 @@ begin
       end;
     ccSpecialKey:
       begin
-        if FLiveTvActive then
-        begin
-          NavAct := naNone;
-          if Cmd.StrVal1 = 'enter' then NavAct := naConfirm
-          else if (Cmd.StrVal1 = 'esc') or (Cmd.StrVal1 = 'backspace') then NavAct := naBack
-          else if Cmd.StrVal1 = 'space' then NavAct := naContextMenu;
-          if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
-            FInputMgr.OnNavAction(Self, NavAct);
-          Exit;
-        end;
         if ModalActive then
         begin
           if Cmd.StrVal1 = 'enter' then DispatchKeyToActiveModal(VK_RETURN)
@@ -3516,6 +3557,16 @@ begin
             if not DispatchUtf8TextToActiveModal(' ', False) then
               DispatchKeyToActiveModal(VK_SPACE);
           end;
+          Exit;
+        end;
+        if FLiveTvActive then
+        begin
+          NavAct := naNone;
+          if Cmd.StrVal1 = 'enter' then NavAct := naConfirm
+          else if (Cmd.StrVal1 = 'esc') or (Cmd.StrVal1 = 'backspace') then NavAct := naBack
+          else if Cmd.StrVal1 = 'space' then NavAct := naContextMenu;
+          if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
+            FInputMgr.OnNavAction(Self, NavAct);
           Exit;
         end;
         KeySlot := -1;
@@ -3531,6 +3582,25 @@ begin
       end;
     ccNav:
       begin
+        if ModalActive then
+        begin
+          ModalKey := 0;
+          if Cmd.StrVal1 = 'up' then ModalKey := VK_UP
+          else if Cmd.StrVal1 = 'down' then ModalKey := VK_DOWN
+          else if Cmd.StrVal1 = 'left' then ModalKey := VK_LEFT
+          else if Cmd.StrVal1 = 'right' then ModalKey := VK_RIGHT
+          else if Cmd.StrVal1 = 'confirm' then ModalKey := VK_RETURN
+          else if Cmd.StrVal1 = 'back' then ModalKey := VK_ESCAPE
+          else if Cmd.StrVal1 = 'prevTab' then ModalKey := VK_PRIOR
+          else if Cmd.StrVal1 = 'nextTab' then ModalKey := VK_NEXT
+          else if Cmd.StrVal1 = 'quickPanel' then ModalKey := VK_F9
+          else if Cmd.StrVal1 = 'settings' then ModalKey := VK_F3
+          else if Cmd.StrVal1 = 'powerMenu' then ModalKey := VK_F4
+          else if Cmd.StrVal1 = 'contextMenu' then ModalKey := VK_F7;
+          if ModalKey <> 0 then
+            DispatchKeyToActiveModal(ModalKey);
+          Exit;
+        end;
         if FLiveTvActive then
         begin
           NavAct := naNone;
@@ -3557,25 +3627,6 @@ begin
         if Cmd.StrVal1 = 'killExternalApp' then
         begin
           if ExtRunning then KillRunningExternalApp;
-          Exit;
-        end;
-        if ModalActive then
-        begin
-          ModalKey := 0;
-          if Cmd.StrVal1 = 'up' then ModalKey := VK_UP
-          else if Cmd.StrVal1 = 'down' then ModalKey := VK_DOWN
-          else if Cmd.StrVal1 = 'left' then ModalKey := VK_LEFT
-          else if Cmd.StrVal1 = 'right' then ModalKey := VK_RIGHT
-          else if Cmd.StrVal1 = 'confirm' then ModalKey := VK_RETURN
-          else if Cmd.StrVal1 = 'back' then ModalKey := VK_ESCAPE
-          else if Cmd.StrVal1 = 'prevTab' then ModalKey := VK_PRIOR
-          else if Cmd.StrVal1 = 'nextTab' then ModalKey := VK_NEXT
-          else if Cmd.StrVal1 = 'quickPanel' then ModalKey := VK_F9
-          else if Cmd.StrVal1 = 'settings' then ModalKey := VK_F3
-          else if Cmd.StrVal1 = 'powerMenu' then ModalKey := VK_F4
-          else if Cmd.StrVal1 = 'contextMenu' then ModalKey := VK_F7;
-          if ModalKey <> 0 then
-            DispatchKeyToActiveModal(ModalKey);
           Exit;
         end;
         if Cmd.StrVal1 = 'quickPanel' then
@@ -4708,9 +4759,11 @@ begin
     DrawCategoryIconVector(aCanvas, StarR, 'favorites', RGBToColor(250, 204, 21), 2);
   end;
 
-  // Tile title (and subtitle on wide/large cover tiles)
+  // Tile title (and subtitle on wide/large/fixed-1.5x cover tiles)
   if (aP.ColSpan >= 2) and (aP.RowSpan >= 2) then
     aCanvas.Font.Size := aTitleFontSz + Round(4 * GetUiScale)
+  else if IsFavRecentFixedTileGrid then
+    aCanvas.Font.Size := aTitleFontSz + Round(2 * GetUiScale)
   else
     aCanvas.Font.Size := aTitleFontSz;
   aCanvas.Font.Style := [fsBold];
@@ -4724,7 +4777,7 @@ begin
 
   if HasCover then
   begin
-    if ((aP.ColSpan >= 2) or (aP.RowSpan >= 2)) and (Trim(Item.Subtitle) <> '') then
+    if ((aP.ColSpan >= 2) or (aP.RowSpan >= 2) or IsFavRecentFixedTileGrid) and (Trim(Item.Subtitle) <> '') then
     begin
       DrawOutlinedText(aCanvas, R.Left + Pad18, R.Bottom - aTitleBottomOff - Sc(16), DisplayTitle, clWhite);
       aCanvas.Font.Size := aTitleFontSz - Round(4 * GetUiScale);

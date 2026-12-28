@@ -23,7 +23,7 @@ uses
   {$IFDEF WINDOWS}
   Windows,
   {$ENDIF}
-  Classes, SysUtils, Math, DateUtils, Forms, Controls, ExtCtrls, Process, FileUtil,
+  Classes, SysUtils, Math, DateUtils, Forms, Controls, ExtCtrls, LCLType, Process, FileUtil,
   fpjson, jsonparser,
   uTypes, uI18n, uInputManager, uSystemPower, uUiAudio, uIptvManager, uQuickPanel, uDialogCommon, uWebCompanion;
 
@@ -533,6 +533,11 @@ begin
   FMpvProc.Parameters.Add('--fs');
   {$IFDEF WINDOWS}
   FMpvProc.Parameters.Add('--ontop');
+  {$ELSE}
+  // Avoid mpv gpu-next + Vulkan Wayland WSI duplicate wp_color_management_surface_v1
+  // protocol error (VK_ERROR_SURFACE_LOST_KHR) on modern Wayland compositors/Mesa.
+  if IsWaylandSession then
+    FMpvProc.Parameters.Add('--gpu-api=opengl');
   {$ENDIF}
   FMpvProc.Parameters.Add('--idle=yes');
   FMpvProc.Parameters.Add('--force-window=immediate');
@@ -1189,6 +1194,21 @@ end;
 
 procedure TIptvSession.HandleMpvKeyMessage(const AKeyName: string);
 begin
+  if FQuickPanelActive then
+  begin
+    if AKeyName = 'up' then DispatchKeyToActiveModal(VK_UP)
+    else if AKeyName = 'down' then DispatchKeyToActiveModal(VK_DOWN)
+    else if AKeyName = 'left' then DispatchKeyToActiveModal(VK_LEFT)
+    else if AKeyName = 'right' then DispatchKeyToActiveModal(VK_RIGHT)
+    else if AKeyName = 'confirm' then DispatchKeyToActiveModal(VK_RETURN)
+    else if AKeyName = 'back' then DispatchKeyToActiveModal(VK_ESCAPE)
+    else if AKeyName = 'quick_panel' then DispatchKeyToActiveModal(VK_F9)
+    else if AKeyName = 'mute' then DispatchKeyToActiveModal(Ord('M'))
+    else if AKeyName = 'vol_up' then DispatchKeyToActiveModal(VK_ADD)
+    else if AKeyName = 'vol_down' then DispatchKeyToActiveModal(VK_SUBTRACT)
+    else if AKeyName = 'refresh' then DispatchKeyToActiveModal(Ord('R'));
+    Exit;
+  end;
   if AKeyName = 'up' then HandleNavAction(Self, naUp)
   else if AKeyName = 'down' then HandleNavAction(Self, naDown)
   else if AKeyName = 'left' then HandleNavAction(Self, naLeft)
@@ -2022,39 +2042,39 @@ var
   PicState: TQuickPictureState;
   OrigB, OrigC, OrigT: Integer;
 begin
-  if not Assigned(FConfig) then Exit;
+  if (not Assigned(FConfig)) or FQuickPanelActive then Exit;
   ParkLauncherBehindMpv;
   PrevWinRef := CaptureExternalForegroundWindow;
   FQuickPanelActive := True;
-  {$IFDEF WINDOWS}
-  // Drop mpv ontop temporarily so Quick Panel (WS_EX_TOPMOST) layers cleanly above mpv
-  if FIpcConnected then
-  begin
-    SendMpvCommand('"set_property","ontop",false');
-    Sleep(20);
-  end;
-  {$ENDIF}
-
-  ActiveTitle := I18n.T('iptv.title');
-  if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
-  begin
-    Ch := FManager.GetChannel(FCurrentChanIdx);
-    if Ch.Name <> '' then
-      ActiveTitle := I18n.T('iptv.title') + ' · ' + Ch.Name;
-  end;
-
-  OrigB := FConfig.Settings.IptvBrightness;
-  OrigC := FConfig.Settings.IptvContrast;
-  OrigT := FConfig.Settings.IptvColorTemp;
-  PicState.Enabled := True;
-  PicState.Brightness := OrigB;
-  PicState.Contrast := OrigC;
-  PicState.ColorTemp := OrigT;
-
   if Assigned(FInputMgr) then
     FInputMgr.PausePolling(True);
   Res := qprDismiss;
   try
+    {$IFDEF WINDOWS}
+    // Drop mpv ontop temporarily so Quick Panel (WS_EX_TOPMOST) layers cleanly above mpv
+    if FIpcConnected then
+    begin
+      SendMpvCommand('"set_property","ontop",false');
+      Sleep(20);
+    end;
+    {$ENDIF}
+
+    ActiveTitle := I18n.T('iptv.title');
+    if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
+    begin
+      Ch := FManager.GetChannel(FCurrentChanIdx);
+      if Ch.Name <> '' then
+        ActiveTitle := I18n.T('iptv.title') + ' · ' + Ch.Name;
+    end;
+
+    OrigB := FConfig.Settings.IptvBrightness;
+    OrigC := FConfig.Settings.IptvContrast;
+    OrigT := FConfig.Settings.IptvColorTemp;
+    PicState.Enabled := True;
+    PicState.Brightness := OrigB;
+    PicState.Contrast := OrigC;
+    PicState.ColorTemp := OrigT;
+
     Res := ShowQuickPanel(
       nil,
       True,
@@ -2067,42 +2087,36 @@ begin
       @PicState,
       @OnQuickPanelPictureChanged
     );
-  finally
-    if Assigned(FInputMgr) then
-      FInputMgr.PausePolling(False);
-  end;
 
-  // Persist TV picture adjustments if modified during Quick Panel session
-  if (FConfig.Settings.IptvBrightness <> OrigB) or
-     (FConfig.Settings.IptvContrast <> OrigC) or
-     (FConfig.Settings.IptvColorTemp <> OrigT) then
-  begin
-    if FConfigFile <> '' then
-      FConfig.SaveToFile(FConfigFile);
-  end;
+    // Persist TV picture adjustments if modified during Quick Panel session
+    if (FConfig.Settings.IptvBrightness <> OrigB) or
+       (FConfig.Settings.IptvContrast <> OrigC) or
+       (FConfig.Settings.IptvColorTemp <> OrigT) then
+    begin
+      if FConfigFile <> '' then
+        FConfig.SaveToFile(FConfigFile);
+    end;
 
-  if Res = qprCloseActiveApp then
-  begin
-    FQuickPanelActive := False;
-    FQuitRequested := True;
-    Exit;
-  end
-  else if (Res = qprOpenCompanionQR) and WebCompanion.IsRunning then
-  begin
-    if Assigned(FInputMgr) then FInputMgr.PausePolling(True);
-    try
+    if Res = qprCloseActiveApp then
+    begin
+      FQuitRequested := True;
+      Exit;
+    end
+    else if (Res = qprOpenCompanionQR) and WebCompanion.IsRunning then
+    begin
       PassChanged := ShowCompanionQRDialog(nil, FConfig.Settings.AccentColorHex, True);
       if PassChanged then
       begin
         FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
         FConfig.SaveToFile(FConfigFile);
       end;
-    finally
-      if Assigned(FInputMgr) then FInputMgr.PausePolling(False);
     end;
+  finally
+    FQuickPanelActive := False;
+    if Assigned(FInputMgr) then
+      FInputMgr.PausePolling(False);
   end;
 
-  FQuickPanelActive := False;
   {$IFDEF WINDOWS}
   if FIpcConnected then
     SendMpvCommand('"set_property","ontop",true');
@@ -2310,7 +2324,7 @@ var
   Cnt, RealIdx: Integer;
   Progs: TIptvProgrammeArray;
 begin
-  if FQuitRequested then Exit;
+  if FQuitRequested or FQuickPanelActive then Exit;
   Cnt := Length(FFilteredIndices);
 
   if FContextMenuOpen then
