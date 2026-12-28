@@ -71,6 +71,8 @@
     "launchingHint": "Esperando ventana de la app...  ·  [Esc / B] Cancelar",
     "launchFailedToast": "No se pudo iniciar \"{title}\": {err}",
     "launchMissingCmdToast": "Comando o URL no configurado para \"{title}\"",
+    "waylandUinputWarn": "Wayland: /dev/uinput sin acceso — el control PWA requiere grupo input o regla udev",
+    "virtKbClipboardFallback": "Escritura directa no disponible en Wayland — texto copiado al portapapeles (Ctrl+V)",
     "reorderTileBanner": "MODO ORDENAR: [Flechas/D-Pad] Mover  ·  [Q/E o LB/RB] Mover a pestaña  ·  [Enter / (A) / R] Listo",
     "reorderTabBanner": "ORDENAR PESTAÑAS: [Izq/Der] Mover categoría  ·  [Enter / (A) / R] Listo",
     "statusGamepad": "PAD",

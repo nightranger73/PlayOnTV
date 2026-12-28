@@ -102,10 +102,12 @@ type
     FRestoreTimer: TTimer;
     FRestoreReinforceCount: Integer;
     FVirtualKeyboardOpen: Boolean;
+    FVirtKbLaunchQueued: Boolean;
     FQuickPanelOpen: Boolean;
     FQuickPanelLaunchQueued: Boolean;
     FQuickPanelAllowOverNative: Boolean;
     FKillExternalQueued: Boolean;
+    FWaylandUinputWarned: Boolean;
     FCompanionQrOpen: Boolean;
     FLastOverlayClosedTick: QWord;
     FCompanionTimer: TTimer;
@@ -228,6 +230,8 @@ type
     function IsExternalOverlayOpen: Boolean;
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
+    procedure DoOpenExtVirtKbAsync(Data: PtrInt);
+    procedure QueueOpenQuickPanel(AAllowOverNative: Boolean = False);
     procedure OpenQuickPanel(AAllowOverNative: Boolean = False);
     procedure DoOpenQuickPanelAsync(Data: PtrInt);
     procedure OpenLiveTvPlayer(const ACountryOverride: string = '';
@@ -238,6 +242,7 @@ type
     procedure PushCompanionStateSnapshot;
     procedure CompanionTimerTimer(Sender: TObject);
     procedure ExecuteCompanionCmd(const Cmd: TCompanionCmd);
+    function WaitForExternalFocusBeforeClose(const APrevWinRef: string; AMaxWaitMs: Integer = 450): Boolean;
     procedure DoKillExternalAppAsync(Data: PtrInt);
     procedure KillRunningExternalApp;
     function GetSleepTimerRemainingSec: Int64;
@@ -946,10 +951,13 @@ begin
   FRunningShellApp := False;
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
+  FVirtualKeyboardOpen := False;
+  FVirtKbLaunchQueued := False;
   FQuickPanelOpen := False;
   FQuickPanelLaunchQueued := False;
   FQuickPanelAllowOverNative := False;
   FKillExternalQueued := False;
+  FWaylandUinputWarned := False;
   FCompanionQrOpen := False;
   FLastOverlayClosedTick := 0;
   FLastCompanionSnapTick := 0;
@@ -2214,15 +2222,19 @@ begin
 
   if aAction = naVirtualKeyboard then
   begin
-    if (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp then
-      OpenExternalVirtualKeyboard;
+    if ((Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp) and
+       (not FVirtualKeyboardOpen) and (not FVirtKbLaunchQueued) then
+    begin
+      FVirtKbLaunchQueued := True;
+      Application.QueueAsyncCall(@DoOpenExtVirtKbAsync, 0);
+    end;
     Exit;
   end;
 
   if aAction = naQuickPanel then
   begin
     if (not FShowPowerOverlay) and (not FShowContextMenu) then
-      OpenQuickPanel(FInputMgr.ActiveMode = idmRemote);
+      QueueOpenQuickPanel(FInputMgr.ActiveMode = idmRemote);
     Exit;
   end;
 
@@ -2902,6 +2914,15 @@ begin
   Application.ProcessMessages;
 
   FInputMgr.SetExternalAppRunning(True, Item.InputPolicy = ipPWA);
+  {$IFNDEF WINDOWS}
+  if IsWaylandSession and (Item.InputPolicy = ipPWA) and
+     (not FWaylandUinputWarned) and (not FInputMgr.HasWaylandNativeVirtualInput) then
+  begin
+    FWaylandUinputWarned := True;
+    LogDiag('WARN', 'Wayland session without /dev/uinput write permission: gamepad/remote emulation and keyboard injection into native Wayland PWAs will be unavailable (add user to input group or udev rule for /dev/uinput).');
+    ShowToast(I18n.T('main.waylandUinputWarn'), False, 6500);
+  end;
+  {$ENDIF}
   {$IFDEF WINDOWS}
   // Allow the newly launched app to take foreground focus without flashing the desktop first.
   if HandleAllocated then
@@ -3214,7 +3235,13 @@ begin
     if IsWaylandSession then SendToBack;
     {$ENDIF}
     if Accepted and ((TypedText <> '') or SendEnter) then
-      SendTextToExternalWindow(PrevWinRef, TypedText, SendEnter)
+    begin
+      if (not SendTextToExternalWindow(PrevWinRef, TypedText, SendEnter)) and (TypedText <> '') then
+      begin
+        LogDiag('WARN', 'Virtual keyboard direct text injection failed (Wayland /dev/uinput or injector unavailable); text copied to clipboard.');
+        ShowToast(I18n.T('main.virtKbClipboardFallback'), False, 4500);
+      end;
+    end
     else
       RestoreExternalForegroundWindow(PrevWinRef);
 
@@ -3226,6 +3253,22 @@ begin
     else
       FinishExternalAppSession(True);
   end;
+end;
+
+procedure TMainForm.DoOpenExtVirtKbAsync(Data: PtrInt);
+begin
+  if Data = 0 then ;
+  FVirtKbLaunchQueued := False;
+  if FVirtualKeyboardOpen or FQuickPanelOpen then Exit;
+  OpenExternalVirtualKeyboard;
+end;
+
+procedure TMainForm.QueueOpenQuickPanel(AAllowOverNative: Boolean = False);
+begin
+  if FQuickPanelOpen or FQuickPanelLaunchQueued or IsExternalOverlayOpen then Exit;
+  FQuickPanelLaunchQueued := True;
+  FQuickPanelAllowOverNative := AAllowOverNative;
+  Application.QueueAsyncCall(@DoOpenQuickPanelAsync, 0);
 end;
 
 procedure TMainForm.DoOpenQuickPanelAsync(Data: PtrInt);
@@ -3257,7 +3300,6 @@ begin
     FQuickPanelOpen := True;
     PrevWinRef := CaptureExternalForegroundWindow;
     ProcessMonitorTimer.Enabled := False;
-    FInputMgr.PausePolling(True);
     if ExtRunning then
     begin
       ActiveTitle := Trim(FRunningItemTitle);
@@ -3267,6 +3309,7 @@ begin
       ActiveTitle := '';
     PanelRes := qprDismiss;
     try
+      // Share MainForm.FInputMgr so cec-client stays alive continuously without 1-3s restarts
       PanelRes := ShowQuickPanel(
         nil,
         True,
@@ -3275,7 +3318,10 @@ begin
         FConfig.Settings.AccentColorHex,
         FInputMgr.GamepadConnected,
         FConfig.Settings.TargetMonitorIndex,
-        FConfig.Settings.UiSoundsEnabled
+        FConfig.Settings.UiSoundsEnabled,
+        nil,
+        nil,
+        FInputMgr
       );
     finally
       if FileExists(QpSigFile) then DeleteFile(QpSigFile);
@@ -3286,21 +3332,19 @@ begin
       FQuickPanelLaunchQueued := False;
       FQuickPanelAllowOverNative := False;
       FLastOverlayClosedTick := GetTickCount64;
-      FInputMgr.PausePolling(False);
+      if ExtRunning and FRunningItemIsPWA and
+         (FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running)) then
+        FInputMgr.SetExternalAppRunning(True, True);
     end;
 
     if PanelRes = qprCloseActiveApp then
     begin
       if ExtRunning then
       begin
-        // Give Wayland/compositor a brief moment to return keyboard focus to the browser
-        // underneath after destroying the LayerShell Quick Panel before sending Ctrl+W.
+        // Wait for the compositor to return keyboard focus from the dismissed Quick Panel
+        // back to the browser underneath (up to 450 ms) so Ctrl+W / Alt+F4 never hits MainForm.
         if FRunningSharedPwa or FRunningShellApp then
-        begin
-          Application.ProcessMessages;
-          Sleep(120);
-          Application.ProcessMessages;
-        end;
+          WaitForExternalFocusBeforeClose(PrevWinRef, 450);
         KillRunningExternalApp;
       end;
       Exit;
@@ -3337,7 +3381,6 @@ begin
   begin
     if IsEmbeddedModalActive then Exit;
     FQuickPanelOpen := True;
-    FInputMgr.PausePolling(True);
     PanelRes := qprDismiss;
     try
       PanelRes := ShowQuickPanel(
@@ -3348,14 +3391,16 @@ begin
         FConfig.Settings.AccentColorHex,
         FInputMgr.GamepadConnected,
         FConfig.Settings.TargetMonitorIndex,
-        FConfig.Settings.UiSoundsEnabled
+        FConfig.Settings.UiSoundsEnabled,
+        nil,
+        nil,
+        FInputMgr
       );
     finally
       if FileExists(QpSigFile) then DeleteFile(QpSigFile);
       FQuickPanelOpen := False;
-  FQuickPanelLaunchQueued := False;
-  FQuickPanelAllowOverNative := False;
-      FInputMgr.PausePolling(False);
+      FQuickPanelLaunchQueued := False;
+      FQuickPanelAllowOverNative := False;
       ForceRepaintOwnerForm(Self);
     end;
     if PanelRes = qprOpenCompanionQR then
@@ -3981,6 +4026,31 @@ begin
   end;
 end;
 
+function TMainForm.WaitForExternalFocusBeforeClose(const APrevWinRef: string; AMaxWaitMs: Integer = 450): Boolean;
+var
+  DeadlineTick: QWord;
+begin
+  if APrevWinRef <> '' then
+    RestoreExternalForegroundWindow(APrevWinRef);
+  {$IFNDEF WINDOWS}
+  if IsWaylandSession then SendToBack;
+  {$ENDIF}
+  DeadlineTick := GetTickCount64 + QWord(AMaxWaitMs);
+  Application.ProcessMessages;
+  while Active and (WindowState <> wsMinimized) and (GetTickCount64 < DeadlineTick) do
+  begin
+    Sleep(25);
+    Application.ProcessMessages;
+  end;
+  Result := (not Active) or (WindowState = wsMinimized);
+  if Result then
+  begin
+    Sleep(60);
+    Application.ProcessMessages;
+    Result := (not Active) or (WindowState = wsMinimized);
+  end;
+end;
+
 procedure TMainForm.DoKillExternalAppAsync(Data: PtrInt);
 var
   ExtRunning: Boolean;
@@ -3988,14 +4058,15 @@ begin
   if Data = 0 then ;
   FKillExternalQueued := False;
   if FLiveTvActive then Exit;
-  Application.ProcessMessages;
-  Sleep(120);
-  Application.ProcessMessages;
+  WaitForExternalFocusBeforeClose('', 450);
   ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
   if ExtRunning then
     KillRunningExternalApp
   else if (not Active) or (WindowState = wsMinimized) then
   begin
+    {$IFNDEF WINDOWS}
+    if IsWaylandSession and CloseActiveWaylandForeignToplevel then Exit;
+    {$ENDIF}
     if not FInputMgr.InjectCloseActiveWindowCombo(True) then
       SendCloseShortcutFallback(True);
   end;
@@ -4005,7 +4076,7 @@ procedure TMainForm.KillRunningExternalApp;
 var
   SigFile, VkSigFile: string;
   {$IFNDEF WINDOWS}
-  ClosedShared: Boolean;
+  ClosedShared, UseTabClose, ShortcutSent: Boolean;
   {$ENDIF}
 begin
   SigFile := GetKillBrowserSignalFile;
@@ -4026,8 +4097,8 @@ begin
       CloseExternalWindowHandle(FTrackedExternalWnd)
     else if Assigned(FRunningProcess) and FRunningProcess.Running then
       TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine)
-    else
-      FInputMgr.InjectCloseActiveWindowCombo(FRunningSharedPwa);
+    else if (not Active) or (WindowState = wsMinimized) then
+      FInputMgr.InjectCloseActiveWindowCombo(FRunningSharedPwa and (not IsGeckoBrowserCmd(FRunningCommandLine)));
     {$ELSE}
     ClosedShared := False;
     // 1. If the launched browser/app process itself is still alive, terminate it gracefully
@@ -4037,13 +4108,28 @@ begin
       TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine);
       ClosedShared := True;
     end;
-    // 2. If Chrome/Vivaldi/Firefox handed off the --app window to an already-running browser
-    //    instance (so FRunningProcess already exited), close ONLY the active PWA window via
-    //    Ctrl+W (or Alt+F4 for non-PWA) without terminating unrelated desktop browser tabs.
+    // 2. On Wayland compositors exposing zwlr_foreign_toplevel_manager_v1 (Umbriel, Niri,
+    //    Sway, Hyprland, wlroots), send a native compositor close directly to the active
+    //    non-PlayOnTV window (works for Chromium, Firefox --kiosk, and native apps without
+    //    needing /dev/uinput, Ctrl+W, or Alt+F4!).
+    if (not ClosedShared) and IsWaylandSession then
+      ClosedShared := CloseActiveWaylandForeignToplevel;
+    // 3. Fallback on compositors without foreign-toplevel (GNOME/KDE Wayland, X11):
+    //    close ONLY the focused external window via Ctrl+W (Chromium --app) or Alt+F4
+    //    (Firefox --kiosk / non-PWA). Never inject if PlayOnTV itself holds focus!
     if not ClosedShared then
     begin
-      if not FInputMgr.InjectCloseActiveWindowCombo(FRunningSharedPwa) then
-        SendCloseShortcutFallback(FRunningSharedPwa);
+      if (not Active) or (WindowState = wsMinimized) then
+      begin
+        UseTabClose := FRunningSharedPwa and (not IsGeckoBrowserCmd(FRunningCommandLine));
+        ShortcutSent := FInputMgr.InjectCloseActiveWindowCombo(UseTabClose);
+        if not ShortcutSent then
+          ShortcutSent := SendCloseShortcutFallback(UseTabClose);
+        if not ShortcutSent then
+          LogDiag('WARN', 'Unable to close shared PWA window automatically on Wayland (no zwlr_foreign_toplevel, /dev/uinput, or compositor close tool available). Enable Isolated Profile on this tile for reliable closing.');
+      end
+      else
+        LogDiag('WARN', 'Skipped close shortcut injection because PlayOnTV has foreground focus (preventing self-close).');
     end;
     {$ENDIF}
   end

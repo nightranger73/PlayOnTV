@@ -71,6 +71,8 @@
     "launchingHint": "En attente de la fenêtre...  ·  [Échap / B] Annuler",
     "launchFailedToast": "Impossible de lancer \"{title}\" : {err}",
     "launchMissingCmdToast": "Commande ou URL non configurée pour \"{title}\"",
+    "waylandUinputWarn": "Wayland : /dev/uinput inaccessible — le contrôle PWA nécessite le groupe input ou une règle udev",
+    "virtKbClipboardFallback": "Saisie directe indisponible sur Wayland — texte copié dans le presse-papiers (Ctrl+V)",
     "reorderTileBanner": "MODE TRI : [Flèches/D-Pad] Déplacer  ·  [Q/E ou LB/RB] Changer d'onglet  ·  [Entrée / (A) / R] Terminer",
     "reorderTabBanner": "TRI DES ONGLETS : [Gauche/Droite] Déplacer catégorie  ·  [Entrée / (A) / R] Terminer",
     "statusGamepad": "PAD",

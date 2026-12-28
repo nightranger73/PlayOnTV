@@ -50,6 +50,7 @@ procedure TerminateExternalProcessTree(
 );
 
 function IsWaylandSession: Boolean;
+function IsGeckoBrowserCmd(const Browser: string): Boolean;
 {$IFNDEF WINDOWS}
 function IsX11OurProcessForeground: Boolean;
 {$ENDIF}
@@ -78,6 +79,7 @@ function IsLauncherWindowMinimized(aWinHandle: PtrUInt): Boolean;
 function IsLauncherWindowForeground(aWinHandle: PtrUInt): Boolean;
 function IsWindowHandleForeground(aWinHandle: PtrUInt): Boolean;
 procedure CloseExternalWindowHandle(aWnd: PtrUInt);
+function CloseActiveWaylandForeignToplevel: Boolean;
 function SendCloseShortcutFallback(APreferBrowserTabClose: Boolean): Boolean;
 function CaptureExternalForegroundWindow: string;
 procedure RestoreExternalForegroundWindow(const WinRef: string);
@@ -2760,6 +2762,355 @@ begin
 end;
 {$ENDIF}
 
+{$IFNDEF WINDOWS}
+type
+  PWlMessage = ^TWlMessage;
+  TWlMessage = record
+    Name: PAnsiChar;
+    Signature: PAnsiChar;
+    Types: PPointer;
+  end;
+
+  PWlInterface = ^TWlInterface;
+  TWlInterface = record
+    Name: PAnsiChar;
+    Version: LongInt;
+    MethodCount: LongInt;
+    Methods: PWlMessage;
+    EventCount: LongInt;
+    Events: PWlMessage;
+  end;
+
+  PWlArray = ^TWlArray;
+  TWlArray = record
+    Size: SizeUInt;
+    Alloc: SizeUInt;
+    Data: Pointer;
+  end;
+
+  TWlDisplayConnect = function(AName: PAnsiChar): Pointer; cdecl;
+  TWlDisplayDisconnect = procedure(ADisp: Pointer); cdecl;
+  TWlDisplayRoundtrip = function(ADisp: Pointer): LongInt; cdecl;
+  TWlProxyMarshalFlags = function(AProxy: Pointer; AOpcode: LongWord; AInterface: Pointer; AVersion: LongWord; AFlags: LongWord): Pointer; cdecl varargs;
+  TWlProxyAddListener = function(AProxy: Pointer; AImpl: Pointer; AData: Pointer): LongInt; cdecl;
+  TWlProxyDestroy = procedure(AProxy: Pointer); cdecl;
+
+  TWlRegistryGlobalProc = procedure(AData, ARegistry: Pointer; AName: LongWord; AInterface: PAnsiChar; AVersion: LongWord); cdecl;
+  TWlRegistryGlobalRemoveProc = procedure(AData, ARegistry: Pointer; AName: LongWord); cdecl;
+  TWlRegistryListener = record
+    Global: TWlRegistryGlobalProc;
+    GlobalRemove: TWlRegistryGlobalRemoveProc;
+  end;
+
+  TWlMgrToplevelProc = procedure(AData, AMgr, AHandle: Pointer); cdecl;
+  TWlMgrFinishedProc = procedure(AData, AMgr: Pointer); cdecl;
+  TWlMgrListener = record
+    Toplevel: TWlMgrToplevelProc;
+    Finished: TWlMgrFinishedProc;
+  end;
+
+  TWlHndStrProc = procedure(AData, AHandle: Pointer; AStr: PAnsiChar); cdecl;
+  TWlHndObjProc = procedure(AData, AHandle, AObj: Pointer); cdecl;
+  TWlHndStateProc = procedure(AData, AHandle: Pointer; AState: PWlArray); cdecl;
+  TWlHndVoidProc = procedure(AData, AHandle: Pointer); cdecl;
+  TWlHandleListener = record
+    Title: TWlHndStrProc;
+    AppId: TWlHndStrProc;
+    OutputEnter: TWlHndObjProc;
+    OutputLeave: TWlHndObjProc;
+    State: TWlHndStateProc;
+    Done: TWlHndVoidProc;
+    Closed: TWlHndVoidProc;
+    Parent: TWlHndObjProc;
+  end;
+
+  PToplevelEntry = ^TToplevelEntry;
+  TToplevelEntry = record
+    Handle: Pointer;
+    AppId: string;
+    Title: string;
+    Activated: Boolean;
+    Closed: Boolean;
+  end;
+
+  PForeignState = ^TForeignState;
+  TForeignState = record
+    FoundMgr: Boolean;
+    MgrName: LongWord;
+    MgrVer: LongWord;
+    FnAddListener: TWlProxyAddListener;
+    HandleListenerPtr: Pointer;
+    Count: Integer;
+    Entries: array[0..127] of TToplevelEntry;
+  end;
+
+procedure ForeignOnRegGlobal(AData, ARegistry: Pointer; AName: LongWord; AInterface: PAnsiChar; AVersion: LongWord); cdecl;
+var
+  St: PForeignState;
+begin
+  if ARegistry = nil then ;
+  St := PForeignState(AData);
+  if (St <> nil) and (AInterface <> nil) and
+     (StrComp(AInterface, 'zwlr_foreign_toplevel_manager_v1') = 0) then
+  begin
+    St^.FoundMgr := True;
+    St^.MgrName := AName;
+    if AVersion > 3 then St^.MgrVer := 3 else St^.MgrVer := AVersion;
+  end;
+end;
+
+procedure ForeignOnRegGlobalRemove(AData, ARegistry: Pointer; AName: LongWord); cdecl;
+begin
+  if (AData = nil) or (ARegistry = nil) or (AName = 0) then ;
+end;
+
+procedure ForeignOnHndTitle(AData, AHandle: Pointer; AStr: PAnsiChar); cdecl;
+begin
+  if AHandle = nil then ;
+  if (AData <> nil) and (AStr <> nil) then
+    PToplevelEntry(AData)^.Title := string(AStr);
+end;
+
+procedure ForeignOnHndAppId(AData, AHandle: Pointer; AStr: PAnsiChar); cdecl;
+begin
+  if AHandle = nil then ;
+  if (AData <> nil) and (AStr <> nil) then
+    PToplevelEntry(AData)^.AppId := string(AStr);
+end;
+
+procedure ForeignOnHndObjNoop(AData, AHandle, AObj: Pointer); cdecl;
+begin
+  if (AData = nil) or (AHandle = nil) or (AObj = nil) then ;
+end;
+
+procedure ForeignOnHndState(AData, AHandle: Pointer; AState: PWlArray); cdecl;
+var
+  Ent: PToplevelEntry;
+  Cnt, K: SizeUInt;
+  Vals: PLongWord;
+begin
+  if AHandle = nil then ;
+  Ent := PToplevelEntry(AData);
+  if (Ent = nil) or (AState = nil) then Exit;
+  Ent^.Activated := False;
+  if (AState^.Data = nil) or (AState^.Size < SizeOf(LongWord)) then Exit;
+  Cnt := AState^.Size div SizeOf(LongWord);
+  Vals := PLongWord(AState^.Data);
+  for K := 0 to Cnt - 1 do
+    if Vals[K] = 2 {ZWLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_ACTIVATED} then
+    begin
+      Ent^.Activated := True;
+      Break;
+    end;
+end;
+
+procedure ForeignOnHndDone(AData, AHandle: Pointer); cdecl;
+begin
+  if (AData = nil) or (AHandle = nil) then ;
+end;
+
+procedure ForeignOnHndClosed(AData, AHandle: Pointer); cdecl;
+begin
+  if AHandle = nil then ;
+  if AData <> nil then
+    PToplevelEntry(AData)^.Closed := True;
+end;
+
+procedure ForeignOnMgrToplevel(AData, AMgr, AHandle: Pointer); cdecl;
+var
+  St: PForeignState;
+  Idx: Integer;
+begin
+  if AMgr = nil then ;
+  St := PForeignState(AData);
+  if (St = nil) or (AHandle = nil) or (St^.Count >= Length(St^.Entries)) then Exit;
+  Idx := St^.Count;
+  Inc(St^.Count);
+  St^.Entries[Idx].Handle := AHandle;
+  St^.Entries[Idx].AppId := '';
+  St^.Entries[Idx].Title := '';
+  St^.Entries[Idx].Activated := False;
+  St^.Entries[Idx].Closed := False;
+  if Assigned(St^.FnAddListener) and (St^.HandleListenerPtr <> nil) then
+    St^.FnAddListener(AHandle, St^.HandleListenerPtr, @St^.Entries[Idx]);
+end;
+
+procedure ForeignOnMgrFinished(AData, AMgr: Pointer); cdecl;
+begin
+  if (AData = nil) or (AMgr = nil) then ;
+end;
+{$ENDIF}
+
+function CloseActiveWaylandForeignToplevel: Boolean;
+{$IFDEF WINDOWS}
+begin
+  Result := False;
+end;
+{$ELSE}
+var
+  WlLib: TLibHandle;
+  FnConnect: TWlDisplayConnect;
+  FnDisconnect: TWlDisplayDisconnect;
+  FnRoundtrip: TWlDisplayRoundtrip;
+  FnMarshalFlags: TWlProxyMarshalFlags;
+  FnAddListener: TWlProxyAddListener;
+  FnProxyDestroy: TWlProxyDestroy;
+  RegIface, Disp, Reg, Mgr: Pointer;
+  NullTypes: array[0..4] of Pointer;
+  HandleNewTypes: array[0..0] of Pointer;
+  HandleParentTypes: array[0..0] of Pointer;
+  MgrMethods: array[0..0] of TWlMessage;
+  MgrEvents: array[0..1] of TWlMessage;
+  HndMethods: array[0..9] of TWlMessage;
+  HndEvents: array[0..7] of TWlMessage;
+  MgrIface, HndIface: TWlInterface;
+  RegListener: TWlRegistryListener;
+  MgrListener: TWlMgrListener;
+  HndListener: TWlHandleListener;
+  St: TForeignState;
+  I, TargetIdx: Integer;
+  LowApp, LowTitle: string;
+begin
+  Result := False;
+  if not IsWaylandSession then Exit;
+
+  WlLib := LoadLibrary('libwayland-client.so.0');
+  if WlLib = NilHandle then Exit;
+  try
+    Pointer(FnConnect) := GetProcedureAddress(WlLib, 'wl_display_connect');
+    Pointer(FnDisconnect) := GetProcedureAddress(WlLib, 'wl_display_disconnect');
+    Pointer(FnRoundtrip) := GetProcedureAddress(WlLib, 'wl_display_roundtrip');
+    Pointer(FnMarshalFlags) := GetProcedureAddress(WlLib, 'wl_proxy_marshal_flags');
+    Pointer(FnAddListener) := GetProcedureAddress(WlLib, 'wl_proxy_add_listener');
+    Pointer(FnProxyDestroy) := GetProcedureAddress(WlLib, 'wl_proxy_destroy');
+    RegIface := GetProcedureAddress(WlLib, 'wl_registry_interface');
+    if not (Assigned(FnConnect) and Assigned(FnDisconnect) and Assigned(FnRoundtrip) and
+            Assigned(FnMarshalFlags) and Assigned(FnAddListener) and Assigned(FnProxyDestroy) and
+            (RegIface <> nil)) then
+      Exit;
+
+    FillChar(NullTypes, SizeOf(NullTypes), 0);
+    HandleNewTypes[0] := @HndIface;
+    HandleParentTypes[0] := @HndIface;
+
+    // zwlr_foreign_toplevel_handle_v1 interface (requests 0..9, events 0..7)
+    HndMethods[0].Name := 'set_maximized';    HndMethods[0].Signature := '';      HndMethods[0].Types := @NullTypes[0];
+    HndMethods[1].Name := 'unset_maximized';  HndMethods[1].Signature := '';      HndMethods[1].Types := @NullTypes[0];
+    HndMethods[2].Name := 'set_minimized';    HndMethods[2].Signature := '';      HndMethods[2].Types := @NullTypes[0];
+    HndMethods[3].Name := 'unset_minimized';  HndMethods[3].Signature := '';      HndMethods[3].Types := @NullTypes[0];
+    HndMethods[4].Name := 'activate';         HndMethods[4].Signature := 'o';     HndMethods[4].Types := @NullTypes[0];
+    HndMethods[5].Name := 'close';            HndMethods[5].Signature := '';      HndMethods[5].Types := @NullTypes[0];
+    HndMethods[6].Name := 'set_rectangle';    HndMethods[6].Signature := 'oiiii'; HndMethods[6].Types := @NullTypes[0];
+    HndMethods[7].Name := 'destroy';          HndMethods[7].Signature := '';      HndMethods[7].Types := @NullTypes[0];
+    HndMethods[8].Name := 'set_fullscreen';   HndMethods[8].Signature := '2?o';   HndMethods[8].Types := @NullTypes[0];
+    HndMethods[9].Name := 'unset_fullscreen'; HndMethods[9].Signature := '2';     HndMethods[9].Types := @NullTypes[0];
+
+    HndEvents[0].Name := 'title';        HndEvents[0].Signature := 's';   HndEvents[0].Types := @NullTypes[0];
+    HndEvents[1].Name := 'app_id';       HndEvents[1].Signature := 's';   HndEvents[1].Types := @NullTypes[0];
+    HndEvents[2].Name := 'output_enter'; HndEvents[2].Signature := 'o';   HndEvents[2].Types := @NullTypes[0];
+    HndEvents[3].Name := 'output_leave'; HndEvents[3].Signature := 'o';   HndEvents[3].Types := @NullTypes[0];
+    HndEvents[4].Name := 'state';        HndEvents[4].Signature := 'a';   HndEvents[4].Types := @NullTypes[0];
+    HndEvents[5].Name := 'done';         HndEvents[5].Signature := '';    HndEvents[5].Types := @NullTypes[0];
+    HndEvents[6].Name := 'closed';       HndEvents[6].Signature := '';    HndEvents[6].Types := @NullTypes[0];
+    HndEvents[7].Name := 'parent';       HndEvents[7].Signature := '3?o'; HndEvents[7].Types := @HandleParentTypes[0];
+
+    HndIface.Name := 'zwlr_foreign_toplevel_handle_v1';
+    HndIface.Version := 3;
+    HndIface.MethodCount := Length(HndMethods);
+    HndIface.Methods := @HndMethods[0];
+    HndIface.EventCount := Length(HndEvents);
+    HndIface.Events := @HndEvents[0];
+
+    // zwlr_foreign_toplevel_manager_v1 interface (request 0, events 0..1)
+    MgrMethods[0].Name := 'stop';     MgrMethods[0].Signature := '';  MgrMethods[0].Types := @NullTypes[0];
+    MgrEvents[0].Name := 'toplevel';  MgrEvents[0].Signature := 'n';  MgrEvents[0].Types := @HandleNewTypes[0];
+    MgrEvents[1].Name := 'finished';  MgrEvents[1].Signature := '';   MgrEvents[1].Types := @NullTypes[0];
+
+    MgrIface.Name := 'zwlr_foreign_toplevel_manager_v1';
+    MgrIface.Version := 3;
+    MgrIface.MethodCount := Length(MgrMethods);
+    MgrIface.Methods := @MgrMethods[0];
+    MgrIface.EventCount := Length(MgrEvents);
+    MgrIface.Events := @MgrEvents[0];
+
+    HndListener.Title := @ForeignOnHndTitle;
+    HndListener.AppId := @ForeignOnHndAppId;
+    HndListener.OutputEnter := @ForeignOnHndObjNoop;
+    HndListener.OutputLeave := @ForeignOnHndObjNoop;
+    HndListener.State := @ForeignOnHndState;
+    HndListener.Done := @ForeignOnHndDone;
+    HndListener.Closed := @ForeignOnHndClosed;
+    HndListener.Parent := @ForeignOnHndObjNoop;
+
+    FillChar(St, SizeOf(St), 0);
+    St.FnAddListener := FnAddListener;
+    St.HandleListenerPtr := @HndListener;
+
+    Disp := FnConnect(nil);
+    if Disp = nil then Exit;
+    try
+      Reg := FnMarshalFlags(Disp, 1 {WL_DISPLAY_GET_REGISTRY}, RegIface, 1, 0, nil);
+      if Reg = nil then Exit;
+      try
+        RegListener.Global := @ForeignOnRegGlobal;
+        RegListener.GlobalRemove := @ForeignOnRegGlobalRemove;
+        if FnAddListener(Reg, @RegListener, @St) <> 0 then Exit;
+        FnRoundtrip(Disp);
+        if (not St.FoundMgr) or (St.MgrVer = 0) then Exit;
+
+        Mgr := FnMarshalFlags(Reg, 0 {WL_REGISTRY_BIND}, @MgrIface, St.MgrVer, 0,
+          St.MgrName, MgrIface.Name, St.MgrVer, nil);
+        if Mgr = nil then Exit;
+        try
+          MgrListener.Toplevel := @ForeignOnMgrToplevel;
+          MgrListener.Finished := @ForeignOnMgrFinished;
+          if FnAddListener(Mgr, @MgrListener, @St) <> 0 then Exit;
+          // Roundtrip 1 receives toplevel handles; Roundtrip 2 receives title/app_id/state/done
+          FnRoundtrip(Disp);
+          FnRoundtrip(Disp);
+
+          TargetIdx := -1;
+          for I := 0 to St.Count - 1 do
+          begin
+            if St.Entries[I].Closed or (not St.Entries[I].Activated) then Continue;
+            LowApp := LowerCase(Trim(St.Entries[I].AppId));
+            LowTitle := LowerCase(Trim(St.Entries[I].Title));
+            if (Pos('playontv', LowApp) > 0) or (Pos('playontv', LowTitle) > 0) then Continue;
+            TargetIdx := I;
+            Break;
+          end;
+
+          if TargetIdx >= 0 then
+          begin
+            // Opcode 5 = zwlr_foreign_toplevel_handle_v1.close
+            FnMarshalFlags(St.Entries[TargetIdx].Handle, 5, nil, St.MgrVer, 0);
+            FnRoundtrip(Disp);
+            LogDiag('INFO', 'Closed active Wayland toplevel via zwlr_foreign_toplevel_manager_v1: ' +
+              St.Entries[TargetIdx].AppId + ' (' + St.Entries[TargetIdx].Title + ')');
+            Result := True;
+          end;
+
+          // Cleanly destroy all toplevel handles and stop manager before disconnecting
+          for I := 0 to St.Count - 1 do
+            if St.Entries[I].Handle <> nil then
+              FnMarshalFlags(St.Entries[I].Handle, 7 {destroy}, nil, St.MgrVer, 1 {WL_MARSHAL_FLAG_DESTROY});
+          FnMarshalFlags(Mgr, 0 {stop}, nil, St.MgrVer, 0);
+          FnRoundtrip(Disp);
+        finally
+          FnProxyDestroy(Mgr);
+        end;
+      finally
+        FnProxyDestroy(Reg);
+      end;
+    finally
+      FnDisconnect(Disp);
+    end;
+  finally
+    UnloadLibrary(WlLib);
+  end;
+end;
+{$ENDIF}
+
 function SendCloseShortcutFallback(APreferBrowserTabClose: Boolean): Boolean;
 {$IFDEF WINDOWS}
 begin
@@ -2809,6 +3160,15 @@ begin
       if RunShortcutTool('ydotool', ['key', '56:1', '62:1', '62:0', '56:0']) then Exit(True);
       if RunShortcutTool('xdotool', ['key', '--clearmodifiers', 'alt+F4']) then Exit(True);
     end;
+    // Compositor-native active-window close fallbacks when /dev/uinput & key injectors are unavailable
+    if (Trim(SysUtils.GetEnvironmentVariable('NIRI_SOCKET')) <> '') and
+       RunShortcutTool('niri', ['msg', 'action', 'close-window']) then Exit(True);
+    if (Trim(SysUtils.GetEnvironmentVariable('HYPRLAND_INSTANCE_SIGNATURE')) <> '') and
+       RunShortcutTool('hyprctl', ['dispatch', 'killactive']) then Exit(True);
+    if (Trim(SysUtils.GetEnvironmentVariable('SWAYSOCK')) <> '') and
+       RunShortcutTool('swaymsg', ['kill']) then Exit(True);
+    if (Pos('kde', LowerCase(SysUtils.GetEnvironmentVariable('XDG_CURRENT_DESKTOP'))) > 0) and
+       RunShortcutTool('kdotool', ['getactivewindow', 'windowclose']) then Exit(True);
   end
   else
   begin
@@ -2822,6 +3182,7 @@ begin
       if RunShortcutTool('xdotool', ['key', '--clearmodifiers', 'alt+F4']) then Exit(True);
       if RunShortcutTool('ydotool', ['key', '56:1', '62:1', '62:0', '56:0']) then Exit(True);
     end;
+    if RunShortcutTool('wmctrl', ['-c', ':ACTIVE:']) then Exit(True);
   end;
 end;
 {$ENDIF}

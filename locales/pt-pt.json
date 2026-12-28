@@ -71,6 +71,8 @@
     "launchingHint": "A aguardar pela janela da aplicação  ·  [Esc / B] Cancelar",
     "launchFailedToast": "Não foi possível iniciar \"{title}\": {err}",
     "launchMissingCmdToast": "O comando ou URL não está configurado para \"{title}\"",
+    "waylandUinputWarn": "Wayland: /dev/uinput inacessível — o controlo PWA requer grupo input ou regra udev",
+    "virtKbClipboardFallback": "Escrita direta indisponível em Wayland — texto copiado para a área de transferência (Ctrl+V)",
     "reorderTileBanner": "MODO DE REORDENAÇÃO: [Setas/D-Pad] Mover  ·  [Q/E ou LB/RB] Mover para o Separador  ·  [Enter / (A) / R] Concluir",
     "reorderTabBanner": "REORDENAR SEPARADORES: [Esquerda/Direita] Mover Categoria  ·  [Enter / (A) / R] Concluir",
     "statusGamepad": "PAD",

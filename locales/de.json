@@ -71,6 +71,8 @@
     "launchingHint": "Warte auf Anwendungsfenster...  ·  [Esc / B] Abbrechen",
     "launchFailedToast": "\"{title}\" konnte nicht gestartet werden: {err}",
     "launchMissingCmdToast": "Befehl oder URL fehlt für \"{title}\"",
+    "waylandUinputWarn": "Wayland: /dev/uinput nicht zugänglich — PWA-Steuerung erfordert input-Gruppe oder udev-Regel",
+    "virtKbClipboardFallback": "Direkte Eingabe unter Wayland nicht verfügbar — Text in Zwischenablage kopiert (Strg+V)",
     "reorderTileBanner": "SORTIERMODUS: [Pfeile/D-Pad] Bewegen  ·  [Q/E oder LB/RB] In Tab verschieben  ·  [Enter / (A) / R] Fertig",
     "reorderTabBanner": "TABS SORTIEREN: [Links/Rechts] Kategorie bewegen  ·  [Enter / (A) / R] Fertig",
     "statusGamepad": "PAD",

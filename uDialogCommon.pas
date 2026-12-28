@@ -22,14 +22,16 @@ function ApplyWaylandLayerShellOverlay(
   aForm: TForm;
   aAnchor: TWaylandLayerAnchor;
   aDesiredW: Integer = 0;
-  aDesiredH: Integer = 0
+  aDesiredH: Integer = 0;
+  aTargetMonitorIndex: Integer = -1
 ): Boolean;
 function IsFormUsingLayerShell(aForm: TForm): Boolean;
 function ShowExternalOverlayModal(
   aForm: TForm;
   aAnchor: TWaylandLayerAnchor;
   aDesiredW: Integer = 0;
-  aDesiredH: Integer = 0
+  aDesiredH: Integer = 0;
+  aTargetMonitorIndex: Integer = -1
 ): TModalResult;
 procedure ForceCloseActiveModal;
 procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
@@ -81,9 +83,25 @@ type
   TLsqtWindowGet = function(AWin: Pointer): Pointer; cdecl;
   TLsqtSetInt = procedure(ASelf: Pointer; AVal: LongInt); cdecl;
   TLsqtSetBool = procedure(ASelf: Pointer; AVal: ByteBool); cdecl;
+  TLsqtSetPtr = procedure(ASelf: Pointer; APtr: Pointer); cdecl;
   TLsqtSetSize = procedure(ASelf: Pointer; ASize: PLayerQtSize); cdecl;
 
+  TWlDisplayConnect = function(AName: PAnsiChar): Pointer; cdecl;
+  TWlDisplayDisconnect = procedure(ADisp: Pointer); cdecl;
+  TWlDisplayRoundtrip = function(ADisp: Pointer): LongInt; cdecl;
+  TWlProxyMarshalConstructor = function(AProxy: Pointer; AOpcode: LongWord; AInterface: Pointer; AArg0: Pointer): Pointer; cdecl;
+  TWlProxyAddListener = function(AProxy: Pointer; AImpl: Pointer; AData: Pointer): LongInt; cdecl;
+  TWlProxyDestroy = procedure(AProxy: Pointer); cdecl;
+  TWlRegistryGlobalProc = procedure(AData: Pointer; ARegistry: Pointer; AName: LongWord; AInterface: PAnsiChar; AVersion: LongWord); cdecl;
+  TWlRegistryGlobalRemoveProc = procedure(AData: Pointer; ARegistry: Pointer; AName: LongWord); cdecl;
+  TWlRegistryListener = record
+    Global: TWlRegistryGlobalProc;
+    GlobalRemove: TWlRegistryGlobalRemoveProc;
+  end;
+
 var
+  GWaylandLayerProbeDone: Boolean = False;
+  GWaylandHasLayerShell: Boolean = False;
   GLsqtLoaded: Boolean = False;
   GLsqtAvailable: Boolean = False;
   GLsqtLib: TLibHandle = NilHandle;
@@ -94,18 +112,101 @@ var
   GLsqtSetKeyboardInteractivity: TLsqtSetInt = nil;
   GLsqtSetActivateOnShow: TLsqtSetBool = nil;
   GLsqtSetWantsActiveScreen: TLsqtSetBool = nil;
+  GLsqtSetScreen: TLsqtSetPtr = nil;
   GLsqtSetDesiredSize: TLsqtSetSize = nil;
+
+procedure PlayOnTVWlRegistryGlobal(AData: Pointer; ARegistry: Pointer; AName: LongWord; AInterface: PAnsiChar; AVersion: LongWord); cdecl;
+begin
+  if (ARegistry = nil) or (AName = 0) or (AVersion = 0) then ;
+  if (AData <> nil) and (AInterface <> nil) and (StrComp(AInterface, 'zwlr_layer_shell_v1') = 0) then
+    PBoolean(AData)^ := True;
+end;
+
+procedure PlayOnTVWlRegistryGlobalRemove(AData: Pointer; ARegistry: Pointer; AName: LongWord); cdecl;
+begin
+  if (AData = nil) or (ARegistry = nil) or (AName = 0) then ;
+end;
+
+function CompositorSupportsLayerShell: Boolean;
+var
+  PlatW: WideString;
+  PlatS: string;
+  WlLib: TLibHandle;
+  FnConnect: TWlDisplayConnect;
+  FnDisconnect: TWlDisplayDisconnect;
+  FnRoundtrip: TWlDisplayRoundtrip;
+  FnMarshalCtor: TWlProxyMarshalConstructor;
+  FnAddListener: TWlProxyAddListener;
+  FnProxyDestroy: TWlProxyDestroy;
+  RegIface, Disp, Reg: Pointer;
+  Listener: TWlRegistryListener;
+  Found: Boolean;
+begin
+  if GWaylandLayerProbeDone then Exit(GWaylandHasLayerShell);
+  GWaylandLayerProbeDone := True;
+  GWaylandHasLayerShell := False;
+
+  if not IsWaylandSession then Exit(False);
+
+  // If Qt6 itself is running on XWayland (QT_QPA_PLATFORM=xcb), LayerShellQt cannot bind
+  PlatW := '';
+  QGuiApplication_platformName(@PlatW);
+  PlatS := LowerCase(Trim(UTF8Encode(PlatW)));
+  if (PlatS <> '') and (Pos('wayland', PlatS) = 0) then Exit(False);
+
+  // Query live wl_registry directly so GNOME Mutter (which lacks zwlr_layer_shell_v1 even when
+  // libLayerShellQtInterface.so.6 is installed) never triggers a false positive!
+  WlLib := LoadLibrary('libwayland-client.so.0');
+  if WlLib = NilHandle then Exit(False);
+  try
+    Pointer(FnConnect) := GetProcedureAddress(WlLib, 'wl_display_connect');
+    Pointer(FnDisconnect) := GetProcedureAddress(WlLib, 'wl_display_disconnect');
+    Pointer(FnRoundtrip) := GetProcedureAddress(WlLib, 'wl_display_roundtrip');
+    Pointer(FnMarshalCtor) := GetProcedureAddress(WlLib, 'wl_proxy_marshal_constructor');
+    Pointer(FnAddListener) := GetProcedureAddress(WlLib, 'wl_proxy_add_listener');
+    Pointer(FnProxyDestroy) := GetProcedureAddress(WlLib, 'wl_proxy_destroy');
+    RegIface := GetProcedureAddress(WlLib, 'wl_registry_interface');
+
+    if not (Assigned(FnConnect) and Assigned(FnDisconnect) and Assigned(FnRoundtrip) and
+            Assigned(FnMarshalCtor) and Assigned(FnAddListener) and Assigned(FnProxyDestroy) and
+            (RegIface <> nil)) then
+      Exit(False);
+
+    Disp := FnConnect(nil);
+    if Disp = nil then Exit(False);
+    try
+      Found := False;
+      Reg := FnMarshalCtor(Disp, 1 {WL_DISPLAY_GET_REGISTRY}, RegIface, nil);
+      if Reg <> nil then
+      begin
+        try
+          Listener.Global := @PlayOnTVWlRegistryGlobal;
+          Listener.GlobalRemove := @PlayOnTVWlRegistryGlobalRemove;
+          if FnAddListener(Reg, @Listener, @Found) = 0 then
+            FnRoundtrip(Disp);
+        finally
+          FnProxyDestroy(Reg);
+        end;
+      end;
+      GWaylandHasLayerShell := Found;
+    finally
+      FnDisconnect(Disp);
+    end;
+  finally
+    UnloadLibrary(WlLib);
+  end;
+  Result := GWaylandHasLayerShell;
+end;
 
 function EnsureLayerShellQtLoaded: Boolean;
 begin
   if GLsqtLoaded then Exit(GLsqtAvailable);
   GLsqtLoaded := True;
   GLsqtAvailable := False;
-  if not IsWaylandSession then Exit(False);
+  if not CompositorSupportsLayerShell then Exit(False);
 
+  // Load strictly SONAME .so.6 (Qt6 / Plasma 6 ABI) — never load unversioned .so symlink
   GLsqtLib := LoadLibrary('libLayerShellQtInterface.so.6');
-  if GLsqtLib = NilHandle then
-    GLsqtLib := LoadLibrary('libLayerShellQtInterface.so');
   if GLsqtLib = NilHandle then Exit(False);
 
   Pointer(GLsqtWindowGet) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window3getEP7QWindow');
@@ -115,6 +216,7 @@ begin
   Pointer(GLsqtSetKeyboardInteractivity) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window24setKeyboardInteractivityENS0_21KeyboardInteractivityE');
   Pointer(GLsqtSetActivateOnShow) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window17setActivateOnShowEb');
   Pointer(GLsqtSetWantsActiveScreen) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window26setWantsToBeOnActiveScreenEb');
+  Pointer(GLsqtSetScreen) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window9setScreenEP7QScreen');
   Pointer(GLsqtSetDesiredSize) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window14setDesiredSizeERK5QSize');
 
   GLsqtAvailable :=
@@ -131,13 +233,15 @@ function ApplyWaylandLayerShellOverlay(
   aForm: TForm;
   aAnchor: TWaylandLayerAnchor;
   aDesiredW: Integer = 0;
-  aDesiredH: Integer = 0
+  aDesiredH: Integer = 0;
+  aTargetMonitorIndex: Integer = -1
 ): Boolean;
 {$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
 var
   QtW: TQtWidget;
   W: QWidgetH;
   QWin: QWindowH;
+  TargetScr: QScreenH;
   LayerWin: Pointer;
   AnchorBits: LongInt;
   Sz: TLayerQtSize;
@@ -167,7 +271,7 @@ begin
     LayerWin := GLsqtWindowGet(Pointer(QWin));
     if LayerWin = nil then Exit;
 
-    // LayerOverlay = 3 (renders above fullscreen apps on Niri, Plasma KWin, Hyprland, Sway, wlroots)
+    // LayerOverlay = 3 (renders above fullscreen apps on Niri, Umbriel, Plasma KWin, Hyprland, Sway, wlroots)
     GLsqtSetLayer(LayerWin, 3);
     // ExclusiveZone = -1 -> never shifts or resizes fullscreen windows underneath
     GLsqtSetExclusiveZone(LayerWin, -1);
@@ -175,7 +279,19 @@ begin
     GLsqtSetKeyboardInteractivity(LayerWin, 1);
     if Assigned(GLsqtSetActivateOnShow) then
       GLsqtSetActivateOnShow(LayerWin, True);
-    if Assigned(GLsqtSetWantsActiveScreen) then
+
+    TargetScr := nil;
+    if aTargetMonitorIndex >= 0 then
+      TargetScr := QGuiApplication_screenFromNumber(aTargetMonitorIndex);
+    if TargetScr <> nil then
+    begin
+      QWindow_setScreen(QWin, TargetScr);
+      if Assigned(GLsqtSetScreen) then
+        GLsqtSetScreen(LayerWin, Pointer(TargetScr))
+      else if Assigned(GLsqtSetWantsActiveScreen) then
+        GLsqtSetWantsActiveScreen(LayerWin, False);
+    end
+    else if Assigned(GLsqtSetWantsActiveScreen) then
       GLsqtSetWantsActiveScreen(LayerWin, True);
 
     case aAnchor of
@@ -207,7 +323,7 @@ begin
 end;
 {$ELSE}
 begin
-  if (aForm = nil) or (aAnchor = wlaCenter) or (aDesiredW = 0) or (aDesiredH = 0) then ;
+  if (aForm = nil) or (aAnchor = wlaCenter) or (aDesiredW = 0) or (aDesiredH = 0) or (aTargetMonitorIndex = -1) then ;
   Result := False;
 end;
 {$ENDIF}
@@ -546,7 +662,8 @@ function ShowExternalOverlayModal(
   aForm: TForm;
   aAnchor: TWaylandLayerAnchor;
   aDesiredW: Integer = 0;
-  aDesiredH: Integer = 0
+  aDesiredH: Integer = 0;
+  aTargetMonitorIndex: Integer = -1
 ): TModalResult;
 var
   UsedLayerShell: Boolean;
@@ -554,7 +671,7 @@ var
 begin
   Result := mrCancel;
   if not Assigned(aForm) then Exit;
-  UsedLayerShell := ApplyWaylandLayerShellOverlay(aForm, aAnchor, aDesiredW, aDesiredH);
+  UsedLayerShell := ApplyWaylandLayerShellOverlay(aForm, aAnchor, aDesiredW, aDesiredH, aTargetMonitorIndex);
   PushTopLevelModal(aForm);
   PrevLayerForm := GActiveLayerShellForm;
   try

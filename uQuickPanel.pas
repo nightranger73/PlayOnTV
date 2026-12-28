@@ -44,7 +44,8 @@ function ShowQuickPanel(
   ATargetMonitorIndex: Integer = -1;
   AUiSoundsEnabled: Boolean = True;
   APictureState: PQuickPictureState = nil;
-  AOnPictureChange: TQuickPictureChangeEvent = nil
+  AOnPictureChange: TQuickPictureChangeEvent = nil;
+  ASharedInput: TInputManager = nil
 ): TQuickPanelResult;
 
 implementation
@@ -127,6 +128,9 @@ type
   private
     FPaintBox: TPaintBox;
     FInput: TInputManager;
+    FOwnsInput: Boolean;
+    FSharedAttached: Boolean;
+    FPrevSharedOnNav: TOnNavActionEvent;
     FAnimTimer: TTimer;
     FRefreshTimer: TTimer;
     FFocusTimer: TTimer;
@@ -202,9 +206,11 @@ type
     procedure ResetPictureDefaults;
     procedure SelectAudioDevice(aDevIdx: Integer);
     procedure ActivateFocusedRow;
+    procedure DetachSharedInput;
     procedure CloseWithResult(aRes: TQuickPanelResult);
 
     procedure OnShowPanel(Sender: TObject);
+    procedure OnResizePanel(Sender: TObject);
     procedure OnAnimTick(Sender: TObject);
     procedure OnRefreshTick(Sender: TObject);
     procedure OnFocusTick(Sender: TObject);
@@ -228,7 +234,8 @@ type
       ATargetMonitorIndex: Integer;
       AUiSoundsEnabled: Boolean = True;
       APictureState: PQuickPictureState = nil;
-      AOnPictureChange: TQuickPictureChangeEvent = nil
+      AOnPictureChange: TQuickPictureChangeEvent = nil;
+      ASharedInput: TInputManager = nil
     );
     destructor Destroy; override;
     property PanelResult: TQuickPanelResult read FPanelResult;
@@ -342,7 +349,8 @@ constructor TQuickPanelForm.CreatePanel(
   ATargetMonitorIndex: Integer;
   AUiSoundsEnabled: Boolean = True;
   APictureState: PQuickPictureState = nil;
-  AOnPictureChange: TQuickPictureChangeEvent = nil
+  AOnPictureChange: TQuickPictureChangeEvent = nil;
+  ASharedInput: TInputManager = nil
 );
 var
   Mon: TMonitor;
@@ -470,17 +478,39 @@ begin
   FFocusTimer.OnTimer := @OnFocusTick;
 
   OnShow := @OnShowPanel;
+  OnResize := @OnResizePanel;
   OnKeyDown := @OnKeyDownPanel;
   OnMouseWheel := @OnMouseWheelPanel;
 
-  FInput := TInputManager.Create(Self);
-  FInput.OnNavAction := @OnNavAction;
-  if FExternalMode then
-    FInput.SetInternalPlayerActive(True);
-  FInput.PausePolling(True);
+  FSharedAttached := False;
+  FPrevSharedOnNav := nil;
+  if Assigned(ASharedInput) then
+  begin
+    FInput := ASharedInput;
+    FOwnsInput := False;
+  end
+  else
+  begin
+    FInput := TInputManager.Create(Self);
+    FOwnsInput := True;
+    FInput.OnNavAction := @OnNavAction;
+    if FExternalMode then
+      FInput.SetInternalPlayerActive(True);
+    FInput.PausePolling(True);
+  end;
 
   RefreshAudioAndSystem(True);
   RebuildRows;
+end;
+
+procedure TQuickPanelForm.DetachSharedInput;
+begin
+  if (not FOwnsInput) and FSharedAttached and Assigned(FInput) then
+  begin
+    FSharedAttached := False;
+    FInput.OnNavAction := FPrevSharedOnNav;
+    FInput.SetInternalPlayerActive(False);
+  end;
 end;
 
 destructor TQuickPanelForm.Destroy;
@@ -492,7 +522,10 @@ begin
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
   if Assigned(FRefreshTimer) then FRefreshTimer.Enabled := False;
   if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
-  FreeAndNil(FInput);
+  if FOwnsInput then
+    FreeAndNil(FInput)
+  else
+    DetachSharedInput;
   inherited Destroy;
 end;
 
@@ -774,7 +807,12 @@ begin
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
   if Assigned(FRefreshTimer) then FRefreshTimer.Enabled := False;
   if Assigned(FFocusTimer) then FFocusTimer.Enabled := False;
-  if Assigned(FInput) then FInput.PausePolling(True);
+  if FOwnsInput then
+  begin
+    if Assigned(FInput) then FInput.PausePolling(True);
+  end
+  else
+    DetachSharedInput;
   if aRes = qprDismiss then
     ModalResult := mrCancel
   else
@@ -808,7 +846,7 @@ begin
   end;
 
   FSlideStartTick := GetTickCount64;
-  FSlideOffsetPx := ClientWidth;
+  FSlideOffsetPx := Max(ClientWidth, Width);
   FAnimTimer.Enabled := True;
   FRefreshTimer.Enabled := True;
 
@@ -833,8 +871,30 @@ begin
   else
     ActivateModalOverlayForm(Self);
 
-  FInput.PausePolling(False);
+  if FOwnsInput then
+  begin
+    if Assigned(FInput) then FInput.PausePolling(False);
+  end
+  else if Assigned(FInput) and (not FSharedAttached) then
+  begin
+    // Reuse MainForm's live TInputManager (zero cec-client restart / zero /dev/cec0 contention!)
+    FPrevSharedOnNav := FInput.OnNavAction;
+    FInput.OnNavAction := @OnNavAction;
+    FInput.SetInternalPlayerActive(True);
+    FInput.PausePolling(False);
+    FSharedAttached := True;
+  end;
   FPaintBox.Invalidate;
+end;
+
+procedure TQuickPanelForm.OnResizePanel(Sender: TObject);
+begin
+  if Sender = nil then ;
+  // Adapt cleanly once Wayland zwlr_layer_surface_v1.configure assigns real monitor height
+  if FSlideOffsetPx > ClientWidth then
+    FSlideOffsetPx := ClientWidth;
+  if Assigned(FPaintBox) then
+    FPaintBox.Invalidate;
 end;
 
 procedure TQuickPanelForm.OnAnimTick(Sender: TObject);
@@ -858,11 +918,16 @@ begin
 end;
 
 procedure TQuickPanelForm.OnRefreshTick(Sender: TObject);
+var
+  PrevDevCnt: Integer;
 begin
   if FClosing then Exit;
   if Assigned(FRefreshTimer) and (FRefreshTimer.Interval < 2000) then
     FRefreshTimer.Interval := 2000;
-  RefreshAudioAndSystem(False);
+  PrevDevCnt := Length(FAudioDevices);
+  RefreshAudioAndSystem(True);
+  if Length(FAudioDevices) <> PrevDevCnt then
+    RebuildRows;
   if (FStatusMsg <> '') and (GetTickCount64 >= FStatusExpireTick) then
     FStatusMsg := '';
   FPaintBox.Invalidate;
@@ -2008,7 +2073,8 @@ function ShowQuickPanel(
   ATargetMonitorIndex: Integer = -1;
   AUiSoundsEnabled: Boolean = True;
   APictureState: PQuickPictureState = nil;
-  AOnPictureChange: TQuickPictureChangeEvent = nil
+  AOnPictureChange: TQuickPictureChangeEvent = nil;
+  ASharedInput: TInputManager = nil
 ): TQuickPanelResult;
 var
   Panel: TQuickPanelForm;
@@ -2024,11 +2090,12 @@ begin
     ATargetMonitorIndex,
     AUiSoundsEnabled,
     APictureState,
-    AOnPictureChange
+    AOnPictureChange,
+    ASharedInput
   );
   try
     if AExternalMode then
-      ShowExternalOverlayModal(Panel, wlaRightFullHeight, Panel.Width, 0)
+      ShowExternalOverlayModal(Panel, wlaRightFullHeight, Panel.Width, 0, Panel.FTargetMonitorIndex)
     else
       ShowModalOverOwner(AOwner, Panel, True);
     Result := Panel.PanelResult;

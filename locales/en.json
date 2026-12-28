@@ -71,6 +71,8 @@
     "launchingHint": "Waiting for application window  ·  [Esc / B] Cancel",
     "launchFailedToast": "Could not launch \"{title}\": {err}",
     "launchMissingCmdToast": "Command or URL is not configured for \"{title}\"",
+    "waylandUinputWarn": "Wayland: /dev/uinput not accessible — PWA mouse/remote control requires input group or udev rule",
+    "virtKbClipboardFallback": "Direct typing unavailable on Wayland — text copied to clipboard (Ctrl+V)",
     "reorderTileBanner": "REORDER MODE: [Arrows/D-Pad] Move  ·  [Q/E or LB/RB] Move to Tab  ·  [Enter / (A) / R] Done",
     "reorderTabBanner": "REORDER TABS: [Left/Right] Move Category  ·  [Enter / (A) / R] Done",
     "statusGamepad": "PAD",

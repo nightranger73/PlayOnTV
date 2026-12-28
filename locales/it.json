@@ -71,6 +71,8 @@
     "launchingHint": "In attesa della finestra...  ·  [Esc / B] Annulla",
     "launchFailedToast": "Impossibile avviare \"{title}\": {err}",
     "launchMissingCmdToast": "Comando o URL non configurato per \"{title}\"",
+    "waylandUinputWarn": "Wayland: /dev/uinput non accessibile — il controllo PWA richiede gruppo input o regola udev",
+    "virtKbClipboardFallback": "Digitazione diretta non disponibile su Wayland — testo copiato negli appunti (Ctrl+V)",
     "reorderTileBanner": "MODALITÀ RIORDINO: [Frecce/D-Pad] Sposta  ·  [Q/E o LB/RB] Cambia scheda  ·  [Invio / (A) / R] Fine",
     "reorderTabBanner": "RIORDINO SCHEDE: [Sinistra/Destra] Sposta categoria  ·  [Invio / (A) / R] Fine",
     "statusGamepad": "PAD",

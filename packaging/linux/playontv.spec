@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.4.5.2}
+%{!?pkg_version: %define pkg_version 1.5.0}
 
 Name:           playontv
 Version:        %{pkg_version}
@@ -78,6 +78,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Mon Dec 28 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.5.0-1
+- PlayOnTV 1.5.0: Native Wayland Layer Shell (zwlr_layer_shell_v1) overlays & foreign-toplevel close (zwlr_foreign_toplevel_manager_v1), shared TInputManager eliminating HDMI-CEC restarts, Web Companion background routing fix, Live TV IPC/mpv reliability (--vo=gpu, --fs-screen-name, --deinterlace=auto, lavf reconnect, ao-reload, SVG/WebP logos, XDG_RUNTIME_DIR, fc-match font, aspect-ratio logo alignment), and Linux IR/Wayland uinput diagnostics
+
 * Mon Dec 28 2026 PlayOnTV Maintainers <playontv@users.noreply.github.com> - 1.4.5.2-1
 - PlayOnTV 1.4.5.2: Fix Web Companion Quick Panel toggle & gamepad B handling over Live TV, fixed 1.5x1.5 uniform tiles in Favorites & Recent (Bento/Side Rail), and fix mpv Wayland Vulkan wp_color_manager_v1 crash (--gpu-api=opengl)
 

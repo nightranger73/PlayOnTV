@@ -178,6 +178,7 @@ type
     procedure InjectMouseWheel(DeltaSteps: LongInt);
     procedure InjectVirtualKey(KeySlot: Integer; IsDown: Boolean);
     function InjectCloseActiveWindowCombo(APreferBrowserTabClose: Boolean): Boolean;
+    function HasWaylandNativeVirtualInput: Boolean;
     property ActiveMode: TInputDeviceMode read FActiveMode;
     property InputsSuspended: Boolean read FInputsSuspended;
     property ExternalAppRunning: Boolean read FExternalAppRunning;
@@ -1549,6 +1550,18 @@ begin
   end;
 end;
 {$ENDIF}
+
+function TInputManager.HasWaylandNativeVirtualInput: Boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := True;
+  {$ELSE}
+  if not IsLinuxWaylandEnv then
+    Exit(True);
+  EnsureLinuxVirtualInput;
+  Result := (FUInputFD >= 0);
+  {$ENDIF}
+end;
 
 procedure TInputManager.ReleaseAllEmulatedInputs;
 var
