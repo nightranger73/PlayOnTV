@@ -103,6 +103,8 @@ type
     FRestoreReinforceCount: Integer;
     FVirtualKeyboardOpen: Boolean;
     FQuickPanelOpen: Boolean;
+    FQuickPanelLaunchQueued: Boolean;
+    FQuickPanelAllowOverNative: Boolean;
     FCompanionQrOpen: Boolean;
     FCompanionTimer: TTimer;
     FLastCompanionSnapTick: QWord;
@@ -225,6 +227,7 @@ type
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
     procedure OpenQuickPanel(AAllowOverNative: Boolean = False);
+    procedure DoOpenQuickPanelAsync(Data: PtrInt);
     procedure OpenLiveTvPlayer(const ACountryOverride: string = '';
       const AProviderOverride: string = ''; const ACustomPlaylistOverride: string = '');
     procedure DoOpenLiveTvAsync(Data: PtrInt);
@@ -941,6 +944,8 @@ begin
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
   FQuickPanelOpen := False;
+  FQuickPanelLaunchQueued := False;
+  FQuickPanelAllowOverNative := False;
   FCompanionQrOpen := False;
   FLastCompanionSnapTick := 0;
   FPendingMinimize := False;
@@ -3216,9 +3221,17 @@ begin
   end;
 end;
 
+procedure TMainForm.DoOpenQuickPanelAsync(Data: PtrInt);
+begin
+  if Data = 0 then ;
+  FQuickPanelLaunchQueued := False;
+  if FQuickPanelOpen then Exit;
+  OpenQuickPanel(FQuickPanelAllowOverNative);
+end;
+
 procedure TMainForm.OpenQuickPanel(AAllowOverNative: Boolean = False);
 var
-  ExtRunning: Boolean;
+  ExtRunning, UseExternalOverlay: Boolean;
   PrevWinRef, QpSigFile, ActiveTitle: string;
   PanelRes: TQuickPanelResult;
 begin
@@ -3231,14 +3244,20 @@ begin
   if ExtRunning and (not FRunningItemIsPWA) and (not AAllowOverNative) then
     Exit;
 
-  if ExtRunning then
+  UseExternalOverlay := ExtRunning or (not Active) or (WindowState = wsMinimized);
+  if UseExternalOverlay then
   begin
     FQuickPanelOpen := True;
     PrevWinRef := CaptureExternalForegroundWindow;
     ProcessMonitorTimer.Enabled := False;
     FInputMgr.PausePolling(True);
-    ActiveTitle := Trim(FRunningItemTitle);
-    if ActiveTitle = '' then ActiveTitle := I18n.T('quickPanel.activePwaFallback');
+    if ExtRunning then
+    begin
+      ActiveTitle := Trim(FRunningItemTitle);
+      if ActiveTitle = '' then ActiveTitle := I18n.T('quickPanel.activePwaFallback');
+    end
+    else
+      ActiveTitle := '';
     PanelRes := qprDismiss;
     try
       PanelRes := ShowQuickPanel(
@@ -3257,12 +3276,14 @@ begin
       if IsWaylandSession then SendToBack;
       {$ENDIF}
       FQuickPanelOpen := False;
+      FQuickPanelLaunchQueued := False;
+      FQuickPanelAllowOverNative := False;
       FInputMgr.PausePolling(False);
     end;
 
     if PanelRes = qprCloseActiveApp then
     begin
-      KillRunningExternalApp;
+      if ExtRunning then KillRunningExternalApp;
       Exit;
     end;
 
@@ -3274,8 +3295,10 @@ begin
         RestoreExternalForegroundWindow(PrevWinRef);
         ProcessMonitorTimer.Enabled := True;
       end
-      else
-        FinishExternalAppSession(True);
+      else if ExtRunning then
+        FinishExternalAppSession(True)
+      else if PrevWinRef <> '' then
+        RestoreExternalForegroundWindow(PrevWinRef);
       Exit;
     end;
 
@@ -3286,8 +3309,10 @@ begin
       if PanelRes = qprOpenVirtualKeyboard then
         OpenExternalVirtualKeyboard;
     end
-    else
-      FinishExternalAppSession(True);
+    else if ExtRunning then
+      FinishExternalAppSession(True)
+    else if PrevWinRef <> '' then
+      RestoreExternalForegroundWindow(PrevWinRef);
   end
   else
   begin
@@ -3309,6 +3334,8 @@ begin
     finally
       if FileExists(QpSigFile) then DeleteFile(QpSigFile);
       FQuickPanelOpen := False;
+  FQuickPanelLaunchQueued := False;
+  FQuickPanelAllowOverNative := False;
       FInputMgr.PausePolling(False);
       ForceRepaintOwnerForm(Self);
     end;
@@ -3582,6 +3609,26 @@ begin
       end;
     ccNav:
       begin
+        // Dedicated toggle for Quick Panel from Web Companion:
+        // if already open -> close immediately; never allow stacking 2, 3, 4 panels!
+        if (Cmd.StrVal1 = 'quickPanel') and (not FLiveTvActive) then
+        begin
+          if FQuickPanelOpen then
+          begin
+            ForceCloseActiveModal;
+            Exit;
+          end;
+          if ModalActive then
+          begin
+            DispatchKeyToActiveModal(VK_F9);
+            Exit;
+          end;
+          if FQuickPanelLaunchQueued then Exit;
+          FQuickPanelLaunchQueued := True;
+          FQuickPanelAllowOverNative := True;
+          Application.QueueAsyncCall(@DoOpenQuickPanelAsync, 0);
+          Exit;
+        end;
         if ModalActive then
         begin
           ModalKey := 0;
@@ -3627,11 +3674,6 @@ begin
         if Cmd.StrVal1 = 'killExternalApp' then
         begin
           if ExtRunning then KillRunningExternalApp;
-          Exit;
-        end;
-        if Cmd.StrVal1 = 'quickPanel' then
-        begin
-          OpenQuickPanel(True);
           Exit;
         end;
         // Inject virtual navigation keys to ANY active external app (PWAs, Kodi, VLC, games, etc.)

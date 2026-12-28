@@ -133,6 +133,7 @@ type
     FFocusAttempts: Integer;
 
     FExternalMode: Boolean;
+    FUsingLayerShell: Boolean;
     FActiveAppTitle: string;
     FHasActiveApp: Boolean;
     FClockFormat24h: Boolean;
@@ -357,6 +358,7 @@ begin
   AutoSize := False;
 
   FExternalMode := AExternalMode;
+  FUsingLayerShell := False;
   FActiveAppTitle := Trim(AActiveAppTitle);
   FHasActiveApp := FExternalMode and (FActiveAppTitle <> '');
   FClockFormat24h := AClockFormat24h;
@@ -777,13 +779,15 @@ begin
     ModalResult := mrCancel
   else
     ModalResult := mrOk;
+  if Visible then
+    Hide;
 end;
 
 procedure TQuickPanelForm.OnShowPanel(Sender: TObject);
 var
   TargetW, TargetH: Integer;
 begin
-  if FExternalMode then
+  if FExternalMode and (not FUsingLayerShell) then
   begin
     TargetW := FTargetBounds.Right - FTargetBounds.Left;
     TargetH := FTargetBounds.Bottom - FTargetBounds.Top;
@@ -808,17 +812,20 @@ begin
 
   if FExternalMode then
   begin
-    BringToFront;
-    if HandleAllocated then
-      ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
-    else
-      ForceOverlayWindowToForeground(0, True, Caption);
-    {$IFDEF WINDOWS}
-    if HandleAllocated then
-      SetWinTaskbarFullscreen(Handle, True);
-    {$ENDIF}
-    FFocusAttempts := 5;
-    FFocusTimer.Enabled := True;
+    if not FUsingLayerShell then
+    begin
+      BringToFront;
+      if HandleAllocated then
+        ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
+      else
+        ForceOverlayWindowToForeground(0, True, Caption);
+      {$IFDEF WINDOWS}
+      if HandleAllocated then
+        SetWinTaskbarFullscreen(Handle, True);
+      {$ENDIF}
+      FFocusAttempts := 5;
+      FFocusTimer.Enabled := True;
+    end;
     if CanFocus then SetFocus;
   end
   else
@@ -2020,12 +2027,8 @@ begin
   try
     if AExternalMode then
     begin
-      PushTopLevelModal(Panel);
-      try
-        Panel.ShowModal;
-      finally
-        PopTopLevelModal(Panel);
-      end;
+      Panel.FUsingLayerShell := IsWaylandSession;
+      ShowExternalOverlayModal(Panel, wlaRightFullHeight, Panel.Width, 0);
     end
     else
       ShowModalOverOwner(AOwner, Panel, True);

@@ -146,7 +146,26 @@ Enable **Suspend PC when display turns off** in **Settings [S] → System & Upda
   2. **Disable Quick Start / Fast Boot / Standby+** in your TV's power settings so the TV fully drops HDMI HPD when powered off.
 
 ### LAN Companion Web (Smartphone / PC Remote, Keyboard & Quick Editor)
-Enable **Enable Web Companion (LAN)** in **Settings [S] → System & Updates** (disabled by default for security) and open **Companion QR Code & Port** (or **Quick Menu [O / F9] → Companion Web QR**) to scan the QR Code, view or change your Companion password, and connect any smartphone or PC on the same local network (devices that sign in with the password stay trusted automatically).
+Enable **Enable Web Companion (LAN)** in **Settings [S] → System & Updates** (disabled by default for security) and open **Companion QR Code & Port** (or **Quick Menu [O / F9] → Companion Web QR**) to scan the QR Code, view or change your Companion password, and connect any smartphone or PC on the same local network (devices that sign in with the password stay trusted automatically). You can also add the Companion web page to your smartphone's home screen with the PlayOnTV icon.
+
+#### Opening the Firewall Port on Linux (default TCP `8765`)
+Web Companion listens on TCP port **`8765`** by default (configurable in **Settings [S] → System & Updates**). If your Linux firewall blocks incoming LAN connections, allow TCP `8765` (replace `8765` if you chose a custom port):
+- **UFW** *(Ubuntu, Debian, Linux Mint, Arch with UFW)*:
+  ```bash
+  sudo ufw allow 8765/tcp
+  ```
+  *(To restrict access to your local LAN subnet only, e.g. `192.168.1.0/24`: `sudo ufw allow from 192.168.1.0/24 to any port 8765 proto tcp`.)*
+- **firewalld** *(Fedora, openSUSE, Arch KDE, EndeavourOS, CachyOS)*:
+  ```bash
+  sudo firewall-cmd --add-port=8765/tcp --permanent
+  sudo firewall-cmd --reload
+  ```
+- **nftables** *(minimal Arch / Debian setups using `/etc/nftables.conf`)*:
+  ```bash
+  sudo nft add rule inet filter input tcp dport 8765 accept
+  ```
+  *(Add `tcp dport 8765 accept` inside your `input` chain in `/etc/nftables.conf` and reload `nftables.service` to make it permanent.)*
+- **Windows**: Allow `PlayOnTV.exe` on **Private networks** when Windows Defender Firewall prompts on first enable (or add an inbound TCP rule for port `8765`).
 
 ## Disclosure
 - This app has been developed with large use of AI. The code has been reviewed and tested because I use this app daily on my main TV to watch IPTV Channels, movies streaming, Gaming and web apps for guitar playing (backtracks, chordify, etc).
@@ -156,7 +175,7 @@ PlayOnTV is built with **Lazarus / Free Pascal**:
 - **Windows**: `lazbuild --build-mode=Release PlayOnTV.lpi` (place `mpv.exe` in `mpv\mpv.exe` next to `PlayOnTV.exe` or on `PATH` for built-in Live TV — bundled automatically in official GitHub Release installers; optional Pulse-Eight `libCEC` for HDMI-CEC).
 - **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release PlayOnTV.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`, and `mpv` for Live TV).
 - **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release PlayOnTV.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`, and `mpv` for Live TV).
-- **Optional Linux Tools**: `mpv` (built-in Live TV / IPTV player), `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input, `wireplumber` / `pulseaudio-utils` / `alsa-utils` (Quick Menu audio control & UI sounds), and `tar` (full backups).
+- **Optional Linux Tools**: `mpv` (built-in Live TV / IPTV player), `layer-shell-qt` (Qt6 native Wayland Layer Shell overlay positioning over PWAs on Niri, Plasma, Hyprland, Sway), `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input, `wireplumber` / `pulseaudio-utils` / `alsa-utils` (Quick Menu audio control & UI sounds), and `tar` (full backups).
 
 ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
 PlayOnTV compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.

@@ -22,6 +22,7 @@ optdepends=(
   'xdotool: Virtual Keyboard text injection into browsers on X11'
   'wtype: Virtual Keyboard text injection into browsers on Wayland (Sway/Hyprland)'
   'ydotool: Virtual Keyboard text injection on Wayland GNOME/KDE'
+  'layer-shell-qt: native Wayland overlay positioning for Quick Menu & Virtual Keyboard over PWAs (Niri, Plasma, Hyprland, Sway)'
 )
 provides=("${_pkgname}")
 conflicts=("${_pkgname}")

@@ -13,8 +13,24 @@ uses
   Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType, Clipbrd,
   uTypes, uInputManager, uI18n, uSystemPower, uUiAudio;
 
+type
+  TWaylandLayerAnchor = (wlaCenter, wlaRightFullHeight, wlaBottomCenter);
+
 procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 procedure ActivateModalOverlayForm(aForm: TForm);
+function ApplyWaylandLayerShellOverlay(
+  aForm: TForm;
+  aAnchor: TWaylandLayerAnchor;
+  aDesiredW: Integer = 0;
+  aDesiredH: Integer = 0
+): Boolean;
+function ShowExternalOverlayModal(
+  aForm: TForm;
+  aAnchor: TWaylandLayerAnchor;
+  aDesiredW: Integer = 0;
+  aDesiredH: Integer = 0
+): TModalResult;
+procedure ForceCloseActiveModal;
 procedure ForceRepaintOwnerForm(aOwnerForm: TForm);
 function IsEmbeddedModalActive: Boolean;
 procedure PushTopLevelModal(aForm: TForm);
@@ -45,8 +61,151 @@ function ShowExternalBrowserKeyboardDialog(
 
 implementation
 
+{$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
+uses
+  dynlibs, qt6, qtwidgets;
+{$ENDIF}
+
 {$IFDEF WINDOWS}
 function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'user32.dll' name 'SetForegroundWindow';
+{$ENDIF}
+
+{$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
+type
+  TLayerQtSize = record
+    W: LongInt;
+    H: LongInt;
+  end;
+  TLsqtWindowGet = function(AWin: Pointer): Pointer; cdecl;
+  TLsqtSetInt = procedure(ASelf: Pointer; AVal: LongInt); cdecl;
+  TLsqtSetBool = procedure(ASelf: Pointer; AVal: ByteBool); cdecl;
+  TLsqtSetSize = procedure(ASelf: Pointer; const ASize: TLayerQtSize); cdecl;
+
+var
+  GLsqtLoaded: Boolean = False;
+  GLsqtAvailable: Boolean = False;
+  GLsqtLib: TLibHandle = NilHandle;
+  GLsqtWindowGet: TLsqtWindowGet = nil;
+  GLsqtSetLayer: TLsqtSetInt = nil;
+  GLsqtSetAnchors: TLsqtSetInt = nil;
+  GLsqtSetExclusiveZone: TLsqtSetInt = nil;
+  GLsqtSetKeyboardInteractivity: TLsqtSetInt = nil;
+  GLsqtSetActivateOnShow: TLsqtSetBool = nil;
+  GLsqtSetWantsActiveScreen: TLsqtSetBool = nil;
+  GLsqtSetDesiredSize: TLsqtSetSize = nil;
+
+function EnsureLayerShellQtLoaded: Boolean;
+begin
+  if GLsqtLoaded then Exit(GLsqtAvailable);
+  GLsqtLoaded := True;
+  GLsqtAvailable := False;
+  if not IsWaylandSession then Exit(False);
+
+  GLsqtLib := LoadLibrary('libLayerShellQtInterface.so.6');
+  if GLsqtLib = NilHandle then
+    GLsqtLib := LoadLibrary('libLayerShellQtInterface.so');
+  if GLsqtLib = NilHandle then Exit(False);
+
+  Pointer(GLsqtWindowGet) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window3getEP7QWindow');
+  Pointer(GLsqtSetLayer) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window8setLayerENS0_5LayerE');
+  Pointer(GLsqtSetAnchors) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window10setAnchorsE6QFlagsINS0_6AnchorEE');
+  Pointer(GLsqtSetExclusiveZone) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window16setExclusiveZoneEi');
+  Pointer(GLsqtSetKeyboardInteractivity) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window24setKeyboardInteractivityENS0_21KeyboardInteractivityE');
+  Pointer(GLsqtSetActivateOnShow) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window17setActivateOnShowEb');
+  Pointer(GLsqtSetWantsActiveScreen) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window26setWantsToBeOnActiveScreenEb');
+  Pointer(GLsqtSetDesiredSize) := GetProcedureAddress(GLsqtLib, '_ZN12LayerShellQt6Window14setDesiredSizeERK5QSize');
+
+  GLsqtAvailable :=
+    Assigned(GLsqtWindowGet) and
+    Assigned(GLsqtSetLayer) and
+    Assigned(GLsqtSetAnchors) and
+    Assigned(GLsqtSetExclusiveZone) and
+    Assigned(GLsqtSetKeyboardInteractivity);
+  Result := GLsqtAvailable;
+end;
+{$ENDIF}
+
+function ApplyWaylandLayerShellOverlay(
+  aForm: TForm;
+  aAnchor: TWaylandLayerAnchor;
+  aDesiredW: Integer = 0;
+  aDesiredH: Integer = 0
+): Boolean;
+{$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
+var
+  QtW: TQtWidget;
+  W: QWidgetH;
+  QWin: QWindowH;
+  LayerWin: Pointer;
+  AnchorBits: LongInt;
+  Sz: TLayerQtSize;
+begin
+  Result := False;
+  if (aForm = nil) or (not IsWaylandSession) then Exit;
+  if not EnsureLayerShellQtLoaded then Exit;
+  try
+    // Must stay fsNormal so LCL-Qt6 ShowHide never calls setWindowFlags(QtWindowStaysOnTopHint),
+    // which would recreate the QWindow and discard the LayerShellQt surface!
+    aForm.FormStyle := fsNormal;
+    aForm.PopupMode := pmNone;
+    aForm.PopupParent := nil;
+    aForm.HandleNeeded;
+    if not aForm.HandleAllocated then Exit;
+    QtW := TQtWidget(aForm.Handle);
+    if (QtW = nil) or (QtW.Widget = nil) then Exit;
+    W := QtW.Widget;
+    QWin := QWidget_windowHandle(W);
+    if QWin = nil then
+    begin
+      QWidget_winId(W);
+      QWin := QWidget_windowHandle(W);
+    end;
+    if QWin = nil then Exit;
+
+    LayerWin := GLsqtWindowGet(Pointer(QWin));
+    if LayerWin = nil then Exit;
+
+    // LayerOverlay = 3 (renders above fullscreen apps on Niri, Plasma KWin, Hyprland, Sway, wlroots)
+    GLsqtSetLayer(LayerWin, 3);
+    // ExclusiveZone = -1 -> never shifts or resizes fullscreen windows underneath
+    GLsqtSetExclusiveZone(LayerWin, -1);
+    // KeyboardInteractivityExclusive = 1 -> receives keyboard/remote focus while overlay is open
+    GLsqtSetKeyboardInteractivity(LayerWin, 1);
+    if Assigned(GLsqtSetActivateOnShow) then
+      GLsqtSetActivateOnShow(LayerWin, True);
+    if Assigned(GLsqtSetWantsActiveScreen) then
+      GLsqtSetWantsActiveScreen(LayerWin, True);
+
+    case aAnchor of
+      wlaRightFullHeight:
+        AnchorBits := 1 or 2 or 8; // Top | Bottom | Right
+      wlaBottomCenter:
+        AnchorBits := 2;           // Bottom
+    else
+      AnchorBits := 0;             // Center
+    end;
+    GLsqtSetAnchors(LayerWin, AnchorBits);
+
+    if Assigned(GLsqtSetDesiredSize) and ((aDesiredW > 0) or (aDesiredH > 0)) then
+    begin
+      Sz.W := aDesiredW;
+      if aAnchor = wlaRightFullHeight then
+        Sz.H := 0 // Protocol requirement when anchored to both Top and Bottom: compositor fills monitor height
+      else
+        Sz.H := aDesiredH;
+      GLsqtSetDesiredSize(LayerWin, Sz);
+    end;
+
+    Result := True;
+  except
+    Result := False;
+  end;
+end;
+{$ELSE}
+begin
+  if (aForm = nil) or (aAnchor = wlaCenter) or (aDesiredW = 0) or (aDesiredH = 0) then ;
+  Result := False;
+end;
 {$ENDIF}
 
 // Configures a 10-foot modal overlay so it stays cleanly above fullscreen PlayOnTV
@@ -368,6 +527,68 @@ begin
     if Assigned(Target.OnKeyDown) then
       Target.OnKeyDown(Target, K, aShift);
     Exit(True);
+  end;
+end;
+
+function ShowExternalOverlayModal(
+  aForm: TForm;
+  aAnchor: TWaylandLayerAnchor;
+  aDesiredW: Integer = 0;
+  aDesiredH: Integer = 0
+): TModalResult;
+var
+  UsedLayerShell: Boolean;
+begin
+  Result := mrCancel;
+  if not Assigned(aForm) then Exit;
+  UsedLayerShell := ApplyWaylandLayerShellOverlay(aForm, aAnchor, aDesiredW, aDesiredH);
+  PushTopLevelModal(aForm);
+  try
+    if UsedLayerShell then
+    begin
+      // IMPORTANT: Never call LCL ShowModal on a LayerShellQt6 window!
+      // LCL-Qt6 TQtWSCustomForm.ShowHide runs QWidget_setParent(..., ActiveWin) when fsModal is set,
+      // which destroys the QWindow, drops LayerShellQt, and reparents the overlay onto MainForm!
+      aForm.ModalResult := mrNone;
+      aForm.Show;
+      while (aForm.ModalResult = mrNone) and aForm.Visible and (not Application.Terminated) do
+        Application.HandleMessage;
+      Result := aForm.ModalResult;
+      if aForm.Visible then aForm.Hide;
+    end
+    else
+      Result := aForm.ShowModal;
+  finally
+    PopTopLevelModal(aForm);
+  end;
+end;
+
+procedure ForceCloseActiveModal;
+var
+  Target: TForm;
+begin
+  if Assigned(GActiveEmbeddedBridge) and Assigned(GActiveEmbeddedBridge.FChild) then
+  begin
+    DispatchKeyToActiveModal(VK_F9);
+    if Assigned(GActiveEmbeddedBridge) and Assigned(GActiveEmbeddedBridge.FChild) then
+    begin
+      if GActiveEmbeddedBridge.FChild.ModalResult = mrNone then
+        GActiveEmbeddedBridge.FChild.ModalResult := mrCancel;
+      GActiveEmbeddedBridge.FChild.Hide;
+    end;
+    Exit;
+  end;
+  Target := GetActiveTopLevelModal;
+  if Assigned(Target) then
+  begin
+    DispatchKeyToActiveModal(VK_F9);
+    if not (csDestroying in Target.ComponentState) then
+    begin
+      if Target.ModalResult = mrNone then
+        Target.ModalResult := mrCancel;
+      if Target.Visible then
+        Target.Hide;
+    end;
   end;
 end;
 
@@ -1790,16 +2011,14 @@ var
 begin
   SendEnterAfter := False;
   KB := TVirtualKeyboardForm.CreateKB(AOwner, I18n.T('keyboard.browserPrompt'), TextValue, True);
-  PushTopLevelModal(KB);
   try
-    Result := KB.ShowModal = mrOk;
+    Result := ShowExternalOverlayModal(KB, wlaBottomCenter, KB.Width, KB.Height) = mrOk;
     if Result then
     begin
       TextValue := KB.ResultText;
       SendEnterAfter := KB.SendEnterAfter;
     end;
   finally
-    PopTopLevelModal(KB);
     KB.Free;
   end;
 end;

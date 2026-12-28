@@ -3961,14 +3961,7 @@ begin
   Dlg := TCompanionQRDialog.CreateDialog(AOwner, AAccentHex, AExternalMode);
   try
     if AExternalMode then
-    begin
-      PushTopLevelModal(Dlg);
-      try
-        Dlg.ShowModal;
-      finally
-        PopTopLevelModal(Dlg);
-      end;
-    end
+      ShowExternalOverlayModal(Dlg, wlaCenter, Dlg.Width, Dlg.Height)
     else
       ShowModalOverOwner(AOwner, Dlg);
     Result := Dlg.PasswordChanged;
