@@ -25,7 +25,7 @@ uses
   {$ENDIF}
   Classes, SysUtils, Math, DateUtils, Forms, Controls, ExtCtrls, LCLType, Process, FileUtil,
   fpjson, jsonparser,
-  uTypes, uI18n, uInputManager, uSystemPower, uUiAudio, uIptvManager, uQuickPanel, uDialogCommon, uWebCompanion;
+  uTypes, uI18n, uInputManager, uSystemPower, uAudioControl, uUiAudio, uIptvManager, uWebCompanion;
 
 function RunIptvLiveTvPlayer(
   AOwner: TForm;
@@ -44,7 +44,24 @@ uses
   StrUtils;
 
 type
-  TIptvOverlayMode = (iomNone, iomChannelList, iomFullGuide);
+  TIptvOverlayMode = (iomNone, iomChannelList, iomFullGuide, iomQuickPanel);
+
+  TLiveQpKind = (
+    lqkCloseTv,
+    lqkVolume,
+    lqkMute,
+    lqkPicBrightness,
+    lqkPicContrast,
+    lqkPicColorTemp,
+    lqkPicReset,
+    lqkAudioDev,
+    lqkRefreshAudio
+  );
+
+  TLiveQpRow = record
+    Kind: TLiveQpKind;
+    DevIdx: Integer;
+  end;
 
   TIptvSession = class
   private
@@ -124,6 +141,16 @@ type
     FOsdW: Integer;
     FOsdH: Integer;
 
+    // Quick Panel (native ASS right-side overlay — works cleanly on Wayland Niri/Plasma, X11, and Windows)
+    FQpRows: array of TLiveQpRow;
+    FQpFocusIdx: Integer;
+    FQpScrollTop: Integer;
+    FQpAudioStatus: TAudioStatus;
+    FQpAudioDevs: TAudioOutputArray;
+    FQpSysInfo: TQuickSystemInfo;
+    FQpPicDirty: Boolean;
+    FQpLastSysTick: QWord;
+
     // Dirty flags so ASS overlays are only pushed when needed
     FContextMenuOpen: Boolean;
     FContextMenuIdx: Integer;
@@ -132,6 +159,7 @@ type
     FDirtyGuide: Boolean;
     FDirtyPill: Boolean;
     FDirtyCtx: Boolean;
+    FDirtyQuick: Boolean;
     FLastClockMin: Integer;
     FLastGuideTimeMin: Integer;
     FActiveCustomPlaylist: string;
@@ -156,7 +184,18 @@ type
     function WriteColorTempShader(AKelvin: Integer): string;
     procedure SendGlslShaderList(const AShaderPath: string);
     procedure ApplyPictureSettings(ABrightness, AContrast, AColorTemp: Integer; ASendIpc: Boolean);
-    procedure OnQuickPanelPictureChanged(const AState: TQuickPictureState);
+    procedure FlushPendingPictureSave;
+    procedure QpRefreshState(ARefreshAudio: Boolean);
+    procedure QpRebuildRows;
+    procedure QpAdjustVolume(ADelta: Integer);
+    procedure QpSetVolume(APct: Integer);
+    procedure QpToggleMute;
+    procedure QpSetBrightness(AVal: Integer);
+    procedure QpSetContrast(AVal: Integer);
+    procedure QpSetColorTemp(AKelvin: Integer);
+    procedure QpResetPicture;
+    procedure QpSelectAudioDev(ADevIdx: Integer);
+    procedure QpActivateFocused;
     procedure PumpIpcMessages;
     procedure HandleIpcJsonLine(const ALine: string);
     procedure HandleMpvKeyMessage(const AKeyName: string);
@@ -218,6 +257,7 @@ type
     procedure RenderChannelListOverlay;
     procedure RenderFullGuideOverlay;
     procedure RenderContextMenuOverlay;
+    procedure RenderQuickPanelOverlay;
     procedure RenderStatusPillOverlay;
     procedure FlushDirtyOverlays;
 
@@ -240,10 +280,12 @@ const
   OVL_ID_GUIDE = 3;
   OVL_ID_PILL  = 4;
   OVL_ID_CTX   = 5;
+  OVL_ID_QUICK = 6;
   LOGO_SLOT_INFO     = 10;
   LOGO_SLOT_DETAIL   = 11;
   LOGO_SLOT_ROW_BASE = 12; // 12..20 for 9 visible rows
   CTX_ITEM_COUNT = 6;
+  QP_VIS_ROWS    = 9;
   LIST_VIS_ROWS  = 9;
   GUIDE_VIS_ROWS = 8;
   GUIDE_WINDOW_SEC = 3 * 3600; // 3-hour EPG grid window
@@ -329,11 +371,16 @@ begin
 
   FContextMenuOpen := False;
   FContextMenuIdx := 0;
+  FQpFocusIdx := 0;
+  FQpScrollTop := 0;
+  FQpPicDirty := False;
+  FQpLastSysTick := 0;
   FDirtyInfo := False;
   FDirtyList := False;
   FDirtyGuide := False;
   FDirtyPill := False;
   FDirtyCtx := False;
+  FDirtyQuick := False;
   FLastClockMin := -1;
   FLastGuideTimeMin := -1;
 end;
@@ -1016,15 +1063,224 @@ begin
     SysUtils.DeleteFile(OldPath);
 end;
 
-procedure TIptvSession.OnQuickPanelPictureChanged(const AState: TQuickPictureState);
+procedure TIptvSession.FlushPendingPictureSave;
 begin
-  if Assigned(FConfig) then
+  if FQpPicDirty and Assigned(FConfig) and (FConfigFile <> '') then
   begin
-    FConfig.Settings.IptvBrightness := AState.Brightness;
-    FConfig.Settings.IptvContrast := AState.Contrast;
-    FConfig.Settings.IptvColorTemp := AState.ColorTemp;
+    FQpPicDirty := False;
+    FConfig.SaveToFile(FConfigFile);
   end;
-  ApplyPictureSettings(AState.Brightness, AState.Contrast, AState.ColorTemp, True);
+end;
+
+procedure TIptvSession.QpRefreshState(ARefreshAudio: Boolean);
+var
+  ActiveTitle: string;
+  Ch: TIptvChannel;
+begin
+  if ARefreshAudio then
+    QueryAudioState(FQpAudioStatus, FQpAudioDevs);
+  ActiveTitle := I18n.T('iptv.title');
+  if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
+  begin
+    Ch := FManager.GetChannel(FCurrentChanIdx);
+    if Ch.Name <> '' then
+      ActiveTitle := I18n.T('iptv.title') + ' · ' + Ch.Name;
+  end;
+  FQpSysInfo := QueryQuickSystemInfo(
+    (not Assigned(FConfig)) or FConfig.Settings.ClockFormat24h,
+    Assigned(FInputMgr) and FInputMgr.GamepadConnected,
+    ActiveTitle
+  );
+  FQpLastSysTick := GetTickCount64;
+end;
+
+procedure TIptvSession.QpRebuildRows;
+var
+  I, Cnt: Integer;
+
+  procedure AddRow(AKind: TLiveQpKind; ADevIdx: Integer = -1);
+  begin
+    SetLength(FQpRows, Cnt + 1);
+    FQpRows[Cnt].Kind := AKind;
+    FQpRows[Cnt].DevIdx := ADevIdx;
+    Inc(Cnt);
+  end;
+
+begin
+  Cnt := 0;
+  SetLength(FQpRows, 0);
+  AddRow(lqkCloseTv);
+  AddRow(lqkVolume);
+  AddRow(lqkMute);
+  AddRow(lqkPicBrightness);
+  AddRow(lqkPicContrast);
+  AddRow(lqkPicColorTemp);
+  AddRow(lqkPicReset);
+  for I := 0 to High(FQpAudioDevs) do
+    AddRow(lqkAudioDev, I);
+  AddRow(lqkRefreshAudio);
+  if FQpFocusIdx < 0 then FQpFocusIdx := 0;
+  if (Cnt > 0) and (FQpFocusIdx >= Cnt) then FQpFocusIdx := Cnt - 1;
+  if FQpFocusIdx < FQpScrollTop then FQpScrollTop := FQpFocusIdx
+  else if FQpFocusIdx >= FQpScrollTop + QP_VIS_ROWS then
+    FQpScrollTop := FQpFocusIdx - QP_VIS_ROWS + 1;
+  if FQpScrollTop < 0 then FQpScrollTop := 0;
+end;
+
+procedure TIptvSession.QpAdjustVolume(ADelta: Integer);
+begin
+  QpSetVolume(FQpAudioStatus.VolumePercent + ADelta);
+end;
+
+procedure TIptvSession.QpSetVolume(APct: Integer);
+begin
+  if APct < 0 then APct := 0
+  else if APct > 100 then APct := 100;
+  if SetMasterVolumePercent(APct, FQpAudioStatus.Backend) then
+  begin
+    FQpAudioStatus.VolumePercent := APct;
+    if (APct > 0) and FQpAudioStatus.Muted then
+    begin
+      if ToggleMasterMute(FQpAudioStatus.Backend) then
+        FQpAudioStatus.Muted := False;
+    end;
+    if not FQpAudioStatus.Muted then PlaySfx(uskNav);
+  end
+  else
+    ShowStatusPill(I18n.T('quickPanel.audioUnavailable'), 2200);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpToggleMute;
+begin
+  if ToggleMasterMute(FQpAudioStatus.Backend) then
+  begin
+    FQpAudioStatus.Muted := not FQpAudioStatus.Muted;
+    if not FQpAudioStatus.Muted then PlaySfx(uskSelect);
+    if FQpAudioStatus.Muted then
+      ShowStatusPill(I18n.T('quickPanel.mutedStatus'), 2000)
+    else
+      ShowStatusPill(I18n.T('quickPanel.unmutedStatus'), 2000);
+  end
+  else
+    ShowStatusPill(I18n.T('quickPanel.audioUnavailable'), 2200);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpSetBrightness(AVal: Integer);
+begin
+  if not Assigned(FConfig) then Exit;
+  if AVal < -50 then AVal := -50 else if AVal > 50 then AVal := 50;
+  if FConfig.Settings.IptvBrightness = AVal then Exit;
+  FConfig.Settings.IptvBrightness := AVal;
+  FQpPicDirty := True;
+  ApplyPictureSettings(AVal, FConfig.Settings.IptvContrast, FConfig.Settings.IptvColorTemp, True);
+  PlaySfx(uskNav);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpSetContrast(AVal: Integer);
+begin
+  if not Assigned(FConfig) then Exit;
+  if AVal < -50 then AVal := -50 else if AVal > 50 then AVal := 50;
+  if FConfig.Settings.IptvContrast = AVal then Exit;
+  FConfig.Settings.IptvContrast := AVal;
+  FQpPicDirty := True;
+  ApplyPictureSettings(FConfig.Settings.IptvBrightness, AVal, FConfig.Settings.IptvColorTemp, True);
+  PlaySfx(uskNav);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpSetColorTemp(AKelvin: Integer);
+begin
+  if not Assigned(FConfig) then Exit;
+  AKelvin := Round(AKelvin / 250.0) * 250;
+  if AKelvin < 3500 then AKelvin := 3500 else if AKelvin > 9500 then AKelvin := 9500;
+  if FConfig.Settings.IptvColorTemp = AKelvin then Exit;
+  FConfig.Settings.IptvColorTemp := AKelvin;
+  FQpPicDirty := True;
+  ApplyPictureSettings(FConfig.Settings.IptvBrightness, FConfig.Settings.IptvContrast, AKelvin, True);
+  PlaySfx(uskNav);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpResetPicture;
+begin
+  if not Assigned(FConfig) then Exit;
+  FConfig.Settings.IptvBrightness := 0;
+  FConfig.Settings.IptvContrast := 0;
+  FConfig.Settings.IptvColorTemp := 6500;
+  FQpPicDirty := True;
+  ApplyPictureSettings(0, 0, 6500, True);
+  PlaySfx(uskSelect);
+  ShowStatusPill(I18n.T('quickPanel.pictureResetDone'), 2200);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpSelectAudioDev(ADevIdx: Integer);
+var
+  Dev: TAudioOutputDevice;
+  I: Integer;
+begin
+  if (ADevIdx < 0) or (ADevIdx > High(FQpAudioDevs)) then Exit;
+  Dev := FQpAudioDevs[ADevIdx];
+  if SetDefaultAudioOutput(Dev.Id, Dev.Backend) then
+  begin
+    for I := 0 to High(FQpAudioDevs) do
+      FQpAudioDevs[I].IsDefault := (I = ADevIdx);
+    QueryAudioState(FQpAudioStatus, FQpAudioDevs);
+    QpRebuildRows;
+    if not FQpAudioStatus.Muted then PlaySfx(uskSelect);
+    ShowStatusPill(I18n.Fmt('quickPanel.outputSwitched', ['name', TruncStr(Dev.Name, 24)]), 2400);
+  end
+  else
+    ShowStatusPill(I18n.T('quickPanel.outputSwitchFailed'), 2200);
+  FDirtyQuick := True;
+end;
+
+procedure TIptvSession.QpActivateFocused;
+var
+  Row: TLiveQpRow;
+begin
+  if (FQpFocusIdx < 0) or (FQpFocusIdx > High(FQpRows)) then Exit;
+  Row := FQpRows[FQpFocusIdx];
+  case Row.Kind of
+    lqkCloseTv:
+      begin
+        FlushPendingPictureSave;
+        PlaySfx(uskBack);
+        FQuitRequested := True;
+      end;
+    lqkVolume, lqkMute:
+      QpToggleMute;
+    lqkPicBrightness:
+      begin
+        QpSetBrightness(0);
+        ShowStatusPill(I18n.T('quickPanel.brightnessLabel') + ': 0', 1800);
+      end;
+    lqkPicContrast:
+      begin
+        QpSetContrast(0);
+        ShowStatusPill(I18n.T('quickPanel.contrastLabel') + ': 0', 1800);
+      end;
+    lqkPicColorTemp:
+      begin
+        QpSetColorTemp(6500);
+        ShowStatusPill(I18n.T('quickPanel.colorTempLabel') + ': 6500K', 1800);
+      end;
+    lqkPicReset:
+      QpResetPicture;
+    lqkAudioDev:
+      QpSelectAudioDev(Row.DevIdx);
+    lqkRefreshAudio:
+      begin
+        QpRefreshState(True);
+        QpRebuildRows;
+        PlaySfx(uskSelect);
+        ShowStatusPill(I18n.T('quickPanel.audioRefreshed'), 2200);
+        FDirtyQuick := True;
+      end;
+  end;
 end;
 
 procedure TIptvSession.PumpIpcMessages;
@@ -1194,21 +1450,6 @@ end;
 
 procedure TIptvSession.HandleMpvKeyMessage(const AKeyName: string);
 begin
-  if FQuickPanelActive then
-  begin
-    if AKeyName = 'up' then DispatchKeyToActiveModal(VK_UP)
-    else if AKeyName = 'down' then DispatchKeyToActiveModal(VK_DOWN)
-    else if AKeyName = 'left' then DispatchKeyToActiveModal(VK_LEFT)
-    else if AKeyName = 'right' then DispatchKeyToActiveModal(VK_RIGHT)
-    else if AKeyName = 'confirm' then DispatchKeyToActiveModal(VK_RETURN)
-    else if AKeyName = 'back' then DispatchKeyToActiveModal(VK_ESCAPE)
-    else if AKeyName = 'quick_panel' then DispatchKeyToActiveModal(VK_F9)
-    else if AKeyName = 'mute' then DispatchKeyToActiveModal(Ord('M'))
-    else if AKeyName = 'vol_up' then DispatchKeyToActiveModal(VK_ADD)
-    else if AKeyName = 'vol_down' then DispatchKeyToActiveModal(VK_SUBTRACT)
-    else if AKeyName = 'refresh' then DispatchKeyToActiveModal(Ord('R'));
-    Exit;
-  end;
   if AKeyName = 'up' then HandleNavAction(Self, naUp)
   else if AKeyName = 'down' then HandleNavAction(Self, naDown)
   else if AKeyName = 'left' then HandleNavAction(Self, naLeft)
@@ -1225,7 +1466,9 @@ begin
   end
   else if AKeyName = 'info' then
   begin
-    if FOverlayMode <> iomNone then
+    if FOverlayMode = iomQuickPanel then
+      CloseOverlays
+    else if FOverlayMode <> iomNone then
     begin
       if FContextMenuOpen then CloseContextMenu else OpenContextMenu;
     end
@@ -1249,10 +1492,30 @@ begin
   else if AKeyName = 'fav_toggle' then ToggleSelectedFavorite
   else if AKeyName = 'quick_panel' then OpenLiveTvQuickPanel
   else if AKeyName = 'refresh' then
-    ForceRefreshListAndEpg
-  else if AKeyName = 'mute' then ToggleMpvMute
-  else if AKeyName = 'vol_up' then AdjustMpvVolume(5)
-  else if AKeyName = 'vol_down' then AdjustMpvVolume(-5)
+  begin
+    if FOverlayMode = iomQuickPanel then
+    begin
+      QpRefreshState(True);
+      QpRebuildRows;
+      PlaySfx(uskSelect);
+      ShowStatusPill(I18n.T('quickPanel.audioRefreshed'), 2200);
+      FDirtyQuick := True;
+    end
+    else
+      ForceRefreshListAndEpg;
+  end
+  else if AKeyName = 'mute' then
+  begin
+    if FOverlayMode = iomQuickPanel then QpToggleMute else ToggleMpvMute;
+  end
+  else if AKeyName = 'vol_up' then
+  begin
+    if FOverlayMode = iomQuickPanel then QpAdjustVolume(5) else AdjustMpvVolume(5);
+  end
+  else if AKeyName = 'vol_down' then
+  begin
+    if FOverlayMode = iomQuickPanel then QpAdjustVolume(-5) else AdjustMpvVolume(-5);
+  end
   else if (Length(AKeyName) = 7) and (Copy(AKeyName, 1, 6) = 'digit_') then
     PushDigit(AKeyName[7])
   else if AKeyName = 'mouse_click' then HandleMouseClick(False)
@@ -1274,7 +1537,68 @@ begin
   // If Context Menu is open, route clicks to it first
   if FContextMenuOpen then
   begin
-    if ARightButton then
+    if FOverlayMode = iomQuickPanel then
+  begin
+    if ARightButton or (VX < 1260) then
+    begin
+      CloseOverlays;
+      Exit;
+    end;
+    // Close [X] button top-right (X=1840..1880, Y=36..76)
+    if (VX >= 1840) and (VX <= 1880) and (VY >= 36) and (VY <= 76) then
+    begin
+      CloseOverlays;
+      Exit;
+    end;
+    // Scrollable rows (Y=128..812, 9 rows * 76px)
+    if (VY >= 128) and (VY < 128 + QP_VIS_ROWS * 76) then
+    begin
+      Slot := (VY - 128) div 76;
+      TargetIdx := FQpScrollTop + Slot;
+      if (TargetIdx >= 0) and (TargetIdx <= High(FQpRows)) then
+      begin
+        FQpFocusIdx := TargetIdx;
+        FDirtyQuick := True;
+        case FQpRows[TargetIdx].Kind of
+          lqkVolume:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpAdjustVolume(-5)
+              else if (VX >= 1810) and (VX <= 1864) then QpAdjustVolume(5)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetVolume(Round(((VX - 1364) * 100.0) / 436.0))
+              else
+                QpToggleMute;
+            end;
+          lqkPicBrightness:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpSetBrightness(FConfig.Settings.IptvBrightness - 5)
+              else if (VX >= 1810) and (VX <= 1864) then QpSetBrightness(FConfig.Settings.IptvBrightness + 5)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetBrightness(Round((((VX - 1364) / 436.0) * 100.0) - 50.0));
+            end;
+          lqkPicContrast:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpSetContrast(FConfig.Settings.IptvContrast - 5)
+              else if (VX >= 1810) and (VX <= 1864) then QpSetContrast(FConfig.Settings.IptvContrast + 5)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetContrast(Round((((VX - 1364) / 436.0) * 100.0) - 50.0));
+            end;
+          lqkPicColorTemp:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpSetColorTemp(FConfig.Settings.IptvColorTemp - 250)
+              else if (VX >= 1810) and (VX <= 1864) then QpSetColorTemp(FConfig.Settings.IptvColorTemp + 250)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetColorTemp(3500 + Round(((VX - 1364) / 436.0) * 6000.0));
+            end;
+        else
+          QpActivateFocused;
+        end;
+      end;
+    end;
+    Exit;
+  end;
+
+  if ARightButton then
     begin
       CloseContextMenu;
       Exit;
@@ -1298,6 +1622,67 @@ begin
           ExecuteContextMenuAction(-1)
         else
           ExecuteContextMenuAction(1);
+      end;
+    end;
+    Exit;
+  end;
+
+  if FOverlayMode = iomQuickPanel then
+  begin
+    if ARightButton or (VX < 1260) then
+    begin
+      CloseOverlays;
+      Exit;
+    end;
+    // Close [X] button top-right (X=1840..1880, Y=36..76)
+    if (VX >= 1840) and (VX <= 1880) and (VY >= 36) and (VY <= 76) then
+    begin
+      CloseOverlays;
+      Exit;
+    end;
+    // Scrollable rows (Y=128..812, 9 rows * 76px)
+    if (VY >= 128) and (VY < 128 + QP_VIS_ROWS * 76) then
+    begin
+      Slot := (VY - 128) div 76;
+      TargetIdx := FQpScrollTop + Slot;
+      if (TargetIdx >= 0) and (TargetIdx <= High(FQpRows)) then
+      begin
+        FQpFocusIdx := TargetIdx;
+        FDirtyQuick := True;
+        case FQpRows[TargetIdx].Kind of
+          lqkVolume:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpAdjustVolume(-5)
+              else if (VX >= 1810) and (VX <= 1864) then QpAdjustVolume(5)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetVolume(Round(((VX - 1364) * 100.0) / 436.0))
+              else
+                QpToggleMute;
+            end;
+          lqkPicBrightness:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpSetBrightness(FConfig.Settings.IptvBrightness - 5)
+              else if (VX >= 1810) and (VX <= 1864) then QpSetBrightness(FConfig.Settings.IptvBrightness + 5)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetBrightness(Round((((VX - 1364) / 436.0) * 100.0) - 50.0));
+            end;
+          lqkPicContrast:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpSetContrast(FConfig.Settings.IptvContrast - 5)
+              else if (VX >= 1810) and (VX <= 1864) then QpSetContrast(FConfig.Settings.IptvContrast + 5)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetContrast(Round((((VX - 1364) / 436.0) * 100.0) - 50.0));
+            end;
+          lqkPicColorTemp:
+            begin
+              if (VX >= 1300) and (VX <= 1354) then QpSetColorTemp(FConfig.Settings.IptvColorTemp - 250)
+              else if (VX >= 1810) and (VX <= 1864) then QpSetColorTemp(FConfig.Settings.IptvColorTemp + 250)
+              else if (VX > 1354) and (VX < 1810) then
+                QpSetColorTemp(3500 + Round(((VX - 1364) / 436.0) * 6000.0));
+            end;
+        else
+          QpActivateFocused;
+        end;
       end;
     end;
     Exit;
@@ -1446,7 +1831,11 @@ end;
 
 procedure TIptvSession.HandleMouseWheel(ADelta: Integer);
 begin
-  if FOverlayMode = iomChannelList then
+  if FOverlayMode = iomQuickPanel then
+  begin
+    if ADelta > 0 then HandleNavAction(Self, naUp) else HandleNavAction(Self, naDown);
+  end
+  else if FOverlayMode = iomChannelList then
   begin
     if ADelta > 0 then HandleNavAction(Self, naUp) else HandleNavAction(Self, naDown);
   end
@@ -2034,106 +2423,40 @@ end;
 {$ENDIF}
 
 procedure TIptvSession.OpenLiveTvQuickPanel;
-var
-  ActiveTitle, PrevWinRef: string;
-  Ch: TIptvChannel;
-  Res: TQuickPanelResult;
-  PassChanged: Boolean;
-  PicState: TQuickPictureState;
-  OrigB, OrigC, OrigT: Integer;
 begin
-  if (not Assigned(FConfig)) or FQuickPanelActive then Exit;
-  ParkLauncherBehindMpv;
-  PrevWinRef := CaptureExternalForegroundWindow;
-  FQuickPanelActive := True;
-  if Assigned(FInputMgr) then
-    FInputMgr.PausePolling(True);
-  Res := qprDismiss;
-  try
-    {$IFDEF WINDOWS}
-    // Drop mpv ontop temporarily so Quick Panel (WS_EX_TOPMOST) layers cleanly above mpv
-    if FIpcConnected then
-    begin
-      SendMpvCommand('"set_property","ontop",false');
-      Sleep(20);
-    end;
-    {$ENDIF}
-
-    ActiveTitle := I18n.T('iptv.title');
-    if (FCurrentChanIdx >= 0) and (FCurrentChanIdx < FManager.ChannelCount) then
-    begin
-      Ch := FManager.GetChannel(FCurrentChanIdx);
-      if Ch.Name <> '' then
-        ActiveTitle := I18n.T('iptv.title') + ' · ' + Ch.Name;
-    end;
-
-    OrigB := FConfig.Settings.IptvBrightness;
-    OrigC := FConfig.Settings.IptvContrast;
-    OrigT := FConfig.Settings.IptvColorTemp;
-    PicState.Enabled := True;
-    PicState.Brightness := OrigB;
-    PicState.Contrast := OrigC;
-    PicState.ColorTemp := OrigT;
-
-    Res := ShowQuickPanel(
-      nil,
-      True,
-      ActiveTitle,
-      FConfig.Settings.ClockFormat24h,
-      FConfig.Settings.AccentColorHex,
-      Assigned(FInputMgr) and FInputMgr.GamepadConnected,
-      FConfig.Settings.TargetMonitorIndex,
-      FConfig.Settings.UiSoundsEnabled,
-      @PicState,
-      @OnQuickPanelPictureChanged
-    );
-
-    // Persist TV picture adjustments if modified during Quick Panel session
-    if (FConfig.Settings.IptvBrightness <> OrigB) or
-       (FConfig.Settings.IptvContrast <> OrigC) or
-       (FConfig.Settings.IptvColorTemp <> OrigT) then
-    begin
-      if FConfigFile <> '' then
-        FConfig.SaveToFile(FConfigFile);
-    end;
-
-    if Res = qprCloseActiveApp then
-    begin
-      FQuitRequested := True;
-      Exit;
-    end
-    else if (Res = qprOpenCompanionQR) and WebCompanion.IsRunning then
-    begin
-      PassChanged := ShowCompanionQRDialog(nil, FConfig.Settings.AccentColorHex, True);
-      if PassChanged then
-      begin
-        FConfig.Settings.WebCompanionPassword := WebCompanion.Password;
-        FConfig.SaveToFile(FConfigFile);
-      end;
-    end;
-  finally
-    FQuickPanelActive := False;
-    if Assigned(FInputMgr) then
-      FInputMgr.PausePolling(False);
+  if not Assigned(FConfig) then Exit;
+  if FOverlayMode = iomQuickPanel then
+  begin
+    CloseOverlays;
+    Exit;
   end;
+  if FContextMenuOpen then
+  begin
+    FContextMenuOpen := False;
+    ClearAssOverlay(OVL_ID_CTX);
+  end;
+  FInfoBannerVisible := False;
+  ClearAssOverlay(OVL_ID_INFO);
+  ClearAssOverlay(OVL_ID_LIST);
+  ClearAssOverlay(OVL_ID_GUIDE);
 
-  {$IFDEF WINDOWS}
-  if FIpcConnected then
-    SendMpvCommand('"set_property","ontop",true');
-  EnforceMpvAboveTaskbar(True);
-  {$ELSE}
-  if PrevWinRef <> '' then
-    RestoreExternalForegroundWindow(PrevWinRef);
-  {$ENDIF}
+  QpRefreshState(True);
+  QpRebuildRows;
+  FOverlayMode := iomQuickPanel;
+  PlaySfx(uskSelect);
+  FDirtyQuick := True;
+  if FStatusPillText <> '' then FDirtyPill := True;
 end;
 
 procedure TIptvSession.OpenChannelList;
 begin
+  FlushPendingPictureSave;
   RebuildFilteredChannels;
   FOverlayMode := iomChannelList;
   FInfoBannerVisible := False;
   ClearAssOverlay(OVL_ID_INFO);
   ClearAssOverlay(OVL_ID_GUIDE);
+  ClearAssOverlay(OVL_ID_QUICK);
   FListCursorIdx := FindFilteredPos(FCurrentChanIdx);
   if FListCursorIdx < FListScrollTop then FListScrollTop := FListCursorIdx
   else if FListCursorIdx >= FListScrollTop + LIST_VIS_ROWS then
@@ -2148,11 +2471,13 @@ procedure TIptvSession.OpenFullGuide;
 var
   NowUtc: Int64;
 begin
+  FlushPendingPictureSave;
   RebuildFilteredChannels;
   FOverlayMode := iomFullGuide;
   FInfoBannerVisible := False;
   ClearAssOverlay(OVL_ID_INFO);
   ClearAssOverlay(OVL_ID_LIST);
+  ClearAssOverlay(OVL_ID_QUICK);
   FGuideRowIdx := FindFilteredPos(FCurrentChanIdx);
   if FGuideRowIdx < FGuideScrollTop then FGuideScrollTop := FGuideRowIdx
   else if FGuideRowIdx >= FGuideScrollTop + GUIDE_VIS_ROWS then
@@ -2175,7 +2500,12 @@ begin
     FContextMenuOpen := False;
     ClearAssOverlay(OVL_ID_CTX);
   end;
-  if FOverlayMode = iomChannelList then ClearAssOverlay(OVL_ID_LIST)
+  if FOverlayMode = iomQuickPanel then
+  begin
+    FlushPendingPictureSave;
+    ClearAssOverlay(OVL_ID_QUICK);
+  end
+  else if FOverlayMode = iomChannelList then ClearAssOverlay(OVL_ID_LIST)
   else if FOverlayMode = iomFullGuide then ClearAssOverlay(OVL_ID_GUIDE);
   FOverlayMode := iomNone;
   PlaySfx(uskBack);
@@ -2360,6 +2690,77 @@ begin
       naKillExternalApp, naReturnToLauncher, naPowerMenu, naCecTvStandby:
         begin
           CloseContextMenu;
+          FQuitRequested := True;
+        end;
+    end;
+    Exit;
+  end;
+
+  if FOverlayMode = iomQuickPanel then
+  begin
+    Cnt := Length(FQpRows);
+    case aAction of
+      naUp:
+        if Cnt > 0 then
+        begin
+          FQpFocusIdx := (FQpFocusIdx - 1 + Cnt) mod Cnt;
+          if FQpFocusIdx < FQpScrollTop then FQpScrollTop := FQpFocusIdx
+          else if FQpFocusIdx >= FQpScrollTop + QP_VIS_ROWS then
+            FQpScrollTop := FQpFocusIdx - QP_VIS_ROWS + 1;
+          if FQpScrollTop < 0 then FQpScrollTop := 0;
+          PlaySfx(uskNav);
+          FDirtyQuick := True;
+        end;
+      naDown:
+        if Cnt > 0 then
+        begin
+          FQpFocusIdx := (FQpFocusIdx + 1) mod Cnt;
+          if FQpFocusIdx < FQpScrollTop then FQpScrollTop := FQpFocusIdx
+          else if FQpFocusIdx >= FQpScrollTop + QP_VIS_ROWS then
+            FQpScrollTop := FQpFocusIdx - QP_VIS_ROWS + 1;
+          if FQpScrollTop < 0 then FQpScrollTop := 0;
+          PlaySfx(uskNav);
+          FDirtyQuick := True;
+        end;
+      naLeft:
+        if (FQpFocusIdx >= 0) and (FQpFocusIdx < Cnt) and Assigned(FConfig) then
+        begin
+          case FQpRows[FQpFocusIdx].Kind of
+            lqkVolume:        QpAdjustVolume(-5);
+            lqkPicBrightness: QpSetBrightness(FConfig.Settings.IptvBrightness - 5);
+            lqkPicContrast:   QpSetContrast(FConfig.Settings.IptvContrast - 5);
+            lqkPicColorTemp:  QpSetColorTemp(FConfig.Settings.IptvColorTemp - 250);
+          end;
+        end;
+      naRight:
+        if (FQpFocusIdx >= 0) and (FQpFocusIdx < Cnt) and Assigned(FConfig) then
+        begin
+          case FQpRows[FQpFocusIdx].Kind of
+            lqkVolume:        QpAdjustVolume(5);
+            lqkPicBrightness: QpSetBrightness(FConfig.Settings.IptvBrightness + 5);
+            lqkPicContrast:   QpSetContrast(FConfig.Settings.IptvContrast + 5);
+            lqkPicColorTemp:  QpSetColorTemp(FConfig.Settings.IptvColorTemp + 250);
+          end;
+        end;
+      naPrevTab:
+        QpAdjustVolume(-5);
+      naNextTab:
+        QpAdjustVolume(5);
+      naConfirm:
+        QpActivateFocused;
+      naOptions:
+        begin
+          QpRefreshState(True);
+          QpRebuildRows;
+          PlaySfx(uskSelect);
+          ShowStatusPill(I18n.T('quickPanel.audioRefreshed'), 2200);
+          FDirtyQuick := True;
+        end;
+      naBack, naQuickPanel, naResizeTile, naContextMenu:
+        CloseOverlays;
+      naKillExternalApp, naReturnToLauncher, naPowerMenu, naCecTvStandby:
+        begin
+          FlushPendingPictureSave;
           FQuitRequested := True;
         end;
     end;
@@ -3437,6 +3838,312 @@ begin
   end;
 end;
 
+procedure TIptvSession.RenderQuickPanelOverlay;
+var
+  SL: TStringList;
+  Acc, SubTxt, Lbl, ValTxt, ValCol, TagTxt, TagCol, NetTxt, PadTxt, CpuTxt, RamTxt, GpuTxt: string;
+  Rad, RowRad, Slot, I, RowY, Cnt, TrackX0, TrackX1, TrackY0, TrackY1, MidX, FillW, KnobX, SbH, SbY: Integer;
+  IsFoc, IsDef: Boolean;
+  Row: TLiveQpRow;
+  ValInt, Kelvin: Integer;
+begin
+  if FOverlayMode <> iomQuickPanel then
+  begin
+    ClearAssOverlay(OVL_ID_QUICK);
+    Exit;
+  end;
+
+  Acc := AccentAssBGR;
+  Rad := TileRadius(18);
+  RowRad := TileRadius(10);
+  Cnt := Length(FQpRows);
+
+  SL := TStringList.Create;
+  try
+    // Right-side translucent glass drawer (X=1260..1900, Y=20..1060)
+    SL.Add(AssBox(1260, 20, 1900, 1060, Rad, '160D09', '26', Acc, 2, '40'));
+
+    // Header
+    SL.Add(AssText(1288, 34, 7, 30, True, 'FFFFFF', I18n.T('quickPanel.title')));
+    SL.Add(AssText(1826, 40, 9, 24, True, 'FFFFFF', FQpSysInfo.ClockText));
+    // Close [X] button
+    SL.Add(AssBox(1840, 36, 1880, 74, TileRadius(8), '261C15', '20', '5E544C', 1, '45'));
+    SL.Add(AssText(1860, 55, 5, 20, True, 'E0DCD8', 'X'));
+
+    if WebCompanion.IsRunning and (WebCompanion.LanIP <> '') then
+      SubTxt := 'Web: http://' + WebCompanion.LanIP + ':' + IntToStr(WebCompanion.Port) + '  ·  ' + WebCompanion.Password
+    else
+      SubTxt := FQpSysInfo.ActiveAppTitle;
+    SL.Add(AssText(1288, 76, 7, 17, False, Acc, TruncStr(SubTxt, 48)));
+    SL.Add(AssBox(1284, 110, 1880, 112, 0, '4A3E36', '30'));
+
+    // Scrollable control rows (Y=128..812, 9 rows * 76px)
+    if FQpFocusIdx < FQpScrollTop then FQpScrollTop := FQpFocusIdx
+    else if FQpFocusIdx >= FQpScrollTop + QP_VIS_ROWS then
+      FQpScrollTop := FQpFocusIdx - QP_VIS_ROWS + 1;
+    if FQpScrollTop < 0 then FQpScrollTop := 0;
+
+    TrackX0 := 1364;
+    TrackX1 := 1800;
+
+    for Slot := 0 to QP_VIS_ROWS - 1 do
+    begin
+      I := FQpScrollTop + Slot;
+      if I >= Cnt then Break;
+      Row := FQpRows[I];
+      RowY := 128 + Slot * 76;
+      IsFoc := (I = FQpFocusIdx);
+
+      case Row.Kind of
+        lqkCloseTv:
+          begin
+            if IsFoc then
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '1C1CB9', '14', 'CACAFE', 2, '10'))
+            else
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '1C1848', '24', '1B1B99', 1, '35'));
+            SL.Add(AssText(1306, RowY + 33, 4, 22, True, 'FFFFFF',
+              TruncStr(I18n.Fmt('quickPanel.closeAppBtn', ['title', FQpSysInfo.ActiveAppTitle]), 40)));
+          end;
+
+        lqkVolume, lqkPicBrightness, lqkPicContrast, lqkPicColorTemp:
+          begin
+            if IsFoc then
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '36271C', '16', Acc, 2, '10'))
+            else
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '201812', '30', '463C34', 1, '55'));
+
+            if Row.Kind = lqkVolume then
+            begin
+              Lbl := I18n.T('quickPanel.volumeLabel');
+              if FQpAudioStatus.Muted then
+              begin
+                ValTxt := I18n.T('quickPanel.mutedBadge');
+                ValCol := '7171F8';
+              end
+              else
+              begin
+                ValTxt := IntToStr(FQpAudioStatus.VolumePercent) + '%';
+                ValCol := Acc;
+              end;
+            end
+            else if Row.Kind = lqkPicBrightness then
+            begin
+              Lbl := I18n.T('quickPanel.brightnessLabel');
+              ValInt := 0;
+              if Assigned(FConfig) then ValInt := FConfig.Settings.IptvBrightness;
+              if ValInt > 0 then ValTxt := '+' + IntToStr(ValInt) else ValTxt := IntToStr(ValInt);
+              if ValInt = 0 then ValCol := 'B8B0A4' else ValCol := Acc;
+            end
+            else if Row.Kind = lqkPicContrast then
+            begin
+              Lbl := I18n.T('quickPanel.contrastLabel');
+              ValInt := 0;
+              if Assigned(FConfig) then ValInt := FConfig.Settings.IptvContrast;
+              if ValInt > 0 then ValTxt := '+' + IntToStr(ValInt) else ValTxt := IntToStr(ValInt);
+              if ValInt = 0 then ValCol := 'B8B0A4' else ValCol := Acc;
+            end
+            else
+            begin
+              Lbl := I18n.T('quickPanel.colorTempLabel');
+              Kelvin := 6500;
+              if Assigned(FConfig) then Kelvin := FConfig.Settings.IptvColorTemp;
+              if Kelvin <= 5750 then
+              begin
+                ValTxt := I18n.T('quickPanel.tempWarm') + ' · ' + IntToStr(Kelvin) + 'K';
+                ValCol := '24BFFA';
+              end
+              else if Kelvin >= 7250 then
+              begin
+                ValTxt := I18n.T('quickPanel.tempCool') + ' · ' + IntToStr(Kelvin) + 'K';
+                ValCol := 'FAA560';
+              end
+              else
+              begin
+                ValTxt := I18n.T('quickPanel.tempNeutral') + ' · ' + IntToStr(Kelvin) + 'K';
+                ValCol := Acc;
+              end;
+            end;
+
+            SL.Add(AssText(1306, RowY + 8, 7, 19, True, 'FFFFFF', Lbl));
+            SL.Add(AssText(1852, RowY + 8, 9, 19, True, ValCol, ValTxt));
+
+            // [-] and [+] buttons
+            SL.Add(AssBox(1306, RowY + 34, 1348, RowY + 58, 6, '362E28', '18', '645A52', 1, '40'));
+            SL.Add(AssText(1327, RowY + 46, 5, 20, True, 'FFFFFF', '-'));
+            SL.Add(AssBox(1814, RowY + 34, 1856, RowY + 58, 6, '362E28', '18', '645A52', 1, '40'));
+            SL.Add(AssText(1835, RowY + 46, 5, 20, True, 'FFFFFF', '+'));
+
+            TrackY0 := RowY + 42;
+            TrackY1 := RowY + 51;
+            if Row.Kind = lqkVolume then
+            begin
+              SL.Add(AssBox(TrackX0, TrackY0, TrackX1, TrackY1, 4, '3E342C', '20'));
+              FillW := Round((TrackX1 - TrackX0) * (FQpAudioStatus.VolumePercent / 100.0));
+              if FillW > 4 then
+              begin
+                if FQpAudioStatus.Muted then
+                  SL.Add(AssBox(TrackX0, TrackY0, TrackX0 + FillW, TrackY1, 4, 'B8A394', '15'))
+                else
+                  SL.Add(AssBox(TrackX0, TrackY0, TrackX0 + FillW, TrackY1, 4, Acc, '08'));
+              end;
+            end
+            else if Row.Kind = lqkPicColorTemp then
+            begin
+              // Warm -> Neutral -> Cool 3-band bar
+              FillW := (TrackX1 - TrackX0) div 3;
+              SL.Add(AssBox(TrackX0, TrackY0, TrackX0 + FillW + 4, TrackY1, 4, '2276B4', '10'));
+              SL.Add(AssBox(TrackX0 + FillW, TrackY0, TrackX1 - FillW, TrackY1, 0, 'A08E82', '10'));
+              SL.Add(AssBox(TrackX1 - FillW - 4, TrackY0, TrackX1, TrackY1, 4, 'D28030', '10'));
+              MidX := (TrackX0 + TrackX1) div 2;
+              SL.Add(AssBox(MidX - 1, TrackY0 - 3, MidX + 1, TrackY1 + 3, 0, 'F0E8E2', '10'));
+              KnobX := TrackX0 + Round((TrackX1 - TrackX0) * ((Kelvin - 3500) / 6000.0));
+              SL.Add(AssDot(KnobX, (TrackY0 + TrackY1) div 2, 8, 'FFFFFF'));
+            end
+            else
+            begin
+              // Centered zero slider (-50 .. +50)
+              SL.Add(AssBox(TrackX0, TrackY0, TrackX1, TrackY1, 4, '3E342C', '20'));
+              MidX := (TrackX0 + TrackX1) div 2;
+              FillW := Round(((TrackX1 - TrackX0) / 2.0) * (ValInt / 50.0));
+              if FillW > 0 then
+                SL.Add(AssBox(MidX, TrackY0, Math.Min(TrackX1, MidX + FillW), TrackY1, 4, Acc, '08'))
+              else if FillW < 0 then
+                SL.Add(AssBox(Math.Max(TrackX0, MidX + FillW), TrackY0, MidX, TrackY1, 4, Acc, '08'));
+              SL.Add(AssBox(MidX - 1, TrackY0 - 3, MidX + 1, TrackY1 + 3, 0, 'E2D8D0', '10'));
+              SL.Add(AssDot(MidX + FillW, (TrackY0 + TrackY1) div 2, 7, 'FFFFFF'));
+            end;
+          end;
+
+        lqkMute:
+          begin
+            if IsFoc then
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '36271C', '16', Acc, 2, '10'))
+            else if FQpAudioStatus.Muted then
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '221E44', '24', '7171F8', 1, '35'))
+            else
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '201812', '30', '463C34', 1, '55'));
+            if FQpAudioStatus.Muted then
+            begin
+              SL.Add(AssText(1306, RowY + 33, 4, 21, True, 'FFFFFF', I18n.T('quickPanel.unmuteBtn')));
+              SL.Add(AssText(1852, RowY + 33, 6, 18, True, 'A5A5FC', I18n.T('quickPanel.mutedBadge')));
+            end
+            else
+            begin
+              SL.Add(AssText(1306, RowY + 33, 4, 21, True, 'FFFFFF', I18n.T('quickPanel.muteBtn')));
+              SL.Add(AssText(1852, RowY + 33, 6, 18, True, '80DE4A', I18n.T('quickPanel.activeBadge')));
+            end;
+          end;
+
+        lqkPicReset, lqkRefreshAudio:
+          begin
+            if IsFoc then
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '36271C', '16', Acc, 2, '10'))
+            else
+              SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '1B1510', '34', '463C34', 1, '55'));
+            if Row.Kind = lqkPicReset then Lbl := I18n.T('quickPanel.resetPictureBtn')
+            else Lbl := I18n.T('quickPanel.refreshOutputsBtn');
+            SL.Add(AssText(1578, RowY + 33, 5, 20, True, 'D8D0C8', TruncStr(Lbl, 38)));
+          end;
+
+        lqkAudioDev:
+          begin
+            if (Row.DevIdx >= 0) and (Row.DevIdx <= High(FQpAudioDevs)) then
+            begin
+              IsDef := FQpAudioDevs[Row.DevIdx].IsDefault;
+              if IsFoc then
+                SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '36271C', '16', Acc, 2, '10'))
+              else if IsDef then
+                SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '282018', '24', Acc, 1, '40'))
+              else
+                SL.Add(AssBox(1284, RowY, 1872, RowY + 66, RowRad, '201812', '30', '463C34', 1, '55'));
+
+              if FQpAudioDevs[Row.DevIdx].DeviceType = 'hdmi' then begin TagTxt := 'HDMI'; TagCol := 'F8BD38'; end
+              else if FQpAudioDevs[Row.DevIdx].DeviceType = 'bluetooth' then begin TagTxt := 'BT'; TagCol := 'FAA560'; end
+              else if FQpAudioDevs[Row.DevIdx].DeviceType = 'headphones' then begin TagTxt := 'HP'; TagCol := 'FC84C0'; end
+              else if FQpAudioDevs[Row.DevIdx].DeviceType = 'usb' then begin TagTxt := 'USB'; TagCol := '24BFFA'; end
+              else begin TagTxt := 'SPK'; TagCol := '99D334'; end;
+
+              SL.Add(AssBox(1302, RowY + 18, 1362, RowY + 48, 6, '282018', '20', TagCol, 1, '20'));
+              SL.Add(AssText(1332, RowY + 33, 5, 16, True, TagCol, TagTxt));
+              SL.Add(AssText(1378, RowY + 33, 4, 20, IsDef or IsFoc, 'FFFFFF', TruncStr(FQpAudioDevs[Row.DevIdx].Name, 30)));
+              if IsDef then
+                SL.Add(AssDot(1848, RowY + 33, 7, Acc));
+            end;
+          end;
+      end;
+    end;
+
+    // Vertical scrollbar if > QP_VIS_ROWS rows
+    if Cnt > QP_VIS_ROWS then
+    begin
+      SL.Add(AssBox(1882, 130, 1888, 804, 3, '2E2620', '40'));
+      SbH := Math.Max(40, Round((QP_VIS_ROWS / Cnt) * 674));
+      SbY := 130 + Round((FQpScrollTop / Math.Max(1, Cnt - QP_VIS_ROWS)) * (674 - SbH));
+      SL.Add(AssBox(1882, SbY, 1888, SbY + SbH, 3, Acc, '20'));
+    end;
+
+    // Pinned System Info footer card (Y=824..1010)
+    SL.Add(AssBox(1284, 824, 1876, 1010, TileRadius(12), '201610', '18', '5A4E44', 1, '35'));
+    SL.Add(AssText(1304, 838, 7, 16, True, 'B4ACA4', UpperCase(I18n.T('quickPanel.sectionSystem'))));
+    SL.Add(AssText(1856, 838, 9, 15, False, '948C84', 'PlayOnTV v' + FQpSysInfo.AppVersion));
+
+    if FQpSysInfo.NetworkConnected then
+    begin
+      SL.Add(AssDot(1310, 882, 5, '80DE4A'));
+      if FQpSysInfo.NetworkDetail <> '' then NetTxt := FQpSysInfo.NetworkDetail
+      else NetTxt := I18n.T('main.statusOnline');
+    end
+    else
+    begin
+      SL.Add(AssDot(1310, 882, 5, '7171F8'));
+      NetTxt := I18n.T('main.statusOffline');
+    end;
+    SL.Add(AssText(1324, 882, 4, 18, True, 'E8E4E0', TruncStr(NetTxt, 20)));
+
+    if FQpSysInfo.GamepadConnected then
+    begin
+      if FQpSysInfo.GamepadBatteryPct >= 0 then
+        PadTxt := I18n.T('main.statusGamepad') + ' · ' + IntToStr(FQpSysInfo.GamepadBatteryPct) + '%'
+      else
+        PadTxt := I18n.T('main.statusGamepad');
+      SL.Add(AssText(1600, 882, 4, 18, True, Acc, TruncStr(PadTxt, 20)));
+    end
+    else
+      SL.Add(AssText(1600, 882, 4, 18, False, 'A8A098', I18n.T('quickPanel.noGamepad')));
+
+    if FQpSysInfo.CpuLoadPercent >= 0 then
+    begin
+      CpuTxt := 'CPU ' + IntToStr(FQpSysInfo.CpuLoadPercent) + '%';
+      if FQpSysInfo.CpuTempC >= 0 then CpuTxt := CpuTxt + ' · ' + IntToStr(FQpSysInfo.CpuTempC) + '°C';
+    end
+    else if FQpSysInfo.CpuTempC >= 0 then CpuTxt := 'CPU ' + IntToStr(FQpSysInfo.CpuTempC) + '°C'
+    else CpuTxt := 'CPU -';
+    SL.Add(AssText(1304, 924, 4, 18, False, 'D4CCC4', CpuTxt));
+
+    if (FQpSysInfo.MemoryTotalMB > 0) and (FQpSysInfo.MemoryUsedMB >= 0) then
+      RamTxt := Format('RAM %.1f / %.1f GB', [FQpSysInfo.MemoryUsedMB / 1024.0, FQpSysInfo.MemoryTotalMB / 1024.0])
+    else
+      RamTxt := 'RAM -';
+    SL.Add(AssText(1600, 924, 4, 18, False, 'D4CCC4', RamTxt));
+
+    if FQpSysInfo.GpuLoadPercent >= 0 then
+    begin
+      GpuTxt := 'GPU ' + IntToStr(FQpSysInfo.GpuLoadPercent) + '%';
+      if FQpSysInfo.GpuTempC >= 0 then GpuTxt := GpuTxt + ' · ' + IntToStr(FQpSysInfo.GpuTempC) + '°C';
+    end
+    else if FQpSysInfo.GpuTempC >= 0 then GpuTxt := 'GPU ' + IntToStr(FQpSysInfo.GpuTempC) + '°C'
+    else GpuTxt := 'GPU -';
+    SL.Add(AssText(1304, 966, 4, 18, False, 'D4CCC4', GpuTxt));
+
+    // Bottom hint bar
+    SL.Add(AssText(1580, 1034, 5, 17, False, 'B4ACA4', TruncStr(I18n.T('quickPanel.footerHint'), 58)));
+
+    PushAssOverlay(OVL_ID_QUICK, SL.Text);
+  finally
+    SL.Free;
+  end;
+end;
+
 procedure TIptvSession.RenderStatusPillOverlay;
 var
   SL: TStringList;
@@ -3453,7 +4160,7 @@ begin
   PillW := Min(560, Max(320, Length(Txt) * 14 + 64));
   Y0 := 34;
   Y1 := 92;
-  if FOverlayMode = iomChannelList then
+  if (FOverlayMode = iomChannelList) or (FOverlayMode = iomQuickPanel) then
   begin
     X0 := 36;
     X1 := X0 + PillW;
@@ -3503,6 +4210,11 @@ begin
   begin
     FDirtyCtx := False;
     RenderContextMenuOverlay;
+  end;
+  if FDirtyQuick then
+  begin
+    FDirtyQuick := False;
+    RenderQuickPanelOverlay;
   end;
   if FDirtyPill then
   begin
@@ -3678,6 +4390,13 @@ begin
   // Detect live EPG event transition -> auto-show translucent bottom banner on new show!
   CheckLiveEventTransition;
 
+  // Refresh Quick Panel telemetry & clock every 2s while open
+  if (FOverlayMode = iomQuickPanel) and (NowTick - FQpLastSysTick >= 2000) then
+  begin
+    QpRefreshState(False);
+    FDirtyQuick := True;
+  end;
+
   // Refresh clock & progress bars once per minute when an overlay is visible
   CurMin := MinuteOf(Now);
   if CurMin <> FLastClockMin then
@@ -3686,6 +4405,7 @@ begin
     if FInfoBannerVisible then FDirtyInfo := True;
     if FOverlayMode = iomChannelList then FDirtyList := True;
     if FOverlayMode = iomFullGuide then FDirtyGuide := True;
+    if FOverlayMode = iomQuickPanel then FDirtyQuick := True;
   end;
 
   FlushDirtyOverlays;
@@ -3773,6 +4493,7 @@ begin
     Result := True;
   finally
     FlushPendingLastChannelSave;
+    FlushPendingPictureSave;
     if Assigned(FTickTimer) then
     begin
       FTickTimer.Enabled := False;
