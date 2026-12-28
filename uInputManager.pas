@@ -177,6 +177,7 @@ type
     procedure InjectMouseButton(IsRight, IsDown: Boolean);
     procedure InjectMouseWheel(DeltaSteps: LongInt);
     procedure InjectVirtualKey(KeySlot: Integer; IsDown: Boolean);
+    function InjectCloseActiveWindowCombo(APreferBrowserTabClose: Boolean): Boolean;
     property ActiveMode: TInputDeviceMode read FActiveMode;
     property InputsSuspended: Boolean read FInputsSuspended;
     property ExternalAppRunning: Boolean read FExternalAppRunning;
@@ -607,7 +608,10 @@ const
   BTN_RIGHT      = $111;
   KEY_ESC        = 1;
   KEY_BACKSPACE  = 14;
+  KEY_W          = 17;
   KEY_ENTER      = 28;
+  KEY_LEFTCTRL   = 29;
+  KEY_LEFTALT    = 56;
   KEY_SPACE      = 57;
   KEY_F1         = 59;
   KEY_F2         = 60;
@@ -651,6 +655,9 @@ const
   XK_Return               = $FF0D;
   XK_Escape               = $FF1B;
   XK_space                = $0020;
+  XK_w                    = $0077;
+  XK_Control_L            = $FFE3;
+  XK_Alt_L                = $FFE9;
   XK_Left                 = $FF51;
   XK_Up                   = $FF52;
   XK_Right                = $FF53;
@@ -741,11 +748,12 @@ end;
 
 procedure TInputManager.EnsureLinuxVirtualInput;
 const
-  KEY_CODES: array[0..13] of cuint16 = (
+  KEY_CODES: array[0..17] of cuint16 = (
     BTN_LEFT, BTN_RIGHT,
     KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
     KEY_ENTER, KEY_ESC, KEY_PAGEUP, KEY_PAGEDOWN,
-    KEY_VOLUMEDOWN, KEY_VOLUMEUP, KEY_BACKSPACE, KEY_SPACE
+    KEY_VOLUMEDOWN, KEY_VOLUMEUP, KEY_BACKSPACE, KEY_SPACE,
+    KEY_W, KEY_LEFTCTRL, KEY_LEFTALT, KEY_F4
   );
 var
   PreferWayland: Boolean;
@@ -1447,6 +1455,96 @@ begin
     if UCode = 0 then Exit;
     EmitUInputEvent(EV_KEY, UCode, Ord(IsDown));
     EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+  end;
+end;
+{$ENDIF}
+
+function TInputManager.InjectCloseActiveWindowCombo(APreferBrowserTabClose: Boolean): Boolean;
+{$IFDEF WINDOWS}
+var
+  Inputs: array[0..3] of TWinEmuInput;
+  ModVK, KeyVK: WORD;
+begin
+  Result := False;
+  if APreferBrowserTabClose then
+  begin
+    ModVK := VK_CONTROL;
+    KeyVK := Ord('W');
+  end
+  else
+  begin
+    ModVK := VK_MENU;
+    KeyVK := VK_F4;
+  end;
+  FillChar(Inputs, SizeOf(Inputs), 0);
+  Inputs[0].dwType := WIN_INPUT_KEYBOARD;
+  Inputs[0].ki.wVk := ModVK;
+  Inputs[1].dwType := WIN_INPUT_KEYBOARD;
+  Inputs[1].ki.wVk := KeyVK;
+  Inputs[2].dwType := WIN_INPUT_KEYBOARD;
+  Inputs[2].ki.wVk := KeyVK;
+  Inputs[2].ki.dwFlags := WIN_KEYEVENTF_KEYUP;
+  Inputs[3].dwType := WIN_INPUT_KEYBOARD;
+  Inputs[3].ki.wVk := ModVK;
+  Inputs[3].ki.dwFlags := WIN_KEYEVENTF_KEYUP;
+  Result := WinSendEmuInput(4, @Inputs[0], SizeOf(TWinEmuInput)) > 0;
+end;
+{$ELSE}
+var
+  ModSym, KeySym: culong;
+  ModKC, KeyKC: Byte;
+  ModCode, KeyCode: cuint16;
+begin
+  Result := False;
+  EnsureLinuxVirtualInput;
+  if FXTestReady then
+  begin
+    if APreferBrowserTabClose then
+    begin
+      ModSym := XK_Control_L;
+      KeySym := XK_w;
+    end
+    else
+    begin
+      ModSym := XK_Alt_L;
+      KeySym := XK_F4;
+    end;
+    ModKC := GXKeysymToKeycode(FXDisplay, ModSym);
+    KeyKC := GXKeysymToKeycode(FXDisplay, KeySym);
+    if (ModKC <> 0) and (KeyKC <> 0) then
+    begin
+      GXTestFakeKey(FXDisplay, cuint(ModKC), 1, 0);
+      GXTestFakeKey(FXDisplay, cuint(KeyKC), 1, 0);
+      GXTestFakeKey(FXDisplay, cuint(KeyKC), 0, 0);
+      GXTestFakeKey(FXDisplay, cuint(ModKC), 0, 0);
+      GXFlush(FXDisplay);
+      Exit(True);
+    end;
+  end
+  else if FUInputFD >= 0 then
+  begin
+    if APreferBrowserTabClose then
+    begin
+      ModCode := KEY_LEFTCTRL;
+      KeyCode := KEY_W;
+    end
+    else
+    begin
+      ModCode := KEY_LEFTALT;
+      KeyCode := KEY_F4;
+    end;
+    EmitUInputEvent(EV_KEY, ModCode, 1);
+    EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+    Sleep(15);
+    EmitUInputEvent(EV_KEY, KeyCode, 1);
+    EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+    Sleep(20);
+    EmitUInputEvent(EV_KEY, KeyCode, 0);
+    EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+    Sleep(15);
+    EmitUInputEvent(EV_KEY, ModCode, 0);
+    EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+    Exit(True);
   end;
 end;
 {$ENDIF}

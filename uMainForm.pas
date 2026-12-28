@@ -105,7 +105,9 @@ type
     FQuickPanelOpen: Boolean;
     FQuickPanelLaunchQueued: Boolean;
     FQuickPanelAllowOverNative: Boolean;
+    FKillExternalQueued: Boolean;
     FCompanionQrOpen: Boolean;
+    FLastOverlayClosedTick: QWord;
     FCompanionTimer: TTimer;
     FLastCompanionSnapTick: QWord;
     FShowPowerOverlay: Boolean;
@@ -236,6 +238,7 @@ type
     procedure PushCompanionStateSnapshot;
     procedure CompanionTimerTimer(Sender: TObject);
     procedure ExecuteCompanionCmd(const Cmd: TCompanionCmd);
+    procedure DoKillExternalAppAsync(Data: PtrInt);
     procedure KillRunningExternalApp;
     function GetSleepTimerRemainingSec: Int64;
     function FormatSleepTimerValue: string;
@@ -946,7 +949,9 @@ begin
   FQuickPanelOpen := False;
   FQuickPanelLaunchQueued := False;
   FQuickPanelAllowOverNative := False;
+  FKillExternalQueued := False;
   FCompanionQrOpen := False;
+  FLastOverlayClosedTick := 0;
   FLastCompanionSnapTick := 0;
   FPendingMinimize := False;
   FLaunchingTitle := '';
@@ -1135,7 +1140,8 @@ begin
      (WindowState <> wsMinimized) and
      (not (HandleAllocated and IsLauncherWindowMinimized(PtrUInt(Handle)))) and
      (FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa) and
-     (GetTickCount64 - FLaunchTick >= 1500) then
+     (GetTickCount64 - FLaunchTick >= 1500) and
+     ((FLastOverlayClosedTick = 0) or (GetTickCount64 - FLastOverlayClosedTick >= 1200)) then
   begin
     FinishExternalAppSession(True);
     Exit;
@@ -3213,6 +3219,7 @@ begin
       RestoreExternalForegroundWindow(PrevWinRef);
 
     FVirtualKeyboardOpen := False;
+    FLastOverlayClosedTick := GetTickCount64;
     FInputMgr.PausePolling(False);
     if FRunningSharedPwa or FRunningShellApp or (Assigned(FRunningProcess) and FRunningProcess.Running) then
       ProcessMonitorTimer.Enabled := True
@@ -3278,12 +3285,24 @@ begin
       FQuickPanelOpen := False;
       FQuickPanelLaunchQueued := False;
       FQuickPanelAllowOverNative := False;
+      FLastOverlayClosedTick := GetTickCount64;
       FInputMgr.PausePolling(False);
     end;
 
     if PanelRes = qprCloseActiveApp then
     begin
-      if ExtRunning then KillRunningExternalApp;
+      if ExtRunning then
+      begin
+        // Give Wayland/compositor a brief moment to return keyboard focus to the browser
+        // underneath after destroying the LayerShell Quick Panel before sending Ctrl+W.
+        if FRunningSharedPwa or FRunningShellApp then
+        begin
+          Application.ProcessMessages;
+          Sleep(120);
+          Application.ProcessMessages;
+        end;
+        KillRunningExternalApp;
+      end;
       Exit;
     end;
 
@@ -3408,6 +3427,8 @@ begin
     if AExternalMode and IsWaylandSession then SendToBack;
     {$ENDIF}
     FCompanionQrOpen := False;
+    if AExternalMode then
+      FLastOverlayClosedTick := GetTickCount64;
     FInputMgr.PausePolling(False);
     if not AExternalMode then
       ForceRepaintOwnerForm(Self);
@@ -3545,7 +3566,7 @@ procedure TMainForm.ExecuteCompanionCmd(const Cmd: TCompanionCmd);
     Result := '#38bdf8';
   end;
 var
-  ExtRunning, ModalActive, IsRight: Boolean;
+  ExtRunning, IsLauncherFg, SendToExternal, ModalActive, IsRight: Boolean;
   PrevWinRef, NormUrl: string;
   KeySlot, I, FoundIdx: Integer;
   ModalKey: Word;
@@ -3553,6 +3574,13 @@ var
   It: TLauncherItem;
 begin
   ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
+  {$IFDEF WINDOWS}
+  IsLauncherFg := (WindowState <> wsMinimized) and
+                  (Active or (HandleAllocated and IsLauncherWindowForeground(PtrUInt(Handle))));
+  {$ELSE}
+  IsLauncherFg := (WindowState <> wsMinimized) and Active;
+  {$ENDIF}
+  SendToExternal := ExtRunning or (not IsLauncherFg);
   ModalActive := IsAnyModalActive;
   case Cmd.Kind of
     ccTypeText:
@@ -3565,7 +3593,7 @@ begin
           SendTextToExternalWindow(PrevWinRef, Cmd.TextVal, Cmd.BoolVal, not Cmd.BoolVal2);
           Exit;
         end;
-        if ExtRunning then
+        if SendToExternal then
           PrevWinRef := CaptureExternalForegroundWindow
         else
           PrevWinRef := '';
@@ -3629,6 +3657,29 @@ begin
           Application.QueueAsyncCall(@DoOpenQuickPanelAsync, 0);
           Exit;
         end;
+        // Handle Web Companion "Close App" even if the Quick Panel is currently open:
+        // dismiss the panel first, then close the underlying app once focus returns.
+        if (Cmd.StrVal1 = 'killExternalApp') and (not FLiveTvActive) then
+        begin
+          if FQuickPanelOpen then
+          begin
+            ForceCloseActiveModal;
+            if not FKillExternalQueued then
+            begin
+              FKillExternalQueued := True;
+              Application.QueueAsyncCall(@DoKillExternalAppAsync, 0);
+            end;
+            Exit;
+          end;
+          if ExtRunning then
+            KillRunningExternalApp
+          else if SendToExternal then
+          begin
+            if not FInputMgr.InjectCloseActiveWindowCombo(True) then
+              SendCloseShortcutFallback(True);
+          end;
+          Exit;
+        end;
         if ModalActive then
         begin
           ModalKey := 0;
@@ -3677,8 +3728,9 @@ begin
           Exit;
         end;
         // Inject virtual navigation keys to ANY active external app (PWAs, Kodi, VLC, games, etc.)
-        // and never fall through to MainForm actions in the background while an external app is running.
-        if ExtRunning then
+        // whenever an external app is tracked OR PlayOnTV is not the active foreground window,
+        // so background PlayOnTV never steals Web Companion remote input from Netflix/browsers.
+        if SendToExternal then
         begin
           KeySlot := -1;
           if Cmd.StrVal1 = 'up' then KeySlot := 0
@@ -3929,9 +3981,32 @@ begin
   end;
 end;
 
+procedure TMainForm.DoKillExternalAppAsync(Data: PtrInt);
+var
+  ExtRunning: Boolean;
+begin
+  if Data = 0 then ;
+  FKillExternalQueued := False;
+  if FLiveTvActive then Exit;
+  Application.ProcessMessages;
+  Sleep(120);
+  Application.ProcessMessages;
+  ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
+  if ExtRunning then
+    KillRunningExternalApp
+  else if (not Active) or (WindowState = wsMinimized) then
+  begin
+    if not FInputMgr.InjectCloseActiveWindowCombo(True) then
+      SendCloseShortcutFallback(True);
+  end;
+end;
+
 procedure TMainForm.KillRunningExternalApp;
 var
   SigFile, VkSigFile: string;
+  {$IFNDEF WINDOWS}
+  ClosedShared: Boolean;
+  {$ENDIF}
 begin
   SigFile := GetKillBrowserSignalFile;
   if FileExists(SigFile) then DeleteFile(SigFile);
@@ -3942,12 +4017,35 @@ begin
   ProcessMonitorTimer.Enabled := False;
   if FRunningShellApp or FRunningSharedPwa then
   begin
+    {$IFDEF WINDOWS}
     if (FTrackedExternalWnd = 0) and HandleAllocated then
       FTrackedExternalWnd := FindNewExternalWindowHandle(PtrUInt(Handle), FPreLaunchWnds);
     if (FTrackedExternalWnd = 0) and HandleAllocated then
       FTrackedExternalWnd := CaptureActiveExternalWindowHandle(PtrUInt(Handle));
     if FTrackedExternalWnd <> 0 then
-      CloseExternalWindowHandle(FTrackedExternalWnd);
+      CloseExternalWindowHandle(FTrackedExternalWnd)
+    else if Assigned(FRunningProcess) and FRunningProcess.Running then
+      TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine)
+    else
+      FInputMgr.InjectCloseActiveWindowCombo(FRunningSharedPwa);
+    {$ELSE}
+    ClosedShared := False;
+    // 1. If the launched browser/app process itself is still alive, terminate it gracefully
+    //    (meaning PlayOnTV spawned this instance rather than handing off to an existing browser).
+    if Assigned(FRunningProcess) and FRunningProcess.Running then
+    begin
+      TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine);
+      ClosedShared := True;
+    end;
+    // 2. If Chrome/Vivaldi/Firefox handed off the --app window to an already-running browser
+    //    instance (so FRunningProcess already exited), close ONLY the active PWA window via
+    //    Ctrl+W (or Alt+F4 for non-PWA) without terminating unrelated desktop browser tabs.
+    if not ClosedShared then
+    begin
+      if not FInputMgr.InjectCloseActiveWindowCombo(FRunningSharedPwa) then
+        SendCloseShortcutFallback(FRunningSharedPwa);
+    end;
+    {$ENDIF}
   end
   else
   begin
@@ -4053,6 +4151,7 @@ begin
      (not FPendingMinimize) and
      FLauncherLeftForeground and
      (NowTick - FLaunchTick >= 2000) and
+     ((FLastOverlayClosedTick = 0) or (NowTick - FLastOverlayClosedTick >= 1200)) and
      (WindowState <> wsMinimized) and
      {$IFDEF WINDOWS}
      HandleAllocated and

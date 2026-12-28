@@ -24,6 +24,7 @@ function ApplyWaylandLayerShellOverlay(
   aDesiredW: Integer = 0;
   aDesiredH: Integer = 0
 ): Boolean;
+function IsFormUsingLayerShell(aForm: TForm): Boolean;
 function ShowExternalOverlayModal(
   aForm: TForm;
   aAnchor: TWaylandLayerAnchor;
@@ -72,6 +73,7 @@ function WinSetForegroundWindow(hWnd: THandle): LongBool; stdcall; external 'use
 
 {$IF DEFINED(UNIX) AND DEFINED(LCLQt6)}
 type
+  PLayerQtSize = ^TLayerQtSize;
   TLayerQtSize = record
     W: LongInt;
     H: LongInt;
@@ -79,7 +81,7 @@ type
   TLsqtWindowGet = function(AWin: Pointer): Pointer; cdecl;
   TLsqtSetInt = procedure(ASelf: Pointer; AVal: LongInt); cdecl;
   TLsqtSetBool = procedure(ASelf: Pointer; AVal: ByteBool); cdecl;
-  TLsqtSetSize = procedure(ASelf: Pointer; const ASize: TLayerQtSize); cdecl;
+  TLsqtSetSize = procedure(ASelf: Pointer; ASize: PLayerQtSize); cdecl;
 
 var
   GLsqtLoaded: Boolean = False;
@@ -193,7 +195,9 @@ begin
         Sz.H := 0 // Protocol requirement when anchored to both Top and Bottom: compositor fills monitor height
       else
         Sz.H := aDesiredH;
-      GLsqtSetDesiredSize(LayerWin, Sz);
+      // Pass pointer explicitly: C++ signature is setDesiredSize(const QSize&),
+      // whereas FPC 'const' on an 8-byte record passes by value on x86_64 and segfaults!
+      GLsqtSetDesiredSize(LayerWin, @Sz);
     end;
 
     Result := True;
@@ -530,6 +534,14 @@ begin
   end;
 end;
 
+var
+  GActiveLayerShellForm: TForm = nil;
+
+function IsFormUsingLayerShell(aForm: TForm): Boolean;
+begin
+  Result := Assigned(aForm) and (aForm = GActiveLayerShellForm);
+end;
+
 function ShowExternalOverlayModal(
   aForm: TForm;
   aAnchor: TWaylandLayerAnchor;
@@ -538,17 +550,20 @@ function ShowExternalOverlayModal(
 ): TModalResult;
 var
   UsedLayerShell: Boolean;
+  PrevLayerForm: TForm;
 begin
   Result := mrCancel;
   if not Assigned(aForm) then Exit;
   UsedLayerShell := ApplyWaylandLayerShellOverlay(aForm, aAnchor, aDesiredW, aDesiredH);
   PushTopLevelModal(aForm);
+  PrevLayerForm := GActiveLayerShellForm;
   try
     if UsedLayerShell then
     begin
       // IMPORTANT: Never call LCL ShowModal on a LayerShellQt6 window!
       // LCL-Qt6 TQtWSCustomForm.ShowHide runs QWidget_setParent(..., ActiveWin) when fsModal is set,
       // which destroys the QWindow, drops LayerShellQt, and reparents the overlay onto MainForm!
+      GActiveLayerShellForm := aForm;
       aForm.ModalResult := mrNone;
       aForm.Show;
       while (aForm.ModalResult = mrNone) and aForm.Visible and (not Application.Terminated) do
@@ -559,6 +574,7 @@ begin
     else
       Result := aForm.ShowModal;
   finally
+    GActiveLayerShellForm := PrevLayerForm;
     PopTopLevelModal(aForm);
   end;
 end;
@@ -1461,13 +1477,16 @@ procedure TVirtualKeyboardForm.OnShowKB(Sender: TObject);
 begin
   if FExternalMode then
   begin
-    BringToFront;
-    if HandleAllocated then
-      ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
-    else
-      ForceOverlayWindowToForeground(0, True, Caption);
-    FFocusAttempts := 5;
-    FFocusTimer.Enabled := True;
+    if not IsFormUsingLayerShell(Self) then
+    begin
+      BringToFront;
+      if HandleAllocated then
+        ForceOverlayWindowToForeground(PtrUInt(Handle), True, Caption)
+      else
+        ForceOverlayWindowToForeground(0, True, Caption);
+      FFocusAttempts := 5;
+      FFocusTimer.Enabled := True;
+    end;
     if CanFocus then SetFocus;
   end
   else

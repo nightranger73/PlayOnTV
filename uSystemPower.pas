@@ -78,6 +78,7 @@ function IsLauncherWindowMinimized(aWinHandle: PtrUInt): Boolean;
 function IsLauncherWindowForeground(aWinHandle: PtrUInt): Boolean;
 function IsWindowHandleForeground(aWinHandle: PtrUInt): Boolean;
 procedure CloseExternalWindowHandle(aWnd: PtrUInt);
+function SendCloseShortcutFallback(APreferBrowserTabClose: Boolean): Boolean;
 function CaptureExternalForegroundWindow: string;
 procedure RestoreExternalForegroundWindow(const WinRef: string);
 function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean;
@@ -2755,6 +2756,72 @@ begin
   try
     Clipboard.AsText := TextToSend;
   except
+  end;
+end;
+{$ENDIF}
+
+function SendCloseShortcutFallback(APreferBrowserTabClose: Boolean): Boolean;
+{$IFDEF WINDOWS}
+begin
+  if APreferBrowserTabClose then ;
+  Result := False;
+end;
+{$ELSE}
+  function RunShortcutTool(const BinName: string; const Args: array of string): Boolean;
+  var
+    BinPath: string;
+    Proc: TProcess;
+    I: Integer;
+  begin
+    Result := False;
+    BinPath := FindDefaultExecutablePath(BinName);
+    if BinPath = '' then Exit;
+    Proc := TProcess.Create(nil);
+    try
+      try
+        Proc.Executable := BinPath;
+        for I := Low(Args) to High(Args) do
+          Proc.Parameters.Add(Args[I]);
+        SanitizeAppImageChildEnvironment(Proc);
+        Proc.Options := [poWaitOnExit, poNoConsole];
+        Proc.Execute;
+        Result := (Proc.ExitStatus = 0);
+      except
+        Result := False;
+      end;
+    finally
+      Proc.Free;
+    end;
+  end;
+begin
+  Result := False;
+  if IsWaylandSession then
+  begin
+    if APreferBrowserTabClose then
+    begin
+      if RunShortcutTool('wtype', ['-M', 'ctrl', '-k', 'w', '-m', 'ctrl']) then Exit(True);
+      if RunShortcutTool('ydotool', ['key', '29:1', '17:1', '17:0', '29:0']) then Exit(True);
+      if RunShortcutTool('xdotool', ['key', '--clearmodifiers', 'ctrl+w']) then Exit(True);
+    end
+    else
+    begin
+      if RunShortcutTool('wtype', ['-M', 'alt', '-k', 'F4', '-m', 'alt']) then Exit(True);
+      if RunShortcutTool('ydotool', ['key', '56:1', '62:1', '62:0', '56:0']) then Exit(True);
+      if RunShortcutTool('xdotool', ['key', '--clearmodifiers', 'alt+F4']) then Exit(True);
+    end;
+  end
+  else
+  begin
+    if APreferBrowserTabClose then
+    begin
+      if RunShortcutTool('xdotool', ['key', '--clearmodifiers', 'ctrl+w']) then Exit(True);
+      if RunShortcutTool('ydotool', ['key', '29:1', '17:1', '17:0', '29:0']) then Exit(True);
+    end
+    else
+    begin
+      if RunShortcutTool('xdotool', ['key', '--clearmodifiers', 'alt+F4']) then Exit(True);
+      if RunShortcutTool('ydotool', ['key', '56:1', '62:1', '62:0', '56:0']) then Exit(True);
+    end;
   end;
 end;
 {$ENDIF}

@@ -786,8 +786,10 @@ end;
 procedure TQuickPanelForm.OnShowPanel(Sender: TObject);
 var
   TargetW, TargetH: Integer;
+  LayerShellOn: Boolean;
 begin
-  if FExternalMode and (not FUsingLayerShell) then
+  LayerShellOn := FUsingLayerShell or IsFormUsingLayerShell(Self);
+  if FExternalMode and (not LayerShellOn) then
   begin
     TargetW := FTargetBounds.Right - FTargetBounds.Left;
     TargetH := FTargetBounds.Bottom - FTargetBounds.Top;
@@ -812,7 +814,7 @@ begin
 
   if FExternalMode then
   begin
-    if not FUsingLayerShell then
+    if not LayerShellOn then
     begin
       BringToFront;
       if HandleAllocated then
@@ -2026,10 +2028,7 @@ begin
   );
   try
     if AExternalMode then
-    begin
-      Panel.FUsingLayerShell := IsWaylandSession;
-      ShowExternalOverlayModal(Panel, wlaRightFullHeight, Panel.Width, 0);
-    end
+      ShowExternalOverlayModal(Panel, wlaRightFullHeight, Panel.Width, 0)
     else
       ShowModalOverOwner(AOwner, Panel, True);
     Result := Panel.PanelResult;
