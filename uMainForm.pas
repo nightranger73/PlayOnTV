@@ -14,7 +14,7 @@ interface
 uses
   Classes, SysUtils, Types, Math, DateUtils, Forms, Controls, Graphics, Dialogs, ExtCtrls, Process,
   LCLType, IntfGraphics, GraphType, FPImage, fpjson,
-  uTypes, uInputManager, uAppDiscovery, uSystemPower, uScreenInhibit, uUiAudio,
+  uTypes, uInputManager, uAppDiscovery, uSystemPower, uDisplayColor, uScreenInhibit, uUiAudio,
   uConfigDialog, uDialogCommon, uI18n, uMainHelpers, uAudioControl, uQuickPanel, uWebCompanion, uIptvPlayer;
 
 type
@@ -41,6 +41,7 @@ type
     procedure FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
     procedure PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;
       Shift: TShiftState; X, Y: Integer);
+    procedure PaintBoxUIMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
     procedure PaintBoxUIPaint(Sender: TObject);
     procedure ProcessMonitorTimerTimer(Sender: TObject);
     procedure RestoreTimerTimer(Sender: TObject);
@@ -64,6 +65,13 @@ type
     FTopBtnGlass: TBitmap;
     FOverlayGlass: TBitmap;
     FLaunchGlass: TBitmap;
+    FIdleDimBmp: TBitmap;
+    FIdleDimBmpAlpha: Integer;
+    FLastUserActivityTick: QWord;
+    FIdleDimActive: Boolean;
+    FIdleDimAlpha: Double;
+    FLastMouseWakePt: TPoint;
+    FIdleClockDriftStep: Integer;
     FActiveTabIndex: Integer;
     FSelectedTileIndex: Integer;
     FScrollRow: Integer;
@@ -85,8 +93,10 @@ type
     FRunningCommandLine: string;
     FRunningSharedPwa: Boolean;
     FRunningShellApp: Boolean;
+    FRunningItemId: string;
     FRunningItemTitle: string;
     FRunningItemIsPWA: Boolean;
+    FPwaPicDirty: Boolean;
     FPendingMinimize: Boolean;
     FLaunchingTitle: string;
     FLaunchAnimStep: Integer;
@@ -231,6 +241,8 @@ type
     procedure FinishExternalAppSession(aRestoreWindow: Boolean);
     procedure OpenExternalVirtualKeyboard;
     procedure DoOpenExtVirtKbAsync(Data: PtrInt);
+    function FindLauncherItemById(const AId: string): TLauncherItem;
+    procedure HandlePwaPictureChange(const AState: TQuickPictureState);
     procedure QueueOpenQuickPanel(AAllowOverNative: Boolean = False);
     procedure OpenQuickPanel(AAllowOverNative: Boolean = False);
     procedure DoOpenQuickPanelAsync(Data: PtrInt);
@@ -260,6 +272,9 @@ type
     procedure DrawPowerOverlay(aCanvas: TCanvas; aW, aH: Integer);
     procedure DrawContextMenuOverlay(aCanvas: TCanvas; aW, aH: Integer);
     procedure DrawLaunchingOverlay(aCanvas: TCanvas; aW, aH: Integer);
+    procedure NoteUserActivity;
+    function WakeFromIdleDim: Boolean;
+    procedure DrawIdleDimOverlay(aCanvas: TCanvas; aW, aH: Integer);
   end;
 
 var
@@ -383,8 +398,45 @@ begin
   else
     FFocusZoom := TargetZoom;
 
-  // 3. Gentle breathing accent glow on the focused tile (skip when context menu open or Android TV idle)
-  if (not FFocusOnTabs) and (not FShowPowerOverlay) and (not FShowContextMenu) and
+  // 3. Launcher inactivity OLED screen dimmer (only when foreground & idle on launcher)
+  if Assigned(FConfig) and (FConfig.Settings.IdleDimMinutes > 0) and
+     (not FLiveTvActive) and (not IsExternalOverlayOpen) and
+     (not FShowPowerOverlay) and (not FShowContextMenu) then
+  begin
+    if (not FIdleDimActive) and
+       (NowTick - FLastUserActivityTick >= QWord(FConfig.Settings.IdleDimMinutes) * 60000) then
+    begin
+      FIdleDimActive := True;
+      FIdleClockDriftStep := 0;
+    end;
+  end
+  else
+    FIdleDimActive := False;
+
+  if FIdleDimActive and Assigned(FConfig) then
+  begin
+    if Abs(FConfig.Settings.IdleDimPercent - FIdleDimAlpha) > 0.35 then
+    begin
+      FIdleDimAlpha := FIdleDimAlpha + (FConfig.Settings.IdleDimPercent - FIdleDimAlpha) * (1.0 - Exp(-3.0 * Dt));
+      if Abs(FConfig.Settings.IdleDimPercent - FIdleDimAlpha) <= 0.35 then
+        FIdleDimAlpha := FConfig.Settings.IdleDimPercent;
+      NeedRepaint := True;
+    end
+    else
+      FIdleDimAlpha := FConfig.Settings.IdleDimPercent;
+  end
+  else if FIdleDimAlpha > 0.35 then
+  begin
+    FIdleDimAlpha := FIdleDimAlpha * Exp(-18.0 * Dt);
+    if FIdleDimAlpha <= 0.35 then
+      FIdleDimAlpha := 0.0;
+    NeedRepaint := True;
+  end
+  else
+    FIdleDimAlpha := 0.0;
+
+  // 4. Gentle breathing accent glow on the focused tile (paused while fully dimmed to save power)
+  if (not FIdleDimActive) and (not FFocusOnTabs) and (not FShowPowerOverlay) and (not FShowContextMenu) and
      (ActiveLayoutMode <> 'android-tv') then
   begin
     FGlowPhase := FGlowPhase + Dt * 2.4;
@@ -399,6 +451,27 @@ begin
 
   if NeedRepaint then
     PaintBoxUI.Invalidate;
+end;
+
+procedure TMainForm.NoteUserActivity;
+begin
+  FLastUserActivityTick := GetTickCount64;
+  if FIdleDimActive then
+  begin
+    FIdleDimActive := False;
+    PaintBoxUI.Invalidate;
+  end;
+end;
+
+function TMainForm.WakeFromIdleDim: Boolean;
+begin
+  Result := FIdleDimActive or (FIdleDimAlpha >= 8.0);
+  FLastUserActivityTick := GetTickCount64;
+  if FIdleDimActive or (FIdleDimAlpha > 0.0) then
+  begin
+    FIdleDimActive := False;
+    PaintBoxUI.Invalidate;
+  end;
 end;
 
 function TMainForm.ActiveLayoutMode: string;
@@ -923,6 +996,15 @@ begin
   FTopBtnGlass := nil;
   FOverlayGlass := nil;
   FLaunchGlass := nil;
+  FIdleDimBmp := nil;
+  FIdleDimBmpAlpha := -1;
+  FLastUserActivityTick := GetTickCount64;
+  FIdleDimActive := False;
+  FIdleDimAlpha := 0.0;
+  FLastMouseWakePt := Point(-1000, -1000);
+  FIdleClockDriftStep := 0;
+  if Assigned(PaintBoxUI) then
+    PaintBoxUI.OnMouseMove := @PaintBoxUIMouseMove;
   FTileGlassSize := 0;
   FFavTileGlassSize := 0;
   FTileGlassScaleKey := 0;
@@ -949,8 +1031,10 @@ begin
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FRunningItemId := '';
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
+  FPwaPicDirty := False;
   FVirtualKeyboardOpen := False;
   FVirtKbLaunchQueued := False;
   FQuickPanelOpen := False;
@@ -1155,7 +1239,10 @@ begin
     Exit;
   end;
   if (Screen.ActiveForm = Self) and (not IsExternalOverlayOpen) and (not IsEmbeddedModalActive) and (not FLiveTvActive) then
+  begin
+    NoteUserActivity;
     FInputMgr.PausePolling(False);
+  end;
 end;
 
 procedure TMainForm.FormWindowStateChange(Sender: TObject);
@@ -1216,6 +1303,7 @@ begin
   if Assigned(FAnimTimer) then FAnimTimer.Enabled := False;
   if Assigned(FCompanionTimer) then FCompanionTimer.Enabled := False;
   WebCompanion.StopServer;
+  ResetDisplayColorProfile;
   SetScreenSaverInhibit(False);
 
   FreeAndNil(FUpdateCheckThread);
@@ -1231,6 +1319,7 @@ begin
   FreeAndNil(FTopBtnGlass);
   FreeAndNil(FOverlayGlass);
   FreeAndNil(FLaunchGlass);
+  FreeAndNil(FIdleDimBmp);
   SetLength(FSubmenuStack, 0);
   SetLength(FFavRecentItems, 0);
   FreeAndNil(FConfig);
@@ -1526,6 +1615,8 @@ begin
   if NowStr <> FClockText then
   begin
     FClockText := NowStr;
+    if FIdleDimActive then
+      FIdleClockDriftStep := (FIdleClockDriftStep + 1) mod 5;
     NeedPaint := True;
   end;
 
@@ -1563,6 +1654,11 @@ end;
 
 procedure TMainForm.FormKeyDown(Sender: TObject; var Key: Word; Shift: TShiftState);
 begin
+  if WakeFromIdleDim then
+  begin
+    Key := 0;
+    Exit;
+  end;
   if FPendingMinimize and ((Key = VK_ESCAPE) or (Key = VK_BACK)) then
   begin
     Key := 0;
@@ -2030,6 +2126,7 @@ begin
       FConfig.SaveToFile(FConfigFile);
       SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
       ResetDisplayOffWatcher(5000);
+      NoteUserActivity;
       if FHasUpdateNotice and
          (NormalizeVersionStr(FConfig.Settings.SkippedUpdateVersion) = FUpdateInfo.LatestVersion) then
         FHasUpdateNotice := False;
@@ -2203,9 +2300,13 @@ begin
 
   if aAction = naKillExternalApp then
   begin
+    NoteUserActivity;
     KillRunningExternalApp;
     Exit;
   end;
+
+  if WakeFromIdleDim then
+    Exit;
 
   if aAction = naReturnToLauncher then
   begin
@@ -2896,8 +2997,13 @@ begin
 
   FRunningSharedPwa := (Item.Kind = likPWA) and (not Item.PwaIsolatedProfile);
   FRunningShellApp := (Item.Kind = likNative) and (Pos('shell:appsfolder\', LowerCase(Trim(Item.Args))) = 1);
+  FRunningItemId := Item.ID;
   FRunningItemTitle := Item.Title;
   FRunningItemIsPWA := (Item.InputPolicy = ipPWA);
+  FPwaPicDirty := False;
+  if (Item.Kind = likPWA) and
+     ((Item.PicBrightness <> 0) or (Item.PicContrast <> 0) or (Abs(Item.PicColorTemp - 6500) >= 50)) then
+    ApplyDisplayColorProfile(Item.PicBrightness, Item.PicContrast, Item.PicColorTemp, FConfig.Settings.TargetMonitorIndex);
   FPendingMinimize := True;
   FLaunchingTitle := Item.Title;
   FLaunchAnimStep := 0;
@@ -3177,8 +3283,11 @@ begin
   FRunningCommandLine := '';
   FRunningSharedPwa := False;
   FRunningShellApp := False;
+  FRunningItemId := '';
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
+  FPwaPicDirty := False;
+  ResetDisplayColorProfile;
   FPendingMinimize := False;
   FLaunchingTitle := '';
   FLaunchAnimStep := 0;
@@ -3204,6 +3313,7 @@ begin
   end;
   // Re-sync focus guard now that the launcher window is back in the foreground.
   FInputMgr.SetExternalAppRunning(False, False);
+  NoteUserActivity;
   if not IsExternalOverlayOpen then
     FInputMgr.PausePolling(False);
   PaintBoxUI.Invalidate;
@@ -3279,11 +3389,62 @@ begin
   OpenQuickPanel(FQuickPanelAllowOverNative);
 end;
 
+function TMainForm.FindLauncherItemById(const AId: string): TLauncherItem;
+  function SearchArr(const Arr: array of TLauncherItem): TLauncherItem;
+  var
+    K: Integer;
+    Sub: TLauncherItem;
+  begin
+    Result := nil;
+    for K := 0 to High(Arr) do
+    begin
+      if not Assigned(Arr[K]) then Continue;
+      if Arr[K].ID = AId then Exit(Arr[K]);
+      if Length(Arr[K].Children) > 0 then
+      begin
+        Sub := SearchArr(Arr[K].Children);
+        if Assigned(Sub) then Exit(Sub);
+      end;
+    end;
+  end;
+var
+  I: Integer;
+begin
+  Result := nil;
+  if (AId = '') or (not Assigned(FConfig)) then Exit;
+  for I := 0 to High(FConfig.Tabs) do
+  begin
+    if not Assigned(FConfig.Tabs[I]) then Continue;
+    Result := SearchArr(FConfig.Tabs[I].Items);
+    if Assigned(Result) then Exit;
+  end;
+end;
+
+procedure TMainForm.HandlePwaPictureChange(const AState: TQuickPictureState);
+var
+  RunIt: TLauncherItem;
+begin
+  RunIt := FindLauncherItemById(FRunningItemId);
+  if Assigned(RunIt) then
+  begin
+    RunIt.PicBrightness := AState.Brightness;
+    RunIt.PicContrast := AState.Contrast;
+    RunIt.PicColorTemp := AState.ColorTemp;
+    FPwaPicDirty := True;
+  end;
+  ApplyDisplayColorProfile(AState.Brightness, AState.Contrast, AState.ColorTemp,
+    FConfig.Settings.TargetMonitorIndex);
+end;
+
 procedure TMainForm.OpenQuickPanel(AAllowOverNative: Boolean = False);
 var
   ExtRunning, UseExternalOverlay: Boolean;
   PrevWinRef, QpSigFile, ActiveTitle: string;
   PanelRes: TQuickPanelResult;
+  RunIt: TLauncherItem;
+  PwaPicState: TQuickPictureState;
+  PicStatePtr: PQuickPictureState;
+  PicCb: TQuickPictureChangeEvent;
 begin
   if IsExternalOverlayOpen then Exit;
   QpSigFile := GetQuickPanelSignalFile;
@@ -3300,10 +3461,25 @@ begin
     FQuickPanelOpen := True;
     PrevWinRef := CaptureExternalForegroundWindow;
     ProcessMonitorTimer.Enabled := False;
+    PicStatePtr := nil;
+    PicCb := nil;
+    FPwaPicDirty := False;
+    FillChar(PwaPicState, SizeOf(PwaPicState), 0);
+    PwaPicState.ColorTemp := 6500;
     if ExtRunning then
     begin
       ActiveTitle := Trim(FRunningItemTitle);
       if ActiveTitle = '' then ActiveTitle := I18n.T('quickPanel.activePwaFallback');
+      RunIt := FindLauncherItemById(FRunningItemId);
+      if Assigned(RunIt) and (RunIt.Kind = likPWA) and IsDisplayColorSupported then
+      begin
+        PwaPicState.Enabled := True;
+        PwaPicState.Brightness := RunIt.PicBrightness;
+        PwaPicState.Contrast := RunIt.PicContrast;
+        PwaPicState.ColorTemp := RunIt.PicColorTemp;
+        PicStatePtr := @PwaPicState;
+        PicCb := @HandlePwaPictureChange;
+      end;
     end
     else
       ActiveTitle := '';
@@ -3319,12 +3495,17 @@ begin
         FInputMgr.GamepadConnected,
         FConfig.Settings.TargetMonitorIndex,
         FConfig.Settings.UiSoundsEnabled,
-        nil,
-        nil,
+        PicStatePtr,
+        PicCb,
         FInputMgr
       );
     finally
       if FileExists(QpSigFile) then DeleteFile(QpSigFile);
+      if FPwaPicDirty and Assigned(FConfig) then
+      begin
+        FPwaPicDirty := False;
+        FConfig.SaveToFile(FConfigFile);
+      end;
       {$IFNDEF WINDOWS}
       if IsWaylandSession then SendToBack;
       {$ENDIF}
@@ -3627,6 +3808,12 @@ begin
   {$ENDIF}
   SendToExternal := ExtRunning or (not IsLauncherFg);
   ModalActive := IsAnyModalActive;
+  if (not SendToExternal) and (not ModalActive) and (not FLiveTvActive) then
+  begin
+    if (Cmd.Kind = ccNav) and WakeFromIdleDim then
+      Exit;
+    NoteUserActivity;
+  end;
   case Cmd.Kind of
     ccTypeText:
       begin
@@ -4447,6 +4634,16 @@ begin
     FinishExternalAppSession(True);
 end;
 
+procedure TMainForm.PaintBoxUIMouseMove(Sender: TObject; Shift: TShiftState; X, Y: Integer);
+begin
+  if Shift = [] then ;
+  if (Abs(X - FLastMouseWakePt.X) >= 8) or (Abs(Y - FLastMouseWakePt.Y) >= 8) then
+  begin
+    FLastMouseWakePt := Point(X, Y);
+    NoteUserActivity;
+  end;
+end;
+
 procedure TMainForm.PaintBoxUIMouseDown(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 var
@@ -4458,6 +4655,7 @@ var
   LayoutModeStr: string;
 begin
   if (Button <> mbLeft) and (Button <> mbRight) then Exit;
+  if WakeFromIdleDim then Exit;
   W := PaintBoxUI.Width;
   H := PaintBoxUI.Height;
 
@@ -6235,6 +6433,65 @@ begin
   if (FToastMsg <> '') and (GetTickCount64 < FToastExpireTick) then DrawToastOverlay(C, W, H);
   if IsEmbeddedModalActive and Assigned(FOverlayGlass) then
     C.StretchDraw(Rect(-Sc(24), -Sc(24), W + Sc(24), H + Sc(24)), FOverlayGlass);
+  if (not IsEmbeddedModalActive) and (FIdleDimAlpha >= 0.5) then
+    DrawIdleDimOverlay(C, W, H);
+end;
+
+procedure TMainForm.DrawIdleDimOverlay(aCanvas: TCanvas; aW, aH: Integer);
+const
+  // 5 gentle OLED burn-in-safe anchor positions (fraction of screen W, H)
+  DRIFT_X: array[0..4] of Double = (0.78, 0.22, 0.74, 0.26, 0.50);
+  DRIFT_Y: array[0..4] of Double = (0.76, 0.76, 0.26, 0.28, 0.52);
+var
+  AlphaInt, TargetPct, ClockX, ClockY, ClockW, DateW: Integer;
+  ClockCol, DateCol: TColor;
+begin
+  AlphaInt := Round(FIdleDimAlpha);
+  if AlphaInt < 1 then Exit;
+  if AlphaInt > 96 then AlphaInt := 96;
+
+  if (FIdleDimBmp = nil) or (FIdleDimBmpAlpha <> AlphaInt) then
+  begin
+    FreeAndNil(FIdleDimBmp);
+    FIdleDimBmp := CreateTranslucentRoundedBitmap(16, 16, 0, clBlack, AlphaInt);
+    FIdleDimBmpAlpha := AlphaInt;
+  end;
+
+  if Assigned(FIdleDimBmp) then
+    aCanvas.StretchDraw(Rect(0, 0, aW, aH), FIdleDimBmp);
+
+  // Subtle low-luminance floating clock once mostly dimmed (drifts every minute for OLED safety)
+  if Assigned(FConfig) then
+    TargetPct := FConfig.Settings.IdleDimPercent
+  else
+    TargetPct := 80;
+  if (FIdleDimAlpha >= TargetPct * 0.70) and (FClockText <> '') then
+  begin
+    ClockCol := RGBToColor(115, 125, 145);
+    DateCol := RGBToColor(78, 86, 102);
+    aCanvas.Brush.Style := bsClear;
+    aCanvas.Font.Name := 'Segoe UI';
+    aCanvas.Font.Size := ScF(44);
+    aCanvas.Font.Style := [fsBold];
+    ClockW := aCanvas.TextWidth(FClockText);
+    ClockX := Round(aW * DRIFT_X[FIdleClockDriftStep mod 5]) - (ClockW div 2);
+    ClockY := Round(aH * DRIFT_Y[FIdleClockDriftStep mod 5]) - Sc(36);
+    if ClockX < Sc(48) then ClockX := Sc(48);
+    if ClockX + ClockW > aW - Sc(48) then ClockX := aW - Sc(48) - ClockW;
+    if ClockY < Sc(48) then ClockY := Sc(48);
+    if ClockY > aH - Sc(120) then ClockY := aH - Sc(120);
+    aCanvas.Font.Color := ClockCol;
+    aCanvas.TextOut(ClockX, ClockY, FClockText);
+
+    if FDateText <> '' then
+    begin
+      aCanvas.Font.Size := ScF(15);
+      aCanvas.Font.Style := [];
+      DateW := aCanvas.TextWidth(FDateText);
+      aCanvas.Font.Color := DateCol;
+      aCanvas.TextOut(ClockX + (ClockW - DateW) div 2, ClockY + Sc(72), FDateText);
+    end;
+  end;
 end;
 
 procedure TMainForm.ShowToast(const AMsg: string; AIsError: Boolean = True; ADurationMs: QWord = 5500);
