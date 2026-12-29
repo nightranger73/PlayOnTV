@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.6.0}
+%{!?pkg_version: %define pkg_version 1.6.5}
 
 Name:           telebento
 Version:        %{pkg_version}
@@ -80,6 +80,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Tue Dec 29 2026 TeleBento Maintainers <telebento@users.noreply.github.com> - 1.6.5-1
+- TeleBento 1.6.5: Rebrand from PlayOnTV to TeleBento with automatic config/profile migration and package replacements (AUR/DEB/RPM/Inno Setup), Web Companion Send-to-TV (Browser/Smart TV/MPV + Save as Tile), and per-tile PWA User-Agent presets including Smart TV 10-foot (YouTube TV)
+
 * Tue Dec 29 2026 TeleBento Maintainers <telebento@users.noreply.github.com> - 1.6.0-1
 - TeleBento 1.6.0: Per-PWA hardware Picture Controls (Brightness, Contrast, Color Temperature 3500K-9500K via zwlr_gamma_control_manager_v1 / XRandR / Win32) with per-tile persistence, and OLED-friendly launcher inactivity screen dimmer with drifting clock & Settings UI
 
