@@ -18,7 +18,7 @@ A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designe
 - **3 grid layouts** (Bento, Android TV, Side Rail) with customizable **Rounded or Square tile corners** and an automatic **Favorites & Recent** category tab
 - **Apps, Games, PWAs and Live TV** presented as resizable tiles (`1x1`, `2x1`, `1x2`, `2x2`) with customizable cover artwork (built-in **Cover Studio** with online image search)
 - **Built-in Mouse Emulation & 10-Foot Virtual Keyboard** (control PWAs and desktop apps via TV remote or gamepad with zero external tools)
-- **Quick Menu Overlay** to switch audio outputs, adjust volume/mute, tune **Live TV Picture settings** (Brightness, Contrast, Color Temperature), view system stats, or close active PWAs / Live TV
+- **Quick Menu Overlay** to switch audio outputs, adjust volume/mute, tune **Live TV & per-PWA Picture settings** (Brightness, Contrast, Color Temperature), view system stats, or close active PWAs / Live TV
 - **PWA in kiosk mode** with installed browser run with shared or isolated profile (keep your VPN/addons or use a dedicated profile per PWA)
 - **LAN Web Companion** to type, navigate, control Live TV, adjust volume, and manage tiles from any smartphone or PC on your local network
 - **Power Off, Suspend and Sleep Timer** (including auto-suspend on display off / HDMI-CEC TV standby)
@@ -132,6 +132,15 @@ On first launch, PlayOnTV copies the default configuration template and bundled 
 Each Web App / PWA entry can use either:
 - **Isolated Profile** (default): Dedicated browser profile stored under `<UserData>/pwa_profiles/`.
 - **Shared Default Profile**: Reuses your standard browser profile, preserving active logins, addons, and pre-enabled **VPN extensions**.
+
+### Per-PWA Picture Controls (Brightness, Contrast & Color Temperature)
+When a PWA is active, opening the **Right-Side Quick Menu** (`O` / `F9` / Gamepad `R3` / Web Companion `Menu`) lets you adjust **Brightness** (`-50..+50`), **Contrast** (`-50..+50`), and **Color Temperature** (`3500K–9500K`) independently for each PWA tile (including Widevine DRM streams such as Netflix, Disney+, and Prime Video). Values are saved per tile in `launcher_config.json`, applied automatically when that PWA launches, and restored to neutral as soon as you close the PWA or return to PlayOnTV.
+- **Supported Backends**:
+  - **Linux Wayland**: native `zwlr_gamma_control_manager_v1` hardware gamma LUT (**Umbriel**, **Niri**, **Hyprland**, **Sway**, **River**, **Labwc**, **Wayfire**, and other wlroots-based compositors).
+  - **Linux X11**: native `XRandR` CRTC gamma LUT (`libXrandr` — XFCE, Cinnamon, MATE, KDE X11, i3, Openbox).
+  - **Windows**: native display gamma ramp (`SetDeviceGammaRamp`).
+- **GNOME Wayland & KDE Plasma Wayland Note**: Mutter (GNOME Wayland) and KWin (KDE Plasma Wayland) do **not** implement the `zwlr_gamma_control_manager_v1` protocol. PlayOnTV detects this automatically via `wl_registry` and hides the PWA picture sliders on those sessions (Live TV Picture Controls continue to work everywhere because they run inside `mpv`'s GPU pipeline).
+- **Coexistence with Other Gamma / Night Light Clients**: On Wayland, `zwlr_gamma_control_manager_v1` grants exclusive control per display output. If another gamma/Night Light daemon is already running (e.g., `wlsunset`, `gammastep`, `hyprsunset`, `wl-gammarelay`), the compositor will reject a second gamma client and PWA picture adjustments will not take effect until that daemon is paused or stopped. Neutral PWAs (`0 / 0 / 6500K`) never acquire gamma control, so they do not interfere with your Night Light daemon.
 
 ### Autostart & Languages
 - **Autostart**: Toggle **Start automatically at system boot** anytime in **Settings [S]** (manages `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` on Windows and `~/.config/autostart/playontv.desktop` on Linux).
