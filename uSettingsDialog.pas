@@ -63,6 +63,8 @@ type
     procedure ToggleHeaderStatus;
     procedure ToggleAutostart;
     procedure TogglePreventScreenSleep;
+    procedure CycleIdleDimMinutes(Delta: Integer);
+    procedure CycleIdleDimPercent(Delta: Integer);
     procedure ToggleSuspendOnDisplayOff;
     procedure CycleSuspendDisplayOutput(Delta: Integer);
     procedure CycleSuspendDisplayDelay(Delta: Integer);
@@ -132,11 +134,13 @@ const
     6,  // Header Status Indicators
     1   // Interface Language
   );
-  SETTINGS_TAB1_COUNT = 18;
+  SETTINGS_TAB1_COUNT = 20;
   SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
     4,  // Default PWA Browser
     7,  // Start at System Boot
     8,  // Prevent Screen Sleep
+    27, // Dim Screen When Inactive (Off / 1..15 min)
+    28, // Inactivity Dim Level (50% / 65% / 80% / 90%)
     15, // Suspend PC on Display Off
     16, // Watched Display Output
     17, // Display-Off Suspend Delay
@@ -437,6 +441,44 @@ end;
 procedure TSettings10FootForm.TogglePreventScreenSleep;
 begin
   FConfig.Settings.PreventScreenSleep := not FConfig.Settings.PreventScreenSleep;
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleIdleDimMinutes(Delta: Integer);
+const
+  Presets: array[0..6] of Integer = (0, 1, 2, 3, 5, 10, 15);
+var
+  CurIdx, I: Integer;
+begin
+  CurIdx := 4;
+  for I := Low(Presets) to High(Presets) do
+    if FConfig.Settings.IdleDimMinutes = Presets[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + Length(Presets)) mod Length(Presets);
+  FConfig.Settings.IdleDimMinutes := Presets[CurIdx];
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.CycleIdleDimPercent(Delta: Integer);
+const
+  Levels: array[0..3] of Integer = (50, 65, 80, 90);
+var
+  CurIdx, I: Integer;
+begin
+  CurIdx := 2;
+  for I := Low(Levels) to High(Levels) do
+    if FConfig.Settings.IdleDimPercent = Levels[I] then
+    begin
+      CurIdx := I;
+      Break;
+    end;
+  CurIdx := (CurIdx + Delta + Length(Levels)) mod Length(Levels);
+  FConfig.Settings.IdleDimPercent := Levels[CurIdx];
   FChanged := True;
   FPaintBox.Invalidate;
 end;
@@ -1019,6 +1061,8 @@ begin
     6: ToggleHeaderStatus;
     7: ToggleAutostart;
     8: TogglePreventScreenSleep;
+    27: CycleIdleDimMinutes(1);
+    28: CycleIdleDimPercent(1);
     15: ToggleSuspendOnDisplayOff;
     16: CycleSuspendDisplayOutput(1);
     17: CycleSuspendDisplayDelay(1);
@@ -1110,6 +1154,8 @@ begin
             6: ToggleHeaderStatus;
             7: ToggleAutostart;
             8: TogglePreventScreenSleep;
+            27: CycleIdleDimMinutes(-1);
+            28: CycleIdleDimPercent(-1);
             15: ToggleSuspendOnDisplayOff;
             16: CycleSuspendDisplayOutput(-1);
             17: CycleSuspendDisplayDelay(-1);
@@ -1155,6 +1201,8 @@ begin
             6: ToggleHeaderStatus;
             7: ToggleAutostart;
             8: TogglePreventScreenSleep;
+            27: CycleIdleDimMinutes(1);
+            28: CycleIdleDimPercent(1);
             15: ToggleSuspendOnDisplayOff;
             16: CycleSuspendDisplayOutput(1);
             17: CycleSuspendDisplayDelay(1);
@@ -1689,6 +1737,29 @@ begin
               ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
               StateCol := $D4D4D8;
             end;
+          end;
+        27:
+          begin
+            LabelTxt := I18n.T('settings.idleDimLabel');
+            if FConfig.Settings.IdleDimMinutes <= 0 then
+            begin
+              ValTxt := I18n.T('settings.idleDimOff');
+              StateCol := $D4D4D8;
+            end
+            else
+            begin
+              ValTxt := I18n.Fmt('settings.idleDimVal', ['min', IntToStr(FConfig.Settings.IdleDimMinutes)]);
+              StateCol := RGBToColor(74, 222, 128);
+            end;
+          end;
+        28:
+          begin
+            LabelTxt := I18n.T('settings.idleDimLevelLabel');
+            ValTxt := IntToStr(FConfig.Settings.IdleDimPercent) + '%';
+            if FConfig.Settings.IdleDimMinutes <= 0 then
+              StateCol := $71717A
+            else
+              StateCol := clWhite;
           end;
         15:
           begin
