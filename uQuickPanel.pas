@@ -568,8 +568,7 @@ begin
   if FHasActiveApp then
   begin
     AddRow(qrkCloseApp);
-    if not FPictureState.Enabled then
-      AddRow(qrkVirtualKeyboard);
+    AddRow(qrkVirtualKeyboard);
   end;
 
   if WebCompanion.IsRunning then
