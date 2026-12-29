@@ -96,6 +96,9 @@ type
     InputPolicy: TInputPolicy;
     IsFavorite: Boolean;
     LastLaunchedUnix: Int64;
+    PicBrightness: Integer;  // -50..+50 (default 0, per-PWA display picture profile)
+    PicContrast: Integer;    // -50..+50 (default 0)
+    PicColorTemp: Integer;   // 3500..9500 K (default 6500 = neutral)
     CachedBitmap: TBitmap;
     CachedIconPath: string;
     CachedIconSize: Integer;
@@ -147,6 +150,8 @@ type
     TargetMonitorIndex: Integer;
     ShowHeaderStatus: Boolean;
     PreventScreenSleep: Boolean;
+    IdleDimMinutes: Integer;
+    IdleDimPercent: Integer;
     SuspendOnDisplayOff: Boolean;
     SuspendDisplayOutput: string;
     SuspendDisplayDelaySec: Integer;
@@ -868,6 +873,12 @@ begin
   Result.Add('inputPolicy', PolicyToStr(Item.InputPolicy));
   Result.Add('isFavorite', Item.IsFavorite);
   Result.Add('lastLaunchedUnix', Item.LastLaunchedUnix);
+  if (Item.PicBrightness <> 0) or (Item.PicContrast <> 0) or (Abs(Item.PicColorTemp - 6500) >= 50) then
+  begin
+    Result.Add('picBrightness', Item.PicBrightness);
+    Result.Add('picContrast', Item.PicContrast);
+    Result.Add('picColorTemp', Item.PicColorTemp);
+  end;
 
   ChildArr := TJSONArray.Create;
   for I := 0 to High(Item.Children) do
@@ -900,6 +911,15 @@ begin
   Result.InputPolicy := ParsePolicy(Obj.Get('inputPolicy', 'suspend'));
   Result.IsFavorite := Obj.Get('isFavorite', False);
   Result.LastLaunchedUnix := Obj.Get('lastLaunchedUnix', Int64(0));
+  Result.PicBrightness := Obj.Get('picBrightness', 0);
+  if Result.PicBrightness < -50 then Result.PicBrightness := -50
+  else if Result.PicBrightness > 50 then Result.PicBrightness := 50;
+  Result.PicContrast := Obj.Get('picContrast', 0);
+  if Result.PicContrast < -50 then Result.PicContrast := -50
+  else if Result.PicContrast > 50 then Result.PicContrast := 50;
+  Result.PicColorTemp := Obj.Get('picColorTemp', 6500);
+  if Result.PicColorTemp < 3500 then Result.PicColorTemp := 3500
+  else if Result.PicColorTemp > 9500 then Result.PicColorTemp := 9500;
 
   // Use safe type checks instead of "as" casts so hand-edited/corrupt JSON never raises EInvalidCast
   ChildNode := Obj.Find('children');
@@ -931,6 +951,9 @@ begin
   InputPolicy := ipSuspendInput;
   IsFavorite := False;
   LastLaunchedUnix := 0;
+  PicBrightness := 0;
+  PicContrast := 0;
+  PicColorTemp := 6500;
   CachedBitmap := nil;
   CachedIconPath := '';
   CachedIconSize := 0;
@@ -1138,6 +1161,8 @@ begin
   Settings.TargetMonitorIndex := -1;
   Settings.ShowHeaderStatus := True;
   Settings.PreventScreenSleep := True;
+  Settings.IdleDimMinutes := 5;
+  Settings.IdleDimPercent := 80;
   Settings.SuspendOnDisplayOff := False;
   Settings.SuspendDisplayOutput := '';
   Settings.SuspendDisplayDelaySec := 10;
@@ -1259,6 +1284,18 @@ begin
 
   Settings.LayoutMode := NormalizeLayoutMode(Settings.LayoutMode);
 
+  if (Settings.IdleDimMinutes <> 0) and
+     (Settings.IdleDimMinutes <> 1) and
+     (Settings.IdleDimMinutes <> 2) and
+     (Settings.IdleDimMinutes <> 3) and
+     (Settings.IdleDimMinutes <> 5) and
+     (Settings.IdleDimMinutes <> 10) and
+     (Settings.IdleDimMinutes <> 15) then
+    Settings.IdleDimMinutes := 5;
+
+  if (Settings.IdleDimPercent < 40) or (Settings.IdleDimPercent > 95) then
+    Settings.IdleDimPercent := 80;
+
   if (Settings.SuspendDisplayDelaySec <> 5) and
      (Settings.SuspendDisplayDelaySec <> 10) and
      (Settings.SuspendDisplayDelaySec <> 15) and
@@ -1349,6 +1386,18 @@ begin
           Settings.TargetMonitorIndex := SetObj.Get('targetMonitorIndex', -1);
           Settings.ShowHeaderStatus := SetObj.Get('showHeaderStatus', True);
           Settings.PreventScreenSleep := SetObj.Get('preventScreenSleep', True);
+          Settings.IdleDimMinutes := SetObj.Get('idleDimMinutes', 5);
+          if (Settings.IdleDimMinutes <> 0) and
+             (Settings.IdleDimMinutes <> 1) and
+             (Settings.IdleDimMinutes <> 2) and
+             (Settings.IdleDimMinutes <> 3) and
+             (Settings.IdleDimMinutes <> 5) and
+             (Settings.IdleDimMinutes <> 10) and
+             (Settings.IdleDimMinutes <> 15) then
+            Settings.IdleDimMinutes := 5;
+          Settings.IdleDimPercent := SetObj.Get('idleDimPercent', 80);
+          if (Settings.IdleDimPercent < 40) or (Settings.IdleDimPercent > 95) then
+            Settings.IdleDimPercent := 80;
           Settings.SuspendOnDisplayOff := SetObj.Get('suspendOnDisplayOff', False);
           Settings.SuspendDisplayOutput := Trim(SetObj.Get('suspendDisplayOutput', ''));
           Settings.SuspendDisplayDelaySec := SetObj.Get('suspendDisplayDelaySec', 10);
@@ -1513,6 +1562,8 @@ begin
       SetObj.Add('targetMonitorIndex', Settings.TargetMonitorIndex);
       SetObj.Add('showHeaderStatus', Settings.ShowHeaderStatus);
       SetObj.Add('preventScreenSleep', Settings.PreventScreenSleep);
+      SetObj.Add('idleDimMinutes', Settings.IdleDimMinutes);
+      SetObj.Add('idleDimPercent', Settings.IdleDimPercent);
       SetObj.Add('suspendOnDisplayOff', Settings.SuspendOnDisplayOff);
       SetObj.Add('suspendDisplayOutput', Trim(Settings.SuspendDisplayOutput));
       SetObj.Add('suspendDisplayDelaySec', Settings.SuspendDisplayDelaySec);
