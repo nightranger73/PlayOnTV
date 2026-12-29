@@ -1,6 +1,6 @@
 {
   "appName": "PlayOnTV",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "settings": {
     "language": "auto",
     "layoutMode": "bento",
@@ -13,6 +13,8 @@
     "autoSuspendInputOnFocusLoss": true,
     "startOnBoot": false,
     "preventScreenSleep": true,
+    "idleDimMinutes": 5,
+    "idleDimPercent": 80,
     "uiSoundsEnabled": true,
     "autoCheckUpdates": true,
     "tileScale": "medium",
