@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- TELEBENTO-COMPANION-PROTO:6 -->
+<!-- TELEBENTO-COMPANION-PROTO:7 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -111,8 +111,29 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
 </section>
 
 <main id="appView" class="wrap hidden">
-  <!-- TAB 1: KEYBOARD & PASTE -->
+  <!-- TAB 1: SEND-TO-TV & KEYBOARD -->
   <section id="tabKb">
+    <div class="card">
+      <h2 id="hSendUrl">Send URL to TV</h2>
+      <p class="muted" id="lblSendUrlHelp" style="margin-top:0;">Paste any website, YouTube link, or direct video stream (.m3u8 / .mp4) to open it fullscreen on the TV.</p>
+      <div class="field">
+        <input id="sendUrlInput" type="url" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" placeholder="https://youtube.com/... or .m3u8 / .mp4">
+      </div>
+      <div class="field">
+        <select id="sendUrlMode">
+          <option value="auto" id="optModeAuto">Auto (Browser / MPV for video streams)</option>
+          <option value="smarttv" id="optModeSmartTv">Smart TV 10-foot (YouTube TV)</option>
+          <option value="browser" id="optModeBrowser">Browser (PWA Fullscreen)</option>
+          <option value="mpv" id="optModeMpv">MPV Player (Direct / yt-dlp)</option>
+        </select>
+      </div>
+      <div class="row">
+        <button id="btnOpenUrlTv" class="primary grow">Open on TV</button>
+        <button id="btnSaveUrlTile" class="ok">+ Tile</button>
+        <button id="btnClearUrl" class="ghost sm" title="Clear">✕</button>
+      </div>
+    </div>
+
     <div class="card">
       <h2 id="hKbTitle">Keyboard &amp; Paste</h2>
       <p class="muted" id="lblKbHelp" style="margin-top:0;">Type or paste passwords, emails, or long URLs from your phone directly into the active TV app.</p>
@@ -264,6 +285,17 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
             </select>
           </div>
         </div>
+        <div class="field" id="uaField">
+          <label id="lblUa">User-Agent</label>
+          <select id="fUaPreset">
+            <option value="">Default (Browser)</option>
+            <option value="smarttv">Smart TV (10-foot / YouTube TV)</option>
+            <option value="chromeos">ChromeOS Desktop</option>
+            <option value="androidtv">Android TV</option>
+            <option value="__custom__">Custom...</option>
+          </select>
+          <input id="fUaCustom" class="hidden" maxlength="256" style="margin-top:8px;" placeholder="Mozilla/5.0 ...">
+        </div>
         <div class="field">
           <label id="lblAccent">Accent Color</label>
           <div id="accentSwatches" class="swatches"></div>
@@ -306,7 +338,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       confirmPower:'Execute system power action?',confirmDel:'Delete item?',
       pickWall:'Choose Wallpaper Photo',addPwa:'+ PWA Tile',addCat:'+ Category',
       closeApp:'Close App',navSettings:'⚙ Settings',navPower:'⏻ Power Menu',
-      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Back',dpadMenu:'Menu'
+      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Back',dpadMenu:'Menu',
+      sendUrlTitle:'Send URL to TV',sendUrlHelp:'Paste any website, YouTube link, or direct video stream (.m3u8 / .mp4) to open it fullscreen on the TV.',
+      openOnTv:'Open on TV',saveAsTile:'+ Tile',urlOpened:'Opening on TV...',invalidUrl:'Enter a valid http(s):// or rtsp:// URL',
+      modeAuto:'Auto (Browser / MPV for video streams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Fullscreen)',modeMpv:'MPV Player (Direct / yt-dlp)'
     },
     it: {
       passHelp:'Inserisci la password Companion mostrata sullo schermo della TV.',passPh:'Password',show:'Mostra',hide:'Nascondi',connect:'Connetti',logout:'Esci',
@@ -318,7 +353,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       confirmPower:'Confermi azione di alimentazione?',confirmDel:'Eliminare elemento?',
       pickWall:'Scegli Sfondo dalla Galleria',addPwa:'+ Tile PWA',addCat:'+ Categoria',
       closeApp:'Chiudi App',navSettings:'⚙ Impostazioni',navPower:'⏻ Menu Power',
-      dpadInfo:'Info',dpadGuide:'Guida',dpadBack:'Back',dpadMenu:'Menu'
+      dpadInfo:'Info',dpadGuide:'Guida',dpadBack:'Back',dpadMenu:'Menu',
+      sendUrlTitle:'Invia Link alla TV',sendUrlHelp:'Incolla un sito web, un link YouTube o uno stream video (.m3u8 / .mp4) per aprirlo a schermo intero sulla TV.',
+      openOnTv:'Apri sulla TV',saveAsTile:'+ Tile',urlOpened:'Apertura sulla TV...',invalidUrl:'Inserisci un URL valido (http(s):// o rtsp://)',
+      modeAuto:'Auto (Browser / MPV per stream video)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Schermo Intero)',modeMpv:'Player MPV (Diretto / yt-dlp)'
     },
     fr: {
       passHelp:'Entrez le mot de passe Compagnon affiché sur la TV.',passPh:'Mot de passe',show:'Afficher',hide:'Masquer',connect:'Connexion',logout:'Déconnexion',
@@ -330,7 +368,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       confirmPower:'Confirmer action alimentation ?',confirmDel:'Supprimer ?',
       pickWall:'Choisir un fond',addPwa:'+ Tuile PWA',addCat:'+ Catégorie',
       closeApp:'Fermer App',navSettings:'⚙ Paramètres',navPower:'⏻ Menu Alim.',
-      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Retour',dpadMenu:'Menu'
+      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Retour',dpadMenu:'Menu',
+      sendUrlTitle:'Envoyer un lien à la TV',sendUrlHelp:'Collez un site web, un lien YouTube ou un flux vidéo (.m3u8 / .mp4) pour l\'ouvrir en plein écran sur la TV.',
+      openOnTv:'Ouvrir sur la TV',saveAsTile:'+ Tuile',urlOpened:'Ouverture sur la TV...',invalidUrl:'Entrez une URL valide (http(s):// ou rtsp://)',
+      modeAuto:'Auto (Navigateur / MPV pour flux vidéo)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navigateur (PWA Plein écran)',modeMpv:'Lecteur MPV (Direct / yt-dlp)'
     },
     de: {
       passHelp:'Geben Sie das auf dem TV-Bildschirm angezeigte Companion-Passwort ein.',passPh:'Passwort',show:'Zeigen',hide:'Verbergen',connect:'Verbinden',logout:'Abmelden',
@@ -342,7 +383,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       confirmPower:'Energieaktion bestätigen?',confirmDel:'Löschen?',
       pickWall:'Hintergrund wählen',addPwa:'+ PWA-Kachel',addCat:'+ Kategorie',
       closeApp:'App schließen',navSettings:'⚙ Einstellungen',navPower:'⏻ Power-Menü',
-      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Zurück',dpadMenu:'Menü'
+      dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Zurück',dpadMenu:'Menü',
+      sendUrlTitle:'URL an TV senden',sendUrlHelp:'Website, YouTube-Link oder Videostream (.m3u8 / .mp4) einfügen, um ihn im Vollbild auf dem TV zu öffnen.',
+      openOnTv:'Auf TV öffnen',saveAsTile:'+ Kachel',urlOpened:'Wird auf TV geöffnet...',invalidUrl:'Gültige http(s)://- oder rtsp://-URL eingeben',
+      modeAuto:'Auto (Browser / MPV für Videostreams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Vollbild)',modeMpv:'MPV-Player (Direkt / yt-dlp)'
     },
     es: {
       passHelp:'Introduce la contraseña Companion mostrada en la TV.',passPh:'Contraseña',show:'Ver',hide:'Ocultar',connect:'Conectar',logout:'Salir',
@@ -354,7 +398,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       confirmPower:'¿Confirmar acción de energía?',confirmDel:'¿Eliminar?',
       pickWall:'Elegir fondo',addPwa:'+ Tile PWA',addCat:'+ Categoría',
       closeApp:'Cerrar App',navSettings:'⚙ Ajustes',navPower:'⏻ Menú Energía',
-      dpadInfo:'Info',dpadGuide:'Guía',dpadBack:'Atrás',dpadMenu:'Menú'
+      dpadInfo:'Info',dpadGuide:'Guía',dpadBack:'Atrás',dpadMenu:'Menú',
+      sendUrlTitle:'Enviar URL a la TV',sendUrlHelp:'Pega una web, enlace de YouTube o stream de vídeo (.m3u8 / .mp4) para abrirlo a pantalla completa en la TV.',
+      openOnTv:'Abrir en TV',saveAsTile:'+ Tile',urlOpened:'Abriendo en la TV...',invalidUrl:'Introduce una URL válida (http(s):// o rtsp://)',
+      modeAuto:'Auto (Navegador / MPV para vídeo)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navegador (PWA Pantalla completa)',modeMpv:'Reproductor MPV (Directo / yt-dlp)'
     },
     pt: {
       passHelp:'Introduza a palavra-passe Companion exibida na TV.',passPh:'Palavra-passe',show:'Mostrar',hide:'Ocultar',connect:'Ligar',logout:'Sair',
@@ -366,7 +413,10 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       confirmPower:'Confirmar ação de energia?',confirmDel:'Eliminar?',
       pickWall:'Escolher fundo',addPwa:'+ Bloco PWA',addCat:'+ Categoria',
       closeApp:'Fechar App',navSettings:'⚙ Definições',navPower:'⏻ Menu Energia',
-      dpadInfo:'Info',dpadGuide:'Guia',dpadBack:'Voltar',dpadMenu:'Menu'
+      dpadInfo:'Info',dpadGuide:'Guia',dpadBack:'Voltar',dpadMenu:'Menu',
+      sendUrlTitle:'Enviar URL para a TV',sendUrlHelp:'Cole um site, link do YouTube ou stream de vídeo (.m3u8 / .mp4) para abrir em ecrã inteiro na TV.',
+      openOnTv:'Abrir na TV',saveAsTile:'+ Bloco',urlOpened:'A abrir na TV...',invalidUrl:'Introduza um URL válido (http(s):// ou rtsp://)',
+      modeAuto:'Auto (Navegador / MPV para streams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navegador (PWA Ecrã inteiro)',modeMpv:'Leitor MPV (Direto / yt-dlp)'
     }
   };
   var langCode = (navigator.language || 'en').slice(0,2).toLowerCase();
@@ -421,6 +471,14 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
     $('btnDpadGuide').textContent = T.dpadGuide;
     $('btnDpadBack').textContent = T.dpadBack;
     $('btnDpadMenu').textContent = T.dpadMenu;
+    $('hSendUrl').textContent = T.sendUrlTitle;
+    $('lblSendUrlHelp').textContent = T.sendUrlHelp;
+    $('btnOpenUrlTv').textContent = T.openOnTv;
+    $('btnSaveUrlTile').textContent = T.saveAsTile;
+    $('optModeAuto').textContent = T.modeAuto;
+    $('optModeSmartTv').textContent = T.modeSmartTv;
+    $('optModeBrowser').textContent = T.modeBrowser;
+    $('optModeMpv').textContent = T.modeMpv;
   }
 
   function api(path, body){
@@ -513,14 +571,75 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
 
   // Tab switcher
   var navBtns = document.querySelectorAll('#bottomNav button');
+  function switchTab(target){
+    navBtns.forEach(function(b){ b.classList.toggle('active', b.getAttribute('data-tab') === target); });
+    $('tabKb').classList.toggle('hidden', target !== 'kb');
+    $('tabRemote').classList.toggle('hidden', target !== 'remote');
+    $('tabEditor').classList.toggle('hidden', target !== 'editor');
+    if (target === 'editor') refreshState();
+  }
   navBtns.forEach(function(btn){
-    btn.addEventListener('click', function(){
-      var target = btn.getAttribute('data-tab');
-      navBtns.forEach(function(b){ b.classList.toggle('active', b === btn); });
-      $('tabKb').classList.toggle('hidden', target !== 'kb');
-      $('tabRemote').classList.toggle('hidden', target !== 'remote');
-      $('tabEditor').classList.toggle('hidden', target !== 'editor');
-      if (target === 'editor') refreshState();
+    btn.addEventListener('click', function(){ switchTab(btn.getAttribute('data-tab')); });
+  });
+
+  // Send URL to TV
+  function normalizeInputUrl(raw){
+    var u = (raw || '').trim();
+    if (!u) return '';
+    if (!/^(https?|rtsp|rtmps?):\/\//i.test(u)) u = 'https://' + u;
+    return u;
+  }
+  function deriveTitleFromUrl(url){
+    try {
+      var h = new URL(url).hostname.replace(/^(www|m)\./i, '');
+      if (h === 'youtube.com' || h === 'youtu.be') return 'YouTube';
+      if (h === 'netflix.com') return 'Netflix';
+      if (h === 'twitch.tv') return 'Twitch';
+      if (h === 'primevideo.com') return 'Prime Video';
+      if (h === 'disneyplus.com') return 'Disney+';
+      if (h === 'raiplay.it') return 'RaiPlay';
+      if (h === 'open.spotify.com') return 'Spotify';
+      if (h === 'app.plex.tv') return 'Plex';
+      return h ? (h.charAt(0).toUpperCase() + h.slice(1)) : 'Web Link';
+    } catch (e) { return 'Web Link'; }
+  }
+  function sendUrlToTv(){
+    var u = normalizeInputUrl($('sendUrlInput').value);
+    if (!u || !/^(https?|rtsp|rtmps?):\/\/[^\s]+$/i.test(u)) {
+      showToast(T.invalidUrl);
+      return;
+    }
+    var mode = $('sendUrlMode').value || 'auto';
+    api('/api/send-url', { url: u, mode: mode }).then(function(r){
+      if (r && r.ok) {
+        showToast(T.urlOpened);
+        setTimeout(refreshState, 500);
+      } else if (r && r.error) {
+        showToast(r.error);
+      }
+    });
+  }
+  $('btnOpenUrlTv').addEventListener('click', sendUrlToTv);
+  $('sendUrlInput').addEventListener('keydown', function(e){ if (e.key === 'Enter') sendUrlToTv(); });
+  $('btnClearUrl').addEventListener('click', function(){ $('sendUrlInput').value = ''; $('sendUrlInput').focus(); });
+  $('btnSaveUrlTile').addEventListener('click', function(){
+    var u = normalizeInputUrl($('sendUrlInput').value);
+    if (!u || !/^https?:\/\/[^\s]+$/i.test(u)) {
+      showToast(T.invalidUrl);
+      return;
+    }
+    var mode = $('sendUrlMode').value || 'auto';
+    switchTab('editor');
+    openTileForm({
+      id: '',
+      kind: 'pwa',
+      title: deriveTitleFromUrl(u),
+      subtitle: u,
+      pwaUrl: u,
+      tileSize: '1x1',
+      pwaIsolatedProfile: true,
+      pwaUserAgent: mode === 'smarttv' ? 'smarttv' : '',
+      accentColor: '#38bdf8'
     });
   });
 
@@ -802,18 +921,33 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
     });
   }
 
+  function syncUaFieldVisibility(){
+    $('fUaCustom').classList.toggle('hidden', $('fUaPreset').value !== '__custom__');
+  }
+  $('fUaPreset').addEventListener('change', syncUaFieldVisibility);
+
   function openTileForm(item){
-    editingTileId = item ? item.id : '';
+    editingTileId = item ? (item.id || '') : '';
     editingTileKind = item ? (item.kind || 'pwa') : 'pwa';
     $('fTitle').value = item ? (item.title || '') : '';
     $('fSub').value = item ? (item.subtitle || '') : '';
     $('fUrl').value = item ? (item.pwaUrl || '') : 'https://';
     $('fSize').value = item ? (item.tileSize || '1x1') : '1x1';
     $('fIso').value = (item && item.pwaIsolatedProfile === false) ? '0' : '1';
+    var ua = (item && item.pwaUserAgent) ? String(item.pwaUserAgent).trim() : '';
+    if (!ua || ua === 'smarttv' || ua === 'chromeos' || ua === 'androidtv') {
+      $('fUaPreset').value = ua;
+      $('fUaCustom').value = '';
+    } else {
+      $('fUaPreset').value = '__custom__';
+      $('fUaCustom').value = ua;
+    }
+    syncUaFieldVisibility();
     chosenAccent = (item && item.accentColor) ? item.accentColor : '#38bdf8';
     var isPwa = editingTileKind === 'pwa';
     $('urlField').classList.toggle('hidden', !isPwa);
     $('isoField').classList.toggle('hidden', !isPwa);
+    $('uaField').classList.toggle('hidden', !isPwa);
     buildSwatches();
     $('tileForm').classList.remove('hidden');
     $('fTitle').focus();
@@ -824,6 +958,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
   $('btnTileSave').addEventListener('click', function(){
     var title = ($('fTitle').value || '').trim();
     if (!title) return;
+    var uaVal = $('fUaPreset').value === '__custom__' ? ($('fUaCustom').value || '').trim() : $('fUaPreset').value;
     var payload = {
       tabIndex: selTab,
       itemId: editingTileId,
@@ -832,7 +967,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       tileSize: $('fSize').value,
       accentColor: chosenAccent,
       pwaUrl: editingTileKind === 'pwa' ? ($('fUrl').value || '').trim() : '',
-      pwaIsolatedProfile: $('fIso').value === '1'
+      pwaIsolatedProfile: $('fIso').value === '1',
+      pwaUserAgent: editingTileKind === 'pwa' ? uaVal : ''
     };
     api('/api/editor/tile', payload).then(function(r){
       if (r && r.ok) {

@@ -89,6 +89,7 @@ type
     PwaURL: string;
     PwaBrowser: string;
     PwaIsolatedProfile: Boolean;
+    PwaUserAgent: string;
     TileSize: string;
     CoverPath: string;
     IconPath: string;
@@ -218,6 +219,13 @@ function GetDiagnosticLogFile: string;
 procedure LogDiag(const ALevel, AMessage: string);
 function CleanupOldTempCache(AMaxAgeDays: Integer = 30): Integer;
 procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
+function SanitizePwaUserAgent(const Raw: string): string;
+function ResolvePwaUserAgent(const Spec: string): string;
+function GetPwaUserAgentProfileTag(const Spec: string): string;
+function GetPwaUserAgentDisplayLabel(const Spec: string): string;
+function ApplySmartTvUrlTransform(const aUrl, aUaSpec: string): string;
+function IsDirectMediaUrl(const aUrl: string): Boolean;
+function DeriveTitleFromUrl(const aUrl: string): string;
 
 implementation
 
@@ -765,12 +773,233 @@ begin
     Result := RelPrefix + ExtractFileName(TargetPath);
 end;
 
+procedure DeleteDirRecursive(const DirPath: string);
+var
+  SR: TSearchRec;
+  CleanDir, EntryPath: string;
+begin
+  CleanDir := ExcludeTrailingPathDelimiter(DirPath);
+  if (CleanDir = '') or (not DirectoryExists(CleanDir)) then Exit;
+  if FindFirst(CleanDir + PathDelim + '*', faAnyFile, SR) = 0 then
+  try
+    repeat
+      if (SR.Name = '.') or (SR.Name = '..') then Continue;
+      EntryPath := CleanDir + PathDelim + SR.Name;
+      if ((SR.Attr and faDirectory) <> 0) and ((SR.Attr and faSymLink) = 0) then
+        DeleteDirRecursive(EntryPath)
+      else
+        SysUtils.DeleteFile(EntryPath);
+    until FindNext(SR) <> 0;
+  finally
+    FindClose(SR);
+  end;
+  RemoveDir(CleanDir);
+end;
+
+function ReplaceFileAtomicSimple(const SrcFile, DstFile: string): Boolean;
+var
+  TmpDst: string;
+{$IFDEF WINDOWS}
+  WSrc, WDst: WideString;
+{$ENDIF}
+begin
+  Result := False;
+  if not FileExists(SrcFile) then Exit;
+  if not FileExists(DstFile) then
+  begin
+    if SysUtils.RenameFile(SrcFile, DstFile) then Exit(True);
+    if CopySingleFileSimple(SrcFile, DstFile) then
+    begin
+      SysUtils.DeleteFile(SrcFile);
+      Exit(True);
+    end;
+    Exit(False);
+  end;
+
+  TmpDst := DstFile + '.migtmp';
+  if FileExists(TmpDst) then SysUtils.DeleteFile(TmpDst);
+  if not CopySingleFileSimple(SrcFile, TmpDst) then Exit(False);
+
+  {$IFDEF WINDOWS}
+  WSrc := UTF8Decode(TmpDst);
+  WDst := UTF8Decode(DstFile);
+  if WinMoveFileExW(PWideChar(WSrc), PWideChar(WDst), WIN_MOVEFILE_REPLACE_EXISTING) then
+  begin
+    SysUtils.DeleteFile(SrcFile);
+    Exit(True);
+  end;
+  SysUtils.DeleteFile(DstFile);
+  if SysUtils.RenameFile(TmpDst, DstFile) then
+  begin
+    SysUtils.DeleteFile(SrcFile);
+    Exit(True);
+  end;
+  {$ELSE}
+  if SysUtils.RenameFile(TmpDst, DstFile) then
+  begin
+    SysUtils.DeleteFile(SrcFile);
+    Exit(True);
+  end;
+  {$ENDIF}
+  SysUtils.DeleteFile(TmpDst);
+end;
+
+procedure RewriteLegacyPathsInJsonFile(const JsonFile, LegacyDir, NewDir: string);
+var
+  FS: TFileStream;
+  Raw, Updated, OldFwd, NewFwd, OldJsonEsc, NewJsonEsc: string;
+begin
+  if not FileExists(JsonFile) then Exit;
+  try
+    FS := TFileStream.Create(JsonFile, fmOpenRead or fmShareDenyNone);
+    try
+      SetLength(Raw, FS.Size);
+      if FS.Size > 0 then
+        FS.ReadBuffer(Raw[1], FS.Size);
+    finally
+      FS.Free;
+    end;
+    if Raw = '' then Exit;
+
+    Updated := Raw;
+    OldFwd := StringReplace(LegacyDir, '\', '/', [rfReplaceAll]);
+    NewFwd := StringReplace(NewDir, '\', '/', [rfReplaceAll]);
+    Updated := StringReplace(Updated, OldFwd, NewFwd, [rfReplaceAll]);
+    {$IFDEF WINDOWS}
+    OldJsonEsc := StringReplace(LegacyDir, '\', '\\', [rfReplaceAll]);
+    NewJsonEsc := StringReplace(NewDir, '\', '\\', [rfReplaceAll]);
+    Updated := StringReplace(Updated, OldJsonEsc, NewJsonEsc, [rfReplaceAll]);
+    {$ELSE}
+    OldJsonEsc := '';
+    NewJsonEsc := '';
+    {$ENDIF}
+
+    if Updated <> Raw then
+    begin
+      FS := TFileStream.Create(JsonFile, fmCreate);
+      try
+        FS.WriteBuffer(Updated[1], Length(Updated));
+      finally
+        FS.Free;
+      end;
+    end;
+  except
+    // Non-fatal: keep migrated JSON intact if path rewrite fails
+  end;
+end;
+
+procedure MigrateLegacyPlayOnTVConfig(const UserDir: string);
+var
+  ParentDir, LegacyDir, LegacyNoSlash: string;
+  AllOk, HasLegacyCfg: Boolean;
+
+  function ShouldSkipLegacyRelPath(const RelPath: string): Boolean;
+  var
+    LowRel: string;
+  begin
+    LowRel := LowerCase(StringReplace(RelPath, '\', '/', [rfReplaceAll]));
+    Result := (LowRel = 'playontv.lock') or
+              (LowRel = 'telebento.lock') or
+              (LowRel = 'playontv.log') or
+              (LowRel = 'playontv.log.1') or
+              (LowRel = 'assets/companion/index.html');
+  end;
+
+  procedure MoveOrCopyTreeOverwrite(const SrcDir, DstDir, RelPrefix: string);
+  var
+    SR: TSearchRec;
+    SrcEntry, DstEntry, RelEntry: string;
+  begin
+    ForceDirectories(ExcludeTrailingPathDelimiter(DstDir));
+    if FindFirst(IncludeTrailingPathDelimiter(SrcDir) + '*', faAnyFile, SR) = 0 then
+    try
+      repeat
+        if (SR.Name = '.') or (SR.Name = '..') then Continue;
+        SrcEntry := IncludeTrailingPathDelimiter(SrcDir) + SR.Name;
+        DstEntry := IncludeTrailingPathDelimiter(DstDir) + SR.Name;
+        if RelPrefix = '' then RelEntry := SR.Name
+        else RelEntry := RelPrefix + '/' + SR.Name;
+
+        if ShouldSkipLegacyRelPath(RelEntry) then
+          Continue;
+
+        if (SR.Attr and faSymLink) <> 0 then
+        begin
+          // Move symlinks directly (handles Chromium SingletonLock/SingletonSocket dangling symlinks)
+          if FileExists(DstEntry) then SysUtils.DeleteFile(DstEntry);
+          SysUtils.RenameFile(SrcEntry, DstEntry);
+          Continue;
+        end;
+
+        if (SR.Attr and faDirectory) <> 0 then
+        begin
+          // Fast O(1) directory move when target subdir doesn't exist yet (ideal for large pwa_profiles/)
+          if (LowerCase(RelEntry) <> 'assets') and
+             (LowerCase(RelEntry) <> 'assets/companion') and
+             (not DirectoryExists(DstEntry)) then
+          begin
+            if SysUtils.RenameFile(SrcEntry, DstEntry) then
+              Continue;
+          end;
+          MoveOrCopyTreeOverwrite(SrcEntry, DstEntry, RelEntry);
+        end
+        else
+        begin
+          if not ReplaceFileAtomicSimple(SrcEntry, DstEntry) then
+            AllOk := False;
+        end;
+      until FindNext(SR) <> 0;
+    finally
+      FindClose(SR);
+    end;
+  end;
+
+begin
+  ParentDir := ExtractFileDir(ExcludeTrailingPathDelimiter(UserDir));
+  if ParentDir = '' then Exit;
+
+  LegacyDir := IncludeTrailingPathDelimiter(ParentDir) + 'PlayOnTV' + PathDelim;
+  {$IFNDEF WINDOWS}
+  if not DirectoryExists(ExcludeTrailingPathDelimiter(LegacyDir)) then
+    LegacyDir := IncludeTrailingPathDelimiter(ParentDir) + 'playontv' + PathDelim;
+  {$ENDIF}
+  LegacyNoSlash := ExcludeTrailingPathDelimiter(LegacyDir);
+  if (not DirectoryExists(LegacyNoSlash)) or (LowerCase(LegacyNoSlash) = LowerCase(ExcludeTrailingPathDelimiter(UserDir))) then
+    Exit;
+
+  HasLegacyCfg := FileExists(LegacyDir + 'launcher_config.json') or
+                  FileExists(LegacyDir + 'launcher_config.json.bak');
+  if not HasLegacyCfg then Exit;
+
+  AllOk := True;
+  MoveOrCopyTreeOverwrite(LegacyDir, UserDir, '');
+
+  // Update any absolute paths inside the migrated config that pointed into the old PlayOnTV folder
+  RewriteLegacyPathsInJsonFile(UserDir + 'launcher_config.json', LegacyDir, UserDir);
+  RewriteLegacyPathsInJsonFile(UserDir + 'launcher_config.json.bak', LegacyDir, UserDir);
+
+  // Only remove the legacy folder after confirming the migrated config exists and is readable
+  if AllOk and (FileExists(UserDir + 'launcher_config.json') or FileExists(UserDir + 'launcher_config.json.bak')) then
+  begin
+    DeleteDirRecursive(LegacyDir);
+    LogDiag('INFO', 'Migrated legacy PlayOnTV config from ' + LegacyNoSlash + ' to ' +
+      ExcludeTrailingPathDelimiter(UserDir) + ' and removed old directory.');
+  end
+  else
+    LogDiag('WARN', 'Partial migration from ' + LegacyNoSlash + '; kept legacy folder for safety.');
+end;
+
 function EnsureUserDataInitialized: string;
 var
   UserDir, BundledAssets, TemplateCfg: string;
 begin
   UserDir := GetUserDataDir;
   ForceDirectories(ExcludeTrailingPathDelimiter(UserDir));
+
+  // Automatically migrate legacy PlayOnTV config, artwork, and PWA profiles on first TeleBento run
+  // (overwriting any default TeleBento template config) and remove the old PlayOnTV folder once verified.
+  MigrateLegacyPlayOnTVConfig(UserDir);
+
   ForceDirectories(UserDir + 'assets');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'pwa_icons');
   ForceDirectories(UserDir + 'assets' + PathDelim + 'custom_icons');
@@ -866,6 +1095,8 @@ begin
   Result.Add('pwaUrl', Item.PwaURL);
   Result.Add('pwaBrowser', Item.PwaBrowser);
   Result.Add('pwaIsolatedProfile', Item.PwaIsolatedProfile);
+  if Trim(Item.PwaUserAgent) <> '' then
+    Result.Add('pwaUserAgent', SanitizePwaUserAgent(Item.PwaUserAgent));
   Result.Add('tileSize', Item.TileSize);
   Result.Add('coverPath', Item.CoverPath);
   Result.Add('iconPath', Item.IconPath);
@@ -904,6 +1135,7 @@ begin
   Result.PwaURL := Obj.Get('pwaUrl', '');
   Result.PwaBrowser := Obj.Get('pwaBrowser', 'chromium');
   Result.PwaIsolatedProfile := Obj.Get('pwaIsolatedProfile', True);
+  Result.PwaUserAgent := SanitizePwaUserAgent(Obj.Get('pwaUserAgent', ''));
   Result.TileSize := NormalizeTileSize(Obj.Get('tileSize', '1x1'));
   Result.CoverPath := Obj.Get('coverPath', '');
   Result.IconPath := Obj.Get('iconPath', '');
@@ -948,6 +1180,7 @@ begin
   CoverPath := '';
   PwaBrowser := 'chromium';
   PwaIsolatedProfile := True;
+  PwaUserAgent := '';
   InputPolicy := ipSuspendInput;
   IsFavorite := False;
   LastLaunchedUnix := 0;
@@ -1763,6 +1996,173 @@ begin
   end;
 end;
 {$ENDIF}
+
+const
+  PWA_UA_SMARTTV =
+    'Mozilla/5.0 (SMART-TV; LINUX; Tizen 7.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/114.0.5735.202 Safari/537.36';
+  PWA_UA_CHROMEOS =
+    'Mozilla/5.0 (X11; CrOS x86_64 14541.0.0) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
+  PWA_UA_ANDROIDTV =
+    'Mozilla/5.0 (Linux; Android 13; Chromecast HD) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.6998.88 Safari/537.36';
+
+function SanitizePwaUserAgent(const Raw: string): string;
+var
+  I: Integer;
+  Ch: Char;
+begin
+  Result := '';
+  for I := 1 to Length(Raw) do
+  begin
+    Ch := Raw[I];
+    if (Ord(Ch) >= 32) and (Ord(Ch) <= 126) then
+      Result := Result + Ch;
+    if Length(Result) >= 256 then Break;
+  end;
+  Result := Trim(Result);
+  if LowerCase(Result) = 'default' then
+    Result := '';
+end;
+
+function ResolvePwaUserAgent(const Spec: string): string;
+var
+  Clean, LowSpec: string;
+begin
+  Clean := SanitizePwaUserAgent(Spec);
+  LowSpec := LowerCase(Clean);
+  if (LowSpec = '') or (LowSpec = 'default') or (LowSpec = '__custom__') then
+    Result := ''
+  else if LowSpec = 'smarttv' then
+    Result := PWA_UA_SMARTTV
+  else if LowSpec = 'chromeos' then
+    Result := PWA_UA_CHROMEOS
+  else if LowSpec = 'androidtv' then
+    Result := PWA_UA_ANDROIDTV
+  else
+    Result := Clean;
+end;
+
+function GetPwaUserAgentProfileTag(const Spec: string): string;
+var
+  Clean, LowSpec: string;
+  HashVal: Cardinal;
+  I: Integer;
+begin
+  Clean := SanitizePwaUserAgent(Spec);
+  LowSpec := LowerCase(Clean);
+  if (LowSpec = '') or (LowSpec = 'default') or (LowSpec = '__custom__') then
+    Exit('');
+  if (LowSpec = 'smarttv') or (LowSpec = 'chromeos') or (LowSpec = 'androidtv') then
+    Exit('ua_' + LowSpec);
+  HashVal := 2166136261;
+  for I := 1 to Length(Clean) do
+  begin
+    HashVal := HashVal xor Ord(Clean[I]);
+    HashVal := Cardinal(HashVal * 16777619);
+  end;
+  Result := 'ua_custom_' + LowerCase(IntToHex(HashVal, 8));
+end;
+
+function GetPwaUserAgentDisplayLabel(const Spec: string): string;
+var
+  Clean, LowSpec: string;
+begin
+  Clean := SanitizePwaUserAgent(Spec);
+  LowSpec := LowerCase(Clean);
+  if (LowSpec = '') or (LowSpec = 'default') then
+    Result := I18n.T('editor.pwaUaDefault')
+  else if LowSpec = 'smarttv' then
+    Result := I18n.T('editor.pwaUaSmartTv')
+  else if LowSpec = 'chromeos' then
+    Result := I18n.T('editor.pwaUaChromeOs')
+  else if LowSpec = 'androidtv' then
+    Result := I18n.T('editor.pwaUaAndroidTv')
+  else if LowSpec = '__custom__' then
+    Result := I18n.T('editor.pwaUaCustomPrompt')
+  else
+  begin
+    if Length(Clean) > 54 then
+      Result := I18n.T('editor.pwaUaCustomPrefix') + ': ' + Copy(Clean, 1, 51) + '...'
+    else
+      Result := I18n.T('editor.pwaUaCustomPrefix') + ': ' + Clean;
+  end;
+end;
+
+function ApplySmartTvUrlTransform(const aUrl, aUaSpec: string): string;
+var
+  LowU: string;
+begin
+  Result := Trim(aUrl);
+  if LowerCase(Trim(aUaSpec)) <> 'smarttv' then Exit;
+  LowU := LowerCase(Result);
+  while (Length(LowU) > 0) and (LowU[Length(LowU)] = '/') do
+    Delete(LowU, Length(LowU), 1);
+  if (LowU = 'https://www.youtube.com') or
+     (LowU = 'https://youtube.com') or
+     (LowU = 'http://www.youtube.com') or
+     (LowU = 'http://youtube.com') or
+     (LowU = 'https://m.youtube.com') then
+    Result := 'https://www.youtube.com/tv';
+end;
+
+function IsDirectMediaUrl(const aUrl: string): Boolean;
+const
+  MEDIA_EXTS: array[0..13] of string = (
+    '.m3u8', '.mpd', '.mp4', '.mkv', '.webm', '.ts', '.m4v',
+    '.mov', '.avi', '.flv', '.mp3', '.flac', '.aac', '.ogg'
+  );
+var
+  LowU, CleanPath: string;
+  P, I: Integer;
+begin
+  Result := False;
+  LowU := LowerCase(Trim(aUrl));
+  if LowU = '' then Exit;
+  if (Pos('rtsp://', LowU) = 1) or (Pos('rtmp://', LowU) = 1) or (Pos('rtmps://', LowU) = 1) then
+    Exit(True);
+  CleanPath := LowU;
+  P := Pos('#', CleanPath);
+  if P > 0 then CleanPath := Copy(CleanPath, 1, P - 1);
+  P := Pos('?', CleanPath);
+  if P > 0 then CleanPath := Copy(CleanPath, 1, P - 1);
+  for I := 0 to High(MEDIA_EXTS) do
+  begin
+    if (Length(CleanPath) > Length(MEDIA_EXTS[I])) and
+       (Copy(CleanPath, Length(CleanPath) - Length(MEDIA_EXTS[I]) + 1, Length(MEDIA_EXTS[I])) = MEDIA_EXTS[I]) then
+      Exit(True);
+  end;
+end;
+
+function DeriveTitleFromUrl(const aUrl: string): string;
+var
+  S, Host: string;
+  P: Integer;
+begin
+  Result := 'Web Link';
+  S := Trim(aUrl);
+  P := Pos('://', S);
+  if P > 0 then Delete(S, 1, P + 2);
+  P := Pos('/', S);
+  if P > 0 then S := Copy(S, 1, P - 1);
+  P := Pos('?', S);
+  if P > 0 then S := Copy(S, 1, P - 1);
+  P := Pos(':', S);
+  if P > 0 then S := Copy(S, 1, P - 1);
+  Host := LowerCase(Trim(S));
+  if Pos('www.', Host) = 1 then Delete(Host, 1, 4);
+  if Pos('m.', Host) = 1 then Delete(Host, 1, 2);
+  if Host = '' then Exit;
+  if (Host = 'youtube.com') or (Host = 'youtu.be') then Exit('YouTube');
+  if Host = 'netflix.com' then Exit('Netflix');
+  if Host = 'twitch.tv' then Exit('Twitch');
+  if Host = 'primevideo.com' then Exit('Prime Video');
+  if Host = 'disneyplus.com' then Exit('Disney+');
+  if Host = 'raiplay.it' then Exit('RaiPlay');
+  if Host = 'open.spotify.com' then Exit('Spotify');
+  if Host = 'app.plex.tv' then Exit('Plex');
+  Result := Host;
+  if (Length(Result) > 0) and (Result[1] in ['a'..'z']) then
+    Result[1] := UpCase(Result[1]);
+end;
 
 initialization
   InitCriticalSection(GLogCS);

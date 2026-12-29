@@ -171,6 +171,8 @@ type
     FPendingLiveTvCountry: string;
     FPendingLiveTvProvider: string;
     FPendingLiveTvCustomUrl: string;
+    FPendingSendUrl: string;
+    FPendingSendMode: string;
     function GetUiScale: Double;
     function Sc(aPx: Integer): Integer;
     function ScF(aFontPt: Integer): Integer;
@@ -232,6 +234,9 @@ type
     procedure SetDesignMode(aEnable: Boolean);
     procedure CreateNewCategoryPrompt;
     procedure LaunchSelected;
+    procedure LaunchItemObject(Item: TLauncherItem; ARecordHistory: Boolean);
+    procedure OpenSentUrlOnTV(const AUrl, AMode: string);
+    procedure DoOpenPendingSendUrlAsync(Data: PtrInt);
     procedure CompleteDeferredMinimize(aFocusExternalWnd: PtrUInt);
     procedure RestoreLauncherToForeground;
     procedure StartupFocusTimerTimer(Sender: TObject);
@@ -2908,7 +2913,6 @@ end;
 procedure TMainForm.LaunchSelected;
 var
   Item: TLauncherItem;
-  SigFile, VkSigFile: string;
 begin
   if FPendingMinimize then Exit;
   if (FSelectedTileIndex < 0) or (FSelectedTileIndex >= GetCurrentItemsCount) then Exit;
@@ -2933,6 +2937,15 @@ begin
     OpenLiveTvPlayer(Item.Command, Item.Args, Item.PwaURL);
     Exit;
   end;
+
+  LaunchItemObject(Item, True);
+end;
+
+procedure TMainForm.LaunchItemObject(Item: TLauncherItem; ARecordHistory: Boolean);
+var
+  SigFile, VkSigFile: string;
+begin
+  if Item = nil then Exit;
 
   SigFile := GetKillBrowserSignalFile;
   if FileExists(SigFile) then DeleteFile(SigFile);
@@ -2981,9 +2994,12 @@ begin
   end;
 
   // Record launch timestamp for the Favorites & Recent tab
-  Item.LastLaunchedUnix := DateTimeToUnix(Now);
-  RebuildFavRecentList;
-  FConfig.SaveToFile(FConfigFile);
+  if ARecordHistory then
+  begin
+    Item.LastLaunchedUnix := DateTimeToUnix(Now);
+    RebuildFavRecentList;
+    FConfig.SaveToFile(FConfigFile);
+  end;
 
   if Assigned(FRunningProcess) then FreeAndNil(FRunningProcess);
   FRunningProcessPid := 0;
@@ -3628,6 +3644,106 @@ begin
   if CanFocus then SetFocus;
   RestoreLauncherToForeground;
   PaintBoxUI.Invalidate;
+  if FPendingSendUrl <> '' then
+    Application.QueueAsyncCall(@DoOpenPendingSendUrlAsync, 0);
+end;
+
+procedure TMainForm.DoOpenPendingSendUrlAsync(Data: PtrInt);
+var
+  U, M: string;
+begin
+  if Data = 0 then ;
+  U := FPendingSendUrl;
+  M := FPendingSendMode;
+  FPendingSendUrl := '';
+  FPendingSendMode := '';
+  if U <> '' then
+    OpenSentUrlOnTV(U, M);
+end;
+
+procedure TMainForm.OpenSentUrlOnTV(const AUrl, AMode: string);
+var
+  CleanUrl, ModeStr, MpvExe, MpvArgs: string;
+  UseMpv, ExtRunning: Boolean;
+  TmpItem: TLauncherItem;
+begin
+  CleanUrl := Trim(AUrl);
+  CleanUrl := StringReplace(CleanUrl, '"', '', [rfReplaceAll]);
+  CleanUrl := StringReplace(CleanUrl, #13, '', [rfReplaceAll]);
+  CleanUrl := StringReplace(CleanUrl, #10, '', [rfReplaceAll]);
+  if CleanUrl = '' then Exit;
+
+  ModeStr := LowerCase(Trim(AMode));
+  if (ModeStr <> 'auto') and (ModeStr <> 'browser') and
+     (ModeStr <> 'smarttv') and (ModeStr <> 'mpv') then
+    ModeStr := 'auto';
+
+  // If Live TV is currently running its modal loop, close it first and resume cleanly once exited
+  if FLiveTvActive then
+  begin
+    FPendingSendUrl := CleanUrl;
+    FPendingSendMode := ModeStr;
+    if Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
+      FInputMgr.OnNavAction(Self, naKillExternalApp);
+    Exit;
+  end;
+
+  // Close any already-running external app/PWA before opening the new link
+  ExtRunning := (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp;
+  if ExtRunning then
+    KillRunningExternalApp;
+
+  UseMpv := (ModeStr = 'mpv') or ((ModeStr = 'auto') and IsDirectMediaUrl(CleanUrl));
+  MpvExe := '';
+  if UseMpv then
+  begin
+    MpvExe := FindMpvExecutablePath;
+    if MpvExe = '' then
+    begin
+      if ModeStr = 'mpv' then
+      begin
+        ShowToast(I18n.T('iptv.mpvMissing'), True, 6000);
+        Exit;
+      end
+      else
+        UseMpv := False;
+    end;
+  end;
+
+  TmpItem := TLauncherItem.Create;
+  try
+    TmpItem.ID := '';
+    TmpItem.Title := DeriveTitleFromUrl(CleanUrl);
+    TmpItem.InputPolicy := ipPWA;
+    if UseMpv then
+    begin
+      TmpItem.Kind := likNative;
+      TmpItem.Command := MpvExe;
+      MpvArgs := '--fs --ontop --force-window=immediate --stop-screensaver=yes --keep-open=no --osc=yes --ytdl=yes';
+      {$IFNDEF WINDOWS}
+      if IsWaylandSession then
+        MpvArgs := MpvArgs + ' --vo=gpu --gpu-api=opengl';
+      {$ENDIF}
+      TmpItem.Args := MpvArgs + ' "' + CleanUrl + '"';
+      LogDiag('INFO', 'Send-to-TV (MPV): ' + CleanUrl);
+    end
+    else
+    begin
+      TmpItem.Kind := likPWA;
+      TmpItem.PwaURL := CleanUrl;
+      TmpItem.PwaBrowser := '';
+      TmpItem.PwaIsolatedProfile := True;
+      if ModeStr = 'smarttv' then
+        TmpItem.PwaUserAgent := 'smarttv'
+      else
+        TmpItem.PwaUserAgent := '';
+      LogDiag('INFO', 'Send-to-TV (PWA mode=' + ModeStr + '): ' + CleanUrl);
+    end;
+    LaunchItemObject(TmpItem, False);
+    PushCompanionStateSnapshot;
+  finally
+    TmpItem.Free;
+  end;
 end;
 
 procedure TMainForm.OpenCompanionQR(AExternalMode: Boolean);
@@ -3740,6 +3856,7 @@ begin
         ItemObj.Add('kind', KindStr);
         ItemObj.Add('pwaUrl', It.PwaURL);
         ItemObj.Add('pwaIsolatedProfile', It.PwaIsolatedProfile);
+        ItemObj.Add('pwaUserAgent', It.PwaUserAgent);
         ItemObj.Add('tileSize', It.TileSize);
         ItemObj.Add('accentColor', It.AccentColorHex);
         ItemsArr.Add(ItemObj);
@@ -4036,6 +4153,11 @@ begin
           ExecuteSystemPower(paShutdown);
         end;
       end;
+    ccOpenUrl:
+      begin
+        if ModalActive then Exit;
+        OpenSentUrlOnTV(Cmd.TextVal, Cmd.StrVal1);
+      end;
     ccEditorTileSave:
       begin
         // Never mutate FConfig while a modal dialog (Settings/ConfigDialog) holds live pointers into it
@@ -4054,6 +4176,7 @@ begin
           It.PwaURL := NormUrl;
           It.PwaBrowser := '';
           It.PwaIsolatedProfile := Cmd.BoolVal;
+          It.PwaUserAgent := SanitizePwaUserAgent(Cmd.StrVal6);
           It.TileSize := NormalizeTileSize(Cmd.StrVal4);
           It.AccentColorHex := SanitizeAccentHex(Cmd.StrVal5);
           FConfig.Tabs[Cmd.IntVal1].AddItem(It);
@@ -4078,6 +4201,7 @@ begin
             NormUrl := NormalizePwaUrl(Cmd.TextVal);
             if NormUrl <> '' then It.PwaURL := NormUrl;
             It.PwaIsolatedProfile := Cmd.BoolVal;
+            It.PwaUserAgent := SanitizePwaUserAgent(Cmd.StrVal6);
           end;
           It.InvalidateCachedIcon;
         end;

@@ -39,6 +39,7 @@ function EnumerateDisplayOutputs: TDisplayOutputArray;
 function IsDisplayOutputPoweredOn(const aOutputId: string; out aMatched: Boolean): Boolean;
 
 function NormalizePwaUrl(const RawUrl: string): string;
+function FindMpvExecutablePath: string;
 function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
   const DefaultBrowser: string
@@ -1684,9 +1685,9 @@ begin
 end;
 {$ENDIF}
 
-function BuildPwaBrowserProfileDir(const BrowserExe: string): string;
+function BuildPwaBrowserProfileDir(const BrowserExe: string; const ProfileSuffix: string = ''): string;
 var
-  Tag, BaseName: string;
+  Tag, BaseName, CleanSuffix: string;
   I: Integer;
 begin
   BaseName := LowerCase(ChangeFileExt(ExtractFileName(BrowserExe), ''));
@@ -1695,8 +1696,81 @@ begin
     if BaseName[I] in ['a'..'z', '0'..'9', '_', '-'] then
       Tag := Tag + BaseName[I];
   if Tag = '' then Tag := 'browser';
+  CleanSuffix := '';
+  for I := 1 to Length(ProfileSuffix) do
+    if ProfileSuffix[I] in ['a'..'z', 'A'..'Z', '0'..'9', '_', '-'] then
+      CleanSuffix := CleanSuffix + LowerCase(ProfileSuffix[I]);
+  if CleanSuffix <> '' then
+    Tag := Tag + '_' + CleanSuffix;
   Result := GetUserDataDir + 'pwa_profiles' + PathDelim + Tag;
   ForceDirectories(Result);
+end;
+
+function FindMpvExecutablePath: string;
+var
+  AppDir, Candidate: string;
+  {$IFDEF WINDOWS}
+  LocalApp, UserProf: string;
+  {$ENDIF}
+begin
+  AppDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)));
+  {$IFDEF WINDOWS}
+  Candidate := AppDir + 'mpv\mpv.exe';
+  if FileExists(Candidate) then Exit(Candidate);
+  Candidate := AppDir + 'mpv.exe';
+  if FileExists(Candidate) then Exit(Candidate);
+
+  Result := FindDefaultExecutablePath('mpv.exe');
+  if Result <> '' then Exit;
+
+  if FileExists('C:\Program Files\mpv\mpv.exe') then Exit('C:\Program Files\mpv\mpv.exe');
+  if FileExists('C:\ProgramData\chocolatey\bin\mpv.exe') then Exit('C:\ProgramData\chocolatey\bin\mpv.exe');
+  LocalApp := Trim(SysUtils.GetEnvironmentVariable('LOCALAPPDATA'));
+  if (LocalApp <> '') and FileExists(IncludeTrailingPathDelimiter(LocalApp) + 'Programs\mpv\mpv.exe') then
+    Exit(IncludeTrailingPathDelimiter(LocalApp) + 'Programs\mpv\mpv.exe');
+  UserProf := Trim(SysUtils.GetEnvironmentVariable('USERPROFILE'));
+  if (UserProf <> '') and FileExists(IncludeTrailingPathDelimiter(UserProf) + 'scoop\shims\mpv.exe') then
+    Exit(IncludeTrailingPathDelimiter(UserProf) + 'scoop\shims\mpv.exe');
+  {$ELSE}
+  Candidate := AppDir + 'mpv';
+  if FileExists(Candidate) then Exit(Candidate);
+  Result := FindDefaultExecutablePath('mpv');
+  if (Result = '') and FileExists('/usr/bin/mpv') then Result := '/usr/bin/mpv';
+  if (Result = '') and FileExists('/usr/local/bin/mpv') then Result := '/usr/local/bin/mpv';
+  {$ENDIF}
+end;
+
+procedure WriteGeckoUserAgentPref(const ProfileDir, UserAgent: string);
+var
+  UserJsPath, EscapedUA: string;
+  SL: TStringList;
+  I: Integer;
+begin
+  if (ProfileDir = '') or (UserAgent = '') then Exit;
+  UserJsPath := IncludeTrailingPathDelimiter(ProfileDir) + 'user.js';
+  EscapedUA := StringReplace(UserAgent, '\', '\\', [rfReplaceAll]);
+  EscapedUA := StringReplace(EscapedUA, '"', '\"', [rfReplaceAll]);
+  SL := TStringList.Create;
+  try
+    if FileExists(UserJsPath) then
+    begin
+      try
+        SL.LoadFromFile(UserJsPath);
+      except
+        SL.Clear;
+      end;
+      for I := SL.Count - 1 downto 0 do
+        if Pos('general.useragent.override', SL[I]) > 0 then
+          SL.Delete(I);
+    end;
+    SL.Add('user_pref("general.useragent.override", "' + EscapedUA + '");');
+    try
+      SL.SaveToFile(UserJsPath);
+    except
+    end;
+  finally
+    SL.Free;
+  end;
 end;
 
 function ResolvePwaBrowserCmd(
@@ -1879,6 +1953,7 @@ function LaunchItemAndWaitGuard(
 ): TProcess;
 var
   BrowserExe, WorkDir, ProfileDir, LaunchUrl, BrowserHint, ParamDump: string;
+  ResolvedUA, UaProfileTag: string;
   IsFlatpak, IsSnap, IsSandboxed, IsShellAppsFolder: Boolean;
   PIdx: Integer;
 begin
@@ -1897,6 +1972,9 @@ begin
       LaunchUrl := NormalizePwaUrl(Item.PwaURL);
       if LaunchUrl = '' then
         raise Exception.Create('Empty PWA URL');
+      LaunchUrl := ApplySmartTvUrlTransform(LaunchUrl, Item.PwaUserAgent);
+      ResolvedUA := ResolvePwaUserAgent(Item.PwaUserAgent);
+      UaProfileTag := GetPwaUserAgentProfileTag(Item.PwaUserAgent);
 
       BrowserExe := ResolvePwaBrowserCmd(Item.PwaBrowser, DefaultBrowser, Result.Parameters);
       Result.Executable := BrowserExe;
@@ -1911,7 +1989,9 @@ begin
       begin
         if (not IsSandboxed) and Item.PwaIsolatedProfile then
         begin
-          ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
+          ProfileDir := BuildPwaBrowserProfileDir(Result.Executable, UaProfileTag);
+          if ResolvedUA <> '' then
+            WriteGeckoUserAgentPref(ProfileDir, ResolvedUA);
           Result.Parameters.Add('--no-remote');
           Result.Parameters.Add('--profile');
           Result.Parameters.Add(ProfileDir);
@@ -1925,12 +2005,14 @@ begin
       begin
         if (not IsSandboxed) and Item.PwaIsolatedProfile then
         begin
-          ProfileDir := BuildPwaBrowserProfileDir(Result.Executable);
+          ProfileDir := BuildPwaBrowserProfileDir(Result.Executable, UaProfileTag);
           Result.Parameters.Add('--user-data-dir=' + ProfileDir);
           Result.Parameters.Add('--profile-directory=Default');
           Result.Parameters.Add('--no-first-run');
           Result.Parameters.Add('--no-default-browser-check');
         end;
+        if ResolvedUA <> '' then
+          Result.Parameters.Add('--user-agent=' + ResolvedUA);
         Result.Parameters.Add('--app=' + LaunchUrl);
         Result.Parameters.Add('--start-fullscreen');
       end
