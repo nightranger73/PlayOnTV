@@ -22,6 +22,7 @@ uses
   uInputManager,
   uAppDiscovery,
   uSystemPower,
+  uDisplayColor,
   uScreenInhibit,
   uBackupManager,
   uUiAudio,
