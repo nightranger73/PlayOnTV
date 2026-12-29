@@ -2,7 +2,7 @@
   uFilePickerDialog.pas
   10-foot gamepad/remote/keyboard/mouse File & Folder Browser dialog
   (TFileBrowser10FootForm) with Quick Places, drive detection, and guaranteed
-  modal Z-order over fullscreen PlayOnTV.
+  modal Z-order over fullscreen TeleBento.
   ============================================================================ }
 unit uFilePickerDialog;
 

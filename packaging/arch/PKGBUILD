@@ -1,12 +1,12 @@
 # Maintainer: nightranger73
 
-_pkgname=playontv
+_pkgname=telebento
 pkgname=${_pkgname}-git
 pkgver=1.6.0.r46.g0000000
 pkgrel=1
 pkgdesc="10-foot TV launcher built in Lazarus/FPC (Qt6) with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support"
 arch=('x86_64' 'aarch64')
-url="https://github.com/nightranger73/PlayOnTV"
+url="https://github.com/nightranger73/TeleBento"
 license=('CC0-1.0')
 depends=('qt6pas' 'qt6-base' 'libx11' 'hicolor-icon-theme' 'mpv')
 makedepends=('git' 'fpc' 'lazarus-qt6')
@@ -25,9 +25,10 @@ optdepends=(
   'layer-shell-qt: native Wayland overlay positioning for Quick Menu & Virtual Keyboard over PWAs (Niri, Plasma, Hyprland, Sway)'
 )
 provides=("${_pkgname}")
-conflicts=("${_pkgname}")
+conflicts=("${_pkgname}" 'playontv' 'playontv-git')
+replaces=('playontv' 'playontv-git')
 options=('!debug')
-source=("${_pkgname}::git+https://github.com/nightranger73/PlayOnTV.git")
+source=("${_pkgname}::git+https://github.com/nightranger73/TeleBento.git")
 sha256sums=('SKIP')
 
 pkgver() {
@@ -51,7 +52,7 @@ build() {
     _appver=$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" version.inc | head -n 1)
   fi
   [ -z "${_appver}" ] && _appver="1.6.0"
-  printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${_appver}" > version.inc
+  printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/TeleBento';\n" "${_appver}" > version.inc
   mkdir -p "${srcdir}/lazconfig"
 
   if ! lazbuild -B \
@@ -59,7 +60,7 @@ build() {
     --primary-config-path="${srcdir}/lazconfig" \
     --widgetset=qt6 \
     --build-mode=Release \
-    PlayOnTV.lpi; then
+    TeleBento.lpi; then
     echo "Prebuilt LCL/Qt6 units in /usr/lib/lazarus are out of sync with FPC ($(fpc -iV)); rebuilding Lazarus LCL packages locally..."
     local _target _lazlocal _entry _base
     _target="$(fpc -iTP)-$(fpc -iTO)"
@@ -120,14 +121,14 @@ build() {
       --primary-config-path="${srcdir}/lazconfig-local" \
       --widgetset=qt6 \
       --build-mode=Release \
-      PlayOnTV.lpi
+      TeleBento.lpi
   fi
 }
 
 package() {
   cd "${srcdir}/${_pkgname}"
 
-  install -Dm755 bin/PlayOnTV "${pkgdir}/usr/bin/${_pkgname}"
+  install -Dm755 bin/TeleBento "${pkgdir}/usr/bin/${_pkgname}"
 
   if [ -d assets ]; then
     find assets -type f -exec install -Dm644 {} "${pkgdir}/usr/share/${_pkgname}/{}" \;
@@ -137,7 +138,7 @@ package() {
     find locales -type f -exec install -Dm644 {} "${pkgdir}/usr/share/${_pkgname}/{}" \;
   fi
 
-  install -Dm644 packaging/linux/playontv.desktop \
+  install -Dm644 packaging/linux/telebento.desktop \
     "${pkgdir}/usr/share/applications/${_pkgname}.desktop"
 
   if [ -f launcher_config.json ]; then

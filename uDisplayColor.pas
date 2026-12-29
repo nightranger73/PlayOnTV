@@ -513,7 +513,7 @@ begin
   Dir := Trim(SysUtils.GetEnvironmentVariable('XDG_RUNTIME_DIR'));
   if (Dir = '') or (not DirectoryExists(Dir)) then
     Dir := GetTempDir(False);
-  TmpPath := IncludeTrailingPathDelimiter(Dir) + 'playontv_gamma_' +
+  TmpPath := IncludeTrailingPathDelimiter(Dir) + 'telebento_gamma_' +
     IntToStr(GetProcessID) + '_' + IntToStr(GetTickCount64 mod 1000000) + '.bin';
 
   FD := fpOpen(TmpPath, O_RDWR or O_CREAT or O_EXCL, $180); // 0600

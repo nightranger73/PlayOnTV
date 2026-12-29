@@ -1710,7 +1710,7 @@ begin
   LowUrl := LowerCase(CleanUrl);
   if (Pos('http://', LowUrl) <> 1) and (Pos('https://', LowUrl) <> 1) then Exit;
 
-  CacheDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_cover_previews';
+  CacheDir := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'telebento_cover_previews';
   ForceDirectories(CacheDir);
   BaseName := IncludeTrailingPathDelimiter(CacheDir) + 'prev_' + SimplePathHash(CleanUrl);
 
@@ -2236,7 +2236,7 @@ begin
     if BaseName[I] in ['A'..'Z', 'a'..'z', '0'..'9', '.', '_', '-'] then
       Result := Result + BaseName[I];
   if Result = '' then
-    Result := 'PlayOnTV-Setup-win64.exe';
+    Result := 'TeleBento-Setup-win64.exe';
 end;
 
 function CheckGitHubLatestRelease(out Info: TUpdateCheckInfo;
@@ -2280,7 +2280,7 @@ begin
       Info.LatestVersion := NormalizeVersionStr(Root.Get('tag_name', ''));
       Info.ReleaseName := Trim(Root.Get('name', ''));
       if Info.ReleaseName = '' then
-        Info.ReleaseName := 'PlayOnTV v' + Info.LatestVersion;
+        Info.ReleaseName := 'TeleBento v' + Info.LatestVersion;
       Info.ReleaseNotes := Trim(Root.Get('body', ''));
       if Length(Info.ReleaseNotes) > 1200 then
         Info.ReleaseNotes := Copy(Info.ReleaseNotes, 1, 1200) + '...';
@@ -2357,7 +2357,7 @@ begin
   if LowerCase(ExtractFileExt(SafeName)) <> '.exe' then
     SafeName := SafeName + '.exe';
 
-  DestPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'PlayOnTV-Update-' + SafeName;
+  DestPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'TeleBento-Update-' + SafeName;
   if FileExists(DestPath) then
     SysUtils.DeleteFile(DestPath);
 
@@ -2426,7 +2426,7 @@ begin
   end;
 
   // Use ShellExecuteW so Windows handles UAC elevation cleanly when installed in Program Files.
-  // Inno Setup PlayOnTV.iss relaunches PlayOnTV.exe automatically via skipifnotsilent [Run].
+  // Inno Setup TeleBento.iss relaunches TeleBento.exe automatically via skipifnotsilent [Run].
   ParamsStr := '/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS';
   WorkDir := ExtractFileDir(AInstallerPath);
   ResCode := PtrUInt(ShellExecuteW(

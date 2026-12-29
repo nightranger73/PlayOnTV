@@ -5,7 +5,7 @@
     <BuildModes Active="Release"/>
     <Units>
       <Unit>
-        <Filename Value="PlayOnTV.lpr"/>
+        <Filename Value="TeleBento.lpr"/>
         <IsPartOfProject Value="True"/>
         <UsageCount Value="20"/>
       </Unit>

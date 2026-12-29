@@ -1,6 +1,6 @@
 { ============================================================================
   uIptvManager.pas
-  Native multi-provider IPTV playlist + XMLTV EPG manager for PlayOnTV.
+  Native multi-provider IPTV playlist + XMLTV EPG manager for TeleBento.
   - Providers:
       * 'freetv'  : Free-TV/IPTV curated playlists (auto-fallback to iptv-org)
       * 'iptvorg' : iptv-org country/global playlists (auto-fallback to Free-TV)
@@ -1366,7 +1366,7 @@ begin
       Proc.Parameters.Add('-fsSL');
       Proc.Parameters.Add('--connect-timeout'); Proc.Parameters.Add('8');
       Proc.Parameters.Add('--max-time'); Proc.Parameters.Add(IntToStr(ATimeoutSec));
-      Proc.Parameters.Add('-A'); Proc.Parameters.Add('PlayOnTV/' + APP_VERSION);
+      Proc.Parameters.Add('-A'); Proc.Parameters.Add('TeleBento/' + APP_VERSION);
       Proc.Parameters.Add('-o'); Proc.Parameters.Add(TmpFile);
       Proc.Parameters.Add('--');
       Proc.Parameters.Add(AUrl);
@@ -1377,7 +1377,7 @@ begin
         Proc.Parameters.Add('-fsSL');
         Proc.Parameters.Add('--connect-timeout'); Proc.Parameters.Add('8');
         Proc.Parameters.Add('--max-time'); Proc.Parameters.Add(IntToStr(ATimeoutSec));
-        Proc.Parameters.Add('-A'); Proc.Parameters.Add('PlayOnTV/' + APP_VERSION);
+        Proc.Parameters.Add('-A'); Proc.Parameters.Add('TeleBento/' + APP_VERSION);
         Proc.Parameters.Add('-o'); Proc.Parameters.Add(TmpFile);
         Proc.Parameters.Add('--');
         Proc.Parameters.Add(AUrl);
@@ -1389,7 +1389,7 @@ begin
         Proc.Parameters.Add('--connect-timeout=8');
         Proc.Parameters.Add('--read-timeout=' + IntToStr(ATimeoutSec));
         Proc.Parameters.Add('--tries=1');
-        Proc.Parameters.Add('--user-agent=PlayOnTV/' + APP_VERSION);
+        Proc.Parameters.Add('--user-agent=TeleBento/' + APP_VERSION);
         Proc.Parameters.Add('-O'); Proc.Parameters.Add(TmpFile);
         Proc.Parameters.Add('--');
         Proc.Parameters.Add(AUrl);

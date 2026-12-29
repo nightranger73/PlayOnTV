@@ -957,7 +957,7 @@ begin
   KeyPreview := True;
   DoubleBuffered := True;
 
-  // Seed user data directory (%APPDATA%\PlayOnTV on Windows, ~/.config/PlayOnTV on Linux)
+  // Seed user data directory (%APPDATA%\TeleBento on Windows, ~/.config/TeleBento on Linux)
   // with bundled assets and template launcher_config.json on first run
   FConfigFile := EnsureUserDataInitialized;
   if FileExists(GetActivateSignalFile) then
@@ -1117,13 +1117,13 @@ begin
   FHasUpdateNotice := False;
   FUpdateBadgeRect := Rect(0, 0, 0, 0);
   {$IFDEF WINDOWS}
-  LogDiag('INFO', 'PlayOnTV v' + APP_VERSION + ' started (Windows) | Config: ' + FConfigFile);
+  LogDiag('INFO', 'TeleBento v' + APP_VERSION + ' started (Windows) | Config: ' + FConfigFile);
   {$ELSE}
-  LogDiag('INFO', 'PlayOnTV v' + APP_VERSION + ' started (Linux) | Config: ' + FConfigFile);
+  LogDiag('INFO', 'TeleBento v' + APP_VERSION + ' started (Linux) | Config: ' + FConfigFile);
   {$ENDIF}
   CleanupOldTempCache(30);
 
-  // Prevent OS screensaver and display sleep while PlayOnTV is running (when enabled)
+  // Prevent OS screensaver and display sleep while TeleBento is running (when enabled)
   SetScreenSaverInhibit(FConfig.Settings.PreventScreenSleep);
   FLastClockTick := GetTickCount64;
   ResetDisplayOffWatcher(15000);
@@ -1330,7 +1330,7 @@ var
   IconFile: string;
   Pic: TPicture;
 begin
-  // 1. Prefer compiled project MAINICON resource (from PlayOnTV.ico via {$R *.res})
+  // 1. Prefer compiled project MAINICON resource (from TeleBento.ico via {$R *.res})
   if Application.Icon.Empty then
   begin
     try
@@ -1339,10 +1339,10 @@ begin
     end;
   end;
 
-  // 2. Fallback to bundled PlayOnTV.ico on disk
+  // 2. Fallback to bundled TeleBento.ico on disk
   if Application.Icon.Empty then
   begin
-    IconFile := FindBundledResourcePath('PlayOnTV.ico');
+    IconFile := FindBundledResourcePath('TeleBento.ico');
     if (IconFile <> '') and FileExists(IconFile) then
     begin
       try
@@ -1576,7 +1576,7 @@ begin
     NeedPaint := True;
   end;
 
-  // Periodically reset OS screensaver/DPMS idle timer & verify D-Bus lock while PlayOnTV is active
+  // Periodically reset OS screensaver/DPMS idle timer & verify D-Bus lock while TeleBento is active
   if NowTick - FLastKeepAliveTick >= 25000 then
   begin
     FLastKeepAliveTick := NowTick;
@@ -3170,7 +3170,7 @@ begin
     Exit;
   end;
 
-  // Never fight external apps launched by the user, open PlayOnTV dialogs, or intentional minimize
+  // Never fight external apps launched by the user, open TeleBento dialogs, or intentional minimize
   if IsExternalOverlayOpen or FShowPowerOverlay or IsEmbeddedModalActive or
      FInputMgr.ExternalAppRunning or ProcessMonitorTimer.Enabled or
      Assigned(FRunningProcess) or FRunningShellApp or FRunningSharedPwa or
@@ -3203,7 +3203,7 @@ begin
   end;
 end;
 
-// Handles a secondary PlayOnTV launch signaling this primary instance to come to foreground.
+// Handles a secondary TeleBento launch signaling this primary instance to come to foreground.
 procedure TMainForm.HandleActivateSignalIfPresent;
 var
   ActSigFile: string;
@@ -3960,8 +3960,8 @@ begin
           Exit;
         end;
         // Inject virtual navigation keys to ANY active external app (PWAs, Kodi, VLC, games, etc.)
-        // whenever an external app is tracked OR PlayOnTV is not the active foreground window,
-        // so background PlayOnTV never steals Web Companion remote input from Netflix/browsers.
+        // whenever an external app is tracked OR TeleBento is not the active foreground window,
+        // so background TeleBento never steals Web Companion remote input from Netflix/browsers.
         if SendToExternal then
         begin
           KeySlot := -1;
@@ -4289,7 +4289,7 @@ begin
     {$ELSE}
     ClosedShared := False;
     // 1. If the launched browser/app process itself is still alive, terminate it gracefully
-    //    (meaning PlayOnTV spawned this instance rather than handing off to an existing browser).
+    //    (meaning TeleBento spawned this instance rather than handing off to an existing browser).
     if Assigned(FRunningProcess) and FRunningProcess.Running then
     begin
       TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine);
@@ -4297,13 +4297,13 @@ begin
     end;
     // 2. On Wayland compositors exposing zwlr_foreign_toplevel_manager_v1 (Umbriel, Niri,
     //    Sway, Hyprland, wlroots), send a native compositor close directly to the active
-    //    non-PlayOnTV window (works for Chromium, Firefox --kiosk, and native apps without
+    //    non-TeleBento window (works for Chromium, Firefox --kiosk, and native apps without
     //    needing /dev/uinput, Ctrl+W, or Alt+F4!).
     if (not ClosedShared) and IsWaylandSession then
       ClosedShared := CloseActiveWaylandForeignToplevel;
     // 3. Fallback on compositors without foreign-toplevel (GNOME/KDE Wayland, X11):
     //    close ONLY the focused external window via Ctrl+W (Chromium --app) or Alt+F4
-    //    (Firefox --kiosk / non-PWA). Never inject if PlayOnTV itself holds focus!
+    //    (Firefox --kiosk / non-PWA). Never inject if TeleBento itself holds focus!
     if not ClosedShared then
     begin
       if (not Active) or (WindowState = wsMinimized) then
@@ -4316,7 +4316,7 @@ begin
           LogDiag('WARN', 'Unable to close shared PWA window automatically on Wayland (no zwlr_foreign_toplevel, /dev/uinput, or compositor close tool available). Enable Isolated Profile on this tile for reliable closing.');
       end
       else
-        LogDiag('WARN', 'Skipped close shortcut injection because PlayOnTV has foreground focus (preventing self-close).');
+        LogDiag('WARN', 'Skipped close shortcut injection because TeleBento has foreground focus (preventing self-close).');
     end;
     {$ENDIF}
   end
@@ -4362,7 +4362,7 @@ begin
 
   NowTick := GetTickCount64;
 
-  // Keep PlayOnTV fullscreen covering the desktop until the newly launched app actually appears
+  // Keep TeleBento fullscreen covering the desktop until the newly launched app actually appears
   // or takes foreground focus, avoiding an abrupt desktop flash while games/apps load.
   if FPendingMinimize then
   begin
@@ -4406,7 +4406,7 @@ begin
     end;
   end;
 
-  // Record once PlayOnTV has left the foreground (especially important on Wayland where we use SendToBack)
+  // Record once TeleBento has left the foreground (especially important on Wayland where we use SendToBack)
   if not FPendingMinimize then
   begin
     {$IFDEF WINDOWS}
@@ -4418,7 +4418,7 @@ begin
     {$ENDIF}
   end;
 
-  // If the user manually brought PlayOnTV back to the foreground (e.g. via Taskbar / Alt+Tab),
+  // If the user manually brought TeleBento back to the foreground (e.g. via Taskbar / Alt+Tab),
   // immediately restore fullscreen layout and re-enable gamepad/remote control.
   if (not IsExternalOverlayOpen) and
      (not FPendingMinimize) and
@@ -5995,8 +5995,8 @@ begin
   C.Font.Name := 'Outfit';
   C.Font.Size := ScF(24);
   C.Font.Style := [fsBold];
-  DrawOutlinedText(C, MarginX, Sc(28), 'PlayOnTV', clWhite);
-  TitleEndX := MarginX + C.TextWidth('PlayOnTV');
+  DrawOutlinedText(C, MarginX, Sc(28), 'TeleBento', clWhite);
+  TitleEndX := MarginX + C.TextWidth('TeleBento');
 
   ClockW := C.TextWidth(FClockText);
   ClockX := W - MarginX - ClockW;

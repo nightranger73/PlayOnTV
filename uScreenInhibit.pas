@@ -35,7 +35,7 @@ function WinSetThreadExecutionState(esFlags: DWORD): DWORD; stdcall;
 var
   GScreenInhibitActive: Boolean = False;
 
-// Prevents Windows screensaver and display/system idle sleep while PlayOnTV is active.
+// Prevents Windows screensaver and display/system idle sleep while TeleBento is active.
 procedure SetScreenSaverInhibit(aEnable: Boolean);
 begin
   GScreenInhibitActive := aEnable;
@@ -207,8 +207,8 @@ begin
   GDBusErrorInit(@ErrBuf[0]);
   try
     GDBusMsgIterInitAppend(Msg, @IterBuf[0]);
-    AppName := PChar('PlayOnTV');
-    ReasonStr := PChar('PlayOnTV media session active');
+    AppName := PChar('TeleBento');
+    ReasonStr := PChar('TeleBento media session active');
     GDBusMsgIterAppendBasic(@IterBuf[0], DBUS_TYPE_STRING, @AppName);
     GDBusMsgIterAppendBasic(@IterBuf[0], DBUS_TYPE_STRING, @ReasonStr);
     Reply := GDBusConnSendBlock(Conn, Msg, 1200, @ErrBuf[0]);
@@ -255,9 +255,9 @@ begin
   GDBusErrorInit(@ErrBuf[0]);
   try
     GDBusMsgIterInitAppend(Msg, @IterBuf[0]);
-    AppId := PChar('PlayOnTV');
+    AppId := PChar('TeleBento');
     TopXid := 0;
-    ReasonStr := PChar('PlayOnTV media session active');
+    ReasonStr := PChar('TeleBento media session active');
     // Flags: 4 (inhibit suspend) + 8 (inhibit idle -> blocks screen dim, DPMS blanking & lock)
     Flags := 12;
     GDBusMsgIterAppendBasic(@IterBuf[0], DBUS_TYPE_STRING, @AppId);
@@ -378,7 +378,7 @@ begin
     GDBusErrorFree(@ErrBuf[0]);
   end;
 
-  // Never allow libdbus to terminate PlayOnTV if the desktop session bus disconnects
+  // Never allow libdbus to terminate TeleBento if the desktop session bus disconnects
   GDBusConnSetExit(GDBusConn, False);
 
   // Acquire persistent inhibit cookies across GNOME, KDE Plasma, Xfce, MATE, Cinnamon & Wayland
@@ -419,8 +419,8 @@ begin
   try
     GInhibitProc.Executable := InhibitBin;
     GInhibitProc.Parameters.Add('--what=idle:sleep');
-    GInhibitProc.Parameters.Add('--who=PlayOnTV');
-    GInhibitProc.Parameters.Add('--why=PlayOnTV active');
+    GInhibitProc.Parameters.Add('--who=TeleBento');
+    GInhibitProc.Parameters.Add('--why=TeleBento active');
     GInhibitProc.Parameters.Add('--mode=block');
     GInhibitProc.Parameters.Add('sleep');
     GInhibitProc.Parameters.Add('2147483647');

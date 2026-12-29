@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- PLAYONTV-COMPANION-PROTO:6 -->
+<!-- TELEBENTO-COMPANION-PROTO:6 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -8,13 +8,13 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="PlayOnTV">
+<meta name="apple-mobile-web-app-title" content="TeleBento">
 <link rel="icon" type="image/png" sizes="256x256" href="/icon.png">
 <link rel="icon" type="image/svg+xml" href="/icon.svg">
 <link rel="shortcut icon" href="/favicon.ico">
 <link rel="apple-touch-icon" sizes="256x256" href="/apple-touch-icon.png">
 <link rel="manifest" href="/manifest.json">
-<title>PlayOnTV Companion</title>
+<title>TeleBento Companion</title>
 <style>
 :root{
   --bg:#0b0d14;--bg2:#141824;--bg3:#1d2233;--border:rgba(255,255,255,.1);
@@ -88,7 +88,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
   <div class="brand">
     <div id="statusDot" class="dot"></div>
     <div>
-      <h1>PlayOnTV Companion</h1>
+      <h1>TeleBento Companion</h1>
       <small id="statusSub">LAN Connected</small>
     </div>
   </div>
@@ -99,7 +99,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
 
 <section id="loginView" class="wrap">
   <div class="card auth-box">
-    <h1 style="margin:0 0 6px;font-size:22px;">PlayOnTV Companion</h1>
+    <h1 style="margin:0 0 6px;font-size:22px;">TeleBento Companion</h1>
     <p class="muted" id="lblPassHelp">Enter the Companion password shown on your TV screen.</p>
     <div class="pass-row">
       <input id="passInput" class="pass-input grow" type="password" autocomplete="current-password" placeholder="Password">
@@ -278,7 +278,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
 
     <div class="card">
       <h2 id="hWallpaper">Wallpaper from Phone</h2>
-      <p class="muted" style="margin-top:0;" id="lblWallHelp">Pick a photo from your phone gallery to set it immediately as the PlayOnTV background.</p>
+      <p class="muted" style="margin-top:0;" id="lblWallHelp">Pick a photo from your phone gallery to set it immediately as the TeleBento background.</p>
       <input id="wallFile" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" class="hidden">
       <input id="coverFile" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" class="hidden">
       <button id="btnPickWall" class="primary" style="width:100%;">Choose Wallpaper Photo</button>
@@ -471,7 +471,7 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       if (!data || !data.ok) return;
       state = data;
       $('statusDot').classList.remove('off');
-      $('statusSub').textContent = data.activeApp ? ('Active: ' + data.activeApp) : ('PlayOnTV v' + (data.version || ''));
+      $('statusSub').textContent = data.activeApp ? ('Active: ' + data.activeApp) : ('TeleBento v' + (data.version || ''));
       if ($('liveTvBar')) $('liveTvBar').classList.toggle('hidden', !data.liveTvActive);
       if (typeof data.volume === 'number') {
         $('volSlider').value = String(data.volume);

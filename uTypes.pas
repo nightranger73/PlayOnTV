@@ -235,10 +235,10 @@ var
 
 function GetDiagnosticLogFile: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'playontv.log';
+  Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'telebento.log';
 end;
 
-// Thread-safe rotating diagnostic logger writing to <UserDataDir>/playontv.log (rotates at 256 KB).
+// Thread-safe rotating diagnostic logger writing to <UserDataDir>/telebento.log (rotates at 256 KB).
 procedure LogDiag(const ALevel, AMessage: string);
 var
   LogPath, RotatedPath, LineStr: string;
@@ -253,7 +253,7 @@ begin
       LogPath := GetDiagnosticLogFile;
       ForceDirectories(ExtractFileDir(LogPath));
 
-      // Rotate playontv.log -> playontv.log.1 once size reaches ~256 KB
+      // Rotate telebento.log -> telebento.log.1 once size reaches ~256 KB
       if FindFirst(LogPath, faAnyFile, SR) = 0 then
       begin
         try
@@ -293,7 +293,7 @@ begin
   end;
 end;
 
-// Removes stale PlayOnTV temporary cache files (SVG->PNG conversions, HTTP temps, cover previews)
+// Removes stale TeleBento temporary cache files (SVG->PNG conversions, HTTP temps, cover previews)
 // older than AMaxAgeDays (default 30 days) to prevent disk buildup on mini-PCs and Raspberry Pi.
 function CleanupOldTempCache(AMaxAgeDays: Integer = 30): Integer;
 var
@@ -339,7 +339,7 @@ begin
     PurgeMatching(TempRoot, 'tvl_icon_*');
     PurgeMatching(TempRoot, 'tvl_cover_*');
     PurgeMatching(TempRoot, 'tvl_http_*');
-    PreviewDir := TempRoot + 'playontv_cover_previews';
+    PreviewDir := TempRoot + 'telebento_cover_previews';
     PurgeMatching(PreviewDir, 'prev_*');
     if Result > 0 then
       LogDiag('INFO', 'Temp cache cleanup removed ' + IntToStr(Result) +
@@ -538,22 +538,22 @@ end;
 
 function GetKillBrowserSignalFile: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_kill_browser.sig';
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'telebento_kill_browser.sig';
 end;
 
 function GetVirtualKeyboardSignalFile: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_vk.sig';
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'telebento_vk.sig';
 end;
 
 function GetQuickPanelSignalFile: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_quickpanel.sig';
+  Result := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'telebento_quickpanel.sig';
 end;
 
 function GetActivateSignalFile: string;
 begin
-  Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'playontv_activate.sig';
+  Result := IncludeTrailingPathDelimiter(GetUserDataDir) + 'telebento_activate.sig';
 end;
 
 {$IFDEF WINDOWS}
@@ -583,14 +583,14 @@ begin
   if BaseDir = '' then
     BaseDir := Trim(SysUtils.GetEnvironmentVariable('APPDATA'));
   if BaseDir <> '' then
-    Result := IncludeTrailingPathDelimiter(BaseDir) + 'PlayOnTV' + PathDelim
+    Result := IncludeTrailingPathDelimiter(BaseDir) + 'TeleBento' + PathDelim
   else
     Result := IncludeTrailingPathDelimiter(GetAppConfigDir(False));
   {$ELSE}
   BaseDir := Trim(SysUtils.GetEnvironmentVariable('XDG_CONFIG_HOME'));
   if BaseDir = '' then
     BaseDir := IncludeTrailingPathDelimiter(GetUserDir) + '.config';
-  Result := IncludeTrailingPathDelimiter(BaseDir) + 'PlayOnTV' + PathDelim;
+  Result := IncludeTrailingPathDelimiter(BaseDir) + 'TeleBento' + PathDelim;
   {$ENDIF}
 end;
 
@@ -630,14 +630,14 @@ begin
   Cand := CurDir + Clean;
   if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
 
-  // 4. Linux AppImage layout (usr/bin/../share/playontv/)
-  ShareDir := ExpandFileName(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'playontv' + PathDelim);
+  // 4. Linux AppImage layout (usr/bin/../share/telebento/)
+  ShareDir := ExpandFileName(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'telebento' + PathDelim);
   Cand := IncludeTrailingPathDelimiter(ShareDir) + Clean;
   if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
 
   // 5. Linux system package layout (.deb, .rpm, Arch PKGBUILD)
   {$IFNDEF WINDOWS}
-  Cand := '/usr/share/playontv/' + Clean;
+  Cand := '/usr/share/telebento/' + Clean;
   if FileExists(Cand) or DirectoryExists(Cand) then Exit(Cand);
   {$ENDIF}
 end;
@@ -659,7 +659,7 @@ begin
 
   if FileExists(Clean) then Exit(Clean);
 
-  // Prefer per-user data directory first (%APPDATA%\PlayOnTV or ~/.config/PlayOnTV)
+  // Prefer per-user data directory first (%APPDATA%\TeleBento or ~/.config/TeleBento)
   UserCandidate := GetUserDataDir + NormalizeRelPath(Clean);
   if FileExists(UserCandidate) then Exit(UserCandidate);
 
@@ -786,7 +786,7 @@ begin
 
   Result := UserDir + 'launcher_config.json';
   // On first launch (when neither primary config nor .bak backup exists), copy template
-  // launcher_config.json from install/project directory into %APPDATA%/PlayOnTV (or ~/.config/PlayOnTV)
+  // launcher_config.json from install/project directory into %APPDATA%/TeleBento (or ~/.config/TeleBento)
   if (not FileExists(Result)) and (not FileExists(Result + '.bak')) then
   begin
     TemplateCfg := FindBundledResourcePath('launcher_config.json');
@@ -1542,7 +1542,7 @@ begin
   SL := TStringList.Create;
   try
     try
-      Root.Add('appName', 'PlayOnTV');
+      Root.Add('appName', 'TeleBento');
       Root.Add('version', APP_VERSION);
 
       SetObj := TJSONObject.Create;
@@ -1663,9 +1663,9 @@ begin
   if Proc = nil then Exit;
 end;
 {$ELSE}
-// When running inside a PlayOnTV AppImage, restores LD_LIBRARY_PATH and Qt5
+// When running inside a TeleBento AppImage, restores LD_LIBRARY_PATH and Qt5
 // plugin variables back to their pre-AppRun host values for child processes so
-// host Qt6/GTK/Electron apps and system browsers never load PlayOnTV's Qt5 libs.
+// host Qt6/GTK/Electron apps and system browsers never load TeleBento's Qt5 libs.
 procedure SanitizeAppImageChildEnvironment(Proc: TProcess);
 const
   RESTORE_KEYS: array[0..3] of string = (
@@ -1707,7 +1707,7 @@ var
 
 begin
   if Proc = nil then Exit;
-  InAppImage := Trim(SysUtils.GetEnvironmentVariable('PLAYONTV_IN_APPIMAGE'));
+  InAppImage := Trim(SysUtils.GetEnvironmentVariable('TELEBENTO_IN_APPIMAGE'));
   AppDirVal := ExcludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDIR')));
   if (InAppImage <> '1') and (AppDirVal = '') and (Trim(SysUtils.GetEnvironmentVariable('APPIMAGE')) = '') then
     Exit;
@@ -1721,8 +1721,8 @@ begin
     Key := Copy(Entry, 1, EqPos - 1);
     Val := Copy(Entry, EqPos + 1, Length(Entry));
 
-    // Never leak internal AppImage/PlayOnTV helper variables to launched child apps
-    if (Key = 'PLAYONTV_IN_APPIMAGE') or (Pos('PLAYONTV_ORIG_', Key) = 1) or
+    // Never leak internal AppImage/TeleBento helper variables to launched child apps
+    if (Key = 'TELEBENTO_IN_APPIMAGE') or (Pos('TELEBENTO_ORIG_', Key) = 1) or
        (Key = 'APPIMAGE') or (Key = 'APPDIR') or (Key = 'ARGV0') then
       Continue;
 
@@ -1743,13 +1743,13 @@ begin
     Key := RESTORE_KEYS[K];
     if InAppImage = '1' then
     begin
-      OrigVal := SysUtils.GetEnvironmentVariable('PLAYONTV_ORIG_' + Key);
+      OrigVal := SysUtils.GetEnvironmentVariable('TELEBENTO_ORIG_' + Key);
       if (OrigVal <> '') and (OrigVal <> '__UNSET__') then
         Proc.Environment.Add(Key + '=' + OrigVal);
     end
     else
     begin
-      // Fallback when running under a generic AppRun without PLAYONTV_ORIG_* snapshots
+      // Fallback when running under a generic AppRun without TELEBENTO_ORIG_* snapshots
       Val := SysUtils.GetEnvironmentVariable(Key);
       if Key = 'LD_LIBRARY_PATH' then
       begin

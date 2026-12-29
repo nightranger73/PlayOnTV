@@ -1,6 +1,6 @@
 unit uI18n;
 {
-  Internationalization (i18n) manager for PlayOnTV.
+  Internationalization (i18n) manager for TeleBento.
   Loads nested JSON locale files (en, it, fr, de, es, pt-pt) flattened into dot-separated keys,
   with automatic OS language detection and built-in English defaults as a safe fallback.
 }
@@ -115,14 +115,14 @@ begin
   if FileExists(ExeDir + FileName) then Exit(ExeDir + FileName);
   if FileExists(ExeDir + '..' + PathDelim + FileName) then
     Exit(ExeDir + '..' + PathDelim + FileName);
-  if FileExists(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'playontv' + PathDelim + FileName) then
-    Exit(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'playontv' + PathDelim + FileName);
-  if FileExists('/usr/share/playontv/locales/' + ALangCode + '.json') then
-    Exit('/usr/share/playontv/locales/' + ALangCode + '.json');
+  if FileExists(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'telebento' + PathDelim + FileName) then
+    Exit(ExeDir + '..' + PathDelim + 'share' + PathDelim + 'telebento' + PathDelim + FileName);
+  if FileExists('/usr/share/telebento/locales/' + ALangCode + '.json') then
+    Exit('/usr/share/telebento/locales/' + ALangCode + '.json');
   {$IFDEF WINDOWS}
   if (Trim(SysUtils.GetEnvironmentVariable('APPDATA')) <> '') and
-     FileExists(IncludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDATA'))) + 'PlayOnTV' + PathDelim + FileName) then
-    Exit(IncludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDATA'))) + 'PlayOnTV' + PathDelim + FileName);
+     FileExists(IncludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDATA'))) + 'TeleBento' + PathDelim + FileName) then
+    Exit(IncludeTrailingPathDelimiter(Trim(SysUtils.GetEnvironmentVariable('APPDATA'))) + 'TeleBento' + PathDelim + FileName);
   {$ENDIF}
   if FileExists(IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + FileName) then
     Exit(IncludeTrailingPathDelimiter(GetAppConfigDir(False)) + FileName);
@@ -304,7 +304,7 @@ begin
   SetTranslation('main.ctxSettings', 'Settings');
   SetTranslation('main.ctxCancel', 'Cancel');
   SetTranslation('main.powerTitle', 'Power Menu');
-  SetTranslation('main.powerOpt0', '[0]  Exit PlayOnTV');
+  SetTranslation('main.powerOpt0', '[0]  Exit TeleBento');
   SetTranslation('main.powerOpt1', '[1]  Sleep / Standby');
   SetTranslation('main.powerOpt2', '[2]  Reboot System');
   SetTranslation('main.powerOpt3', '[3]  Power Off TV / PC');
@@ -454,7 +454,7 @@ begin
   SetTranslation('settings.preventSleepLabel', 'Prevent screen sleep & screensaver:');
   SetTranslation('settings.suspendDisplayOffLabel', 'Suspend PC when display turns off:');
   SetTranslation('settings.suspendDisplayOutputLabel', 'Watched display output:');
-  SetTranslation('settings.suspendDisplayAuto', 'Auto (PlayOnTV display)');
+  SetTranslation('settings.suspendDisplayAuto', 'Auto (TeleBento display)');
   SetTranslation('settings.suspendDisplayCecOnly', 'HDMI-CEC TV Standby only');
   SetTranslation('settings.suspendDisplayDelayLabel', 'Suspend grace delay:');
   SetTranslation('settings.suspendDisplayDelayVal', '{sec}s');
@@ -474,7 +474,7 @@ begin
   SetTranslation('settings.backupLabel', 'Full Backup (Settings, Categories, Tiles & Images):');
   SetTranslation('settings.backupValue', 'Create {fmt} archive ({count} saved)');
   SetTranslation('settings.backupHint', '[Enter: Export]');
-  SetTranslation('settings.backupDialogTitle', 'Save Full PlayOnTV Backup');
+  SetTranslation('settings.backupDialogTitle', 'Save Full TeleBento Backup');
   SetTranslation('settings.backupSuccessTitle', 'Backup Completed');
   SetTranslation('settings.backupSuccessMsg', 'Full backup saved ({files} files):' + LineEnding + '{path}');
   SetTranslation('settings.backupErrorTitle', 'Backup Failed');
@@ -483,7 +483,7 @@ begin
   SetTranslation('settings.restoreBrowse', 'Browse backup archive...');
   SetTranslation('settings.restoreLatestTag', '[Latest] {name}');
   SetTranslation('settings.restoreHint', '[Enter: Restore / Left-Right]');
-  SetTranslation('settings.restoreDialogTitle', 'Select PlayOnTV Backup Archive');
+  SetTranslation('settings.restoreDialogTitle', 'Select TeleBento Backup Archive');
   SetTranslation('settings.restoreConfirmTitle', 'Restore Full Backup');
   SetTranslation('settings.restoreConfirmMsg', 'Restore settings, categories, tiles, and images from:' + LineEnding + '{name}' + LineEnding + '' + LineEnding + 'Your current configuration will be replaced (a safety copy is kept). Continue?');
   SetTranslation('settings.restoreSuccessTitle', 'Restore Completed');
@@ -494,7 +494,7 @@ begin
   SetTranslation('settings.btnYes', 'Yes');
   SetTranslation('settings.btnNo', 'No');
   SetTranslation('settings.fbPlaces', 'Quick Places');
-  SetTranslation('settings.fbBackups', 'PlayOnTV Backups');
+  SetTranslation('settings.fbBackups', 'TeleBento Backups');
   SetTranslation('settings.fbHome', 'Home');
   SetTranslation('settings.fbRoot', 'File System (/)');
   SetTranslation('settings.fbParent', 'Parent folder');
@@ -527,18 +527,18 @@ begin
   SetTranslation('settings.companionPortOnlyVal', 'Port {port} (enable Companion above)');
   SetTranslation('settings.companionStartErr', 'Could not start Web Companion server: {err}');
   SetTranslation('update.headerBadge', 'Update v{ver} [U]');
-  SetTranslation('update.toastAvailable', 'New PlayOnTV v{ver} available! Press [U] or open Settings to update.');
-  SetTranslation('update.dialogTitle', 'PlayOnTV Software Update');
+  SetTranslation('update.toastAvailable', 'New TeleBento v{ver} available! Press [U] or open Settings to update.');
+  SetTranslation('update.dialogTitle', 'TeleBento Software Update');
   SetTranslation('update.checking', 'Checking GitHub Releases for updates');
   SetTranslation('update.downloading', 'Downloading {file}');
   SetTranslation('update.downloadingHint', 'Please wait — installer will start automatically once verified (Esc / B to cancel)');
   SetTranslation('update.downloadCancelled', 'Update cancelled.');
   SetTranslation('update.checkFailed', 'Could not check GitHub Releases.');
-  SetTranslation('update.upToDate', 'PlayOnTV v{ver} is up to date!');
+  SetTranslation('update.upToDate', 'TeleBento v{ver} is up to date!');
   SetTranslation('update.latestOnGitHub', 'Latest GitHub release: v{ver}');
   SetTranslation('update.versionCompare', 'Installed: v{cur}   ->   Latest release: v{latest}');
   SetTranslation('update.noNotes', 'No release notes provided for this version.');
-  SetTranslation('update.windowsAutoHint', 'Windows installer will download and update PlayOnTV automatically, then relaunch.');
+  SetTranslation('update.windowsAutoHint', 'Windows installer will download and update TeleBento automatically, then relaunch.');
   SetTranslation('update.linuxHint', 'Linux: update via your package manager (pacman / apt / dnf) or download from GitHub:');
   SetTranslation('update.btnCancel', 'Cancel [Esc]');
   SetTranslation('update.btnRetry', 'Retry');

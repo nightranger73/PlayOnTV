@@ -3,7 +3,7 @@ object MainForm: TMainForm
   Height = 1080
   Top = 0
   Width = 1920
-  Caption = 'PlayOnTV'
+  Caption = 'TeleBento'
   Color = clBlack
   Icon.Data = {
     0000010001002020000001002000A81000001600000028000000200000004000

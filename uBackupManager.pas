@@ -54,9 +54,9 @@ end;
 function GetDefaultBackupArchiveName: string;
 begin
   {$IFDEF WINDOWS}
-  Result := 'PlayOnTV-backup-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.zip';
+  Result := 'TeleBento-backup-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.zip';
   {$ELSE}
-  Result := 'PlayOnTV-backup-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.tar.gz';
+  Result := 'TeleBento-backup-' + FormatDateTime('yyyymmdd-hhnnss', Now) + '.tar.gz';
   {$ENDIF}
 end;
 
@@ -469,7 +469,7 @@ begin
       // 3. Write backup metadata manifest
       ManifestSL := TStringList.Create;
       ManifestSL.Add('{');
-      ManifestSL.Add('  "appName": "PlayOnTV",');
+      ManifestSL.Add('  "appName": "TeleBento",');
       ManifestSL.Add('  "formatVersion": 1,');
       ManifestSL.Add('  "createdAt": "' + FormatDateTime('yyyy-mm-dd"T"hh:nn:ss', Now) + '",');
       {$IFDEF WINDOWS}

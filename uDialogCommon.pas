@@ -115,14 +115,14 @@ var
   GLsqtSetScreen: TLsqtSetPtr = nil;
   GLsqtSetDesiredSize: TLsqtSetSize = nil;
 
-procedure PlayOnTVWlRegistryGlobal(AData: Pointer; ARegistry: Pointer; AName: LongWord; AInterface: PAnsiChar; AVersion: LongWord); cdecl;
+procedure TeleBentoWlRegistryGlobal(AData: Pointer; ARegistry: Pointer; AName: LongWord; AInterface: PAnsiChar; AVersion: LongWord); cdecl;
 begin
   if (ARegistry = nil) or (AName = 0) or (AVersion = 0) then ;
   if (AData <> nil) and (AInterface <> nil) and (StrComp(AInterface, 'zwlr_layer_shell_v1') = 0) then
     PBoolean(AData)^ := True;
 end;
 
-procedure PlayOnTVWlRegistryGlobalRemove(AData: Pointer; ARegistry: Pointer; AName: LongWord); cdecl;
+procedure TeleBentoWlRegistryGlobalRemove(AData: Pointer; ARegistry: Pointer; AName: LongWord); cdecl;
 begin
   if (AData = nil) or (ARegistry = nil) or (AName = 0) then ;
 end;
@@ -180,8 +180,8 @@ begin
       if Reg <> nil then
       begin
         try
-          Listener.Global := @PlayOnTVWlRegistryGlobal;
-          Listener.GlobalRemove := @PlayOnTVWlRegistryGlobalRemove;
+          Listener.Global := @TeleBentoWlRegistryGlobal;
+          Listener.GlobalRemove := @TeleBentoWlRegistryGlobalRemove;
           if FnAddListener(Reg, @Listener, @Found) = 0 then
             FnRoundtrip(Disp);
         finally
@@ -328,13 +328,13 @@ begin
 end;
 {$ENDIF}
 
-// Configures a 10-foot modal overlay so it stays cleanly above fullscreen PlayOnTV
+// Configures a 10-foot modal overlay so it stays cleanly above fullscreen TeleBento
 // and chains WM_TRANSIENT_FOR / PopupParent on both Linux (X11/Wayland Qt5) and Windows.
 procedure ConfigureModalOverlayForm(aForm: TForm; aOwner: TComponent);
 begin
   aForm.BorderStyle := bsNone;
   if Trim(aForm.Caption) = '' then
-    aForm.Caption := 'PlayOnTV Dialog';
+    aForm.Caption := 'TeleBento Dialog';
   if not Application.Icon.Empty then aForm.Icon.Assign(Application.Icon);
   if aOwner is TCustomForm then
   begin
@@ -468,7 +468,7 @@ type
 constructor TOwnerRepaintGuard.CreateForOwner(aOwnerForm: TForm);
 begin
   inherited Create(aOwnerForm);
-  Name := 'PlayOnTVOwnerRepaintGuard';
+  Name := 'TeleBentoOwnerRepaintGuard';
   FOwnerForm := aOwnerForm;
   FRemaining := 0;
   FTimer := TTimer.Create(Self);
@@ -518,7 +518,7 @@ begin
   for I := 0 to aOwnerForm.ControlCount - 1 do
     aOwnerForm.Controls[I].Invalidate;
   aOwnerForm.Repaint;
-  GuardComp := aOwnerForm.FindComponent('PlayOnTVOwnerRepaintGuard');
+  GuardComp := aOwnerForm.FindComponent('TeleBentoOwnerRepaintGuard');
   if GuardComp is TOwnerRepaintGuard then
     Guard := TOwnerRepaintGuard(GuardComp)
   else
@@ -937,7 +937,7 @@ begin
     FPrevChildOnShow(Sender);
 end;
 
-// Renders 10-foot modal dialogs directly INSIDE PlayOnTV's main window (like the Power Menu),
+// Renders 10-foot modal dialogs directly INSIDE TeleBento's main window (like the Power Menu),
 // keeping fullscreen intact with zero OS window Z-order inversion or Linux gray-screen glitches.
 // Falls back to top-level ShowModal only if no visible host form exists (e.g. external overlays).
 function ShowModalOverOwner(aOwner: TComponent; aChild: TForm; aDockRight: Boolean = False): TModalResult;
@@ -1160,7 +1160,7 @@ type
   end;
 
   // 10-foot gamepad/remote/keyboard/mouse confirmation & message overlay.
-  // Replaces desktop MessageDlg so dialogs never fall behind fullscreen PlayOnTV on Linux or Windows.
+  // Replaces desktop MessageDlg so dialogs never fall behind fullscreen TeleBento on Linux or Windows.
   TMessage10FootForm = class(TForm)
   private
     FPaintBox: TPaintBox;
@@ -1543,7 +1543,7 @@ begin
   begin
     BorderStyle := bsNone;
     if not Application.Icon.Empty then Icon.Assign(Application.Icon);
-    Caption := 'PlayOnTV-OSK';
+    Caption := 'TeleBento-OSK';
     FormStyle := fsStayOnTop;
     PopupMode := pmExplicit;
     PopupParent := nil;

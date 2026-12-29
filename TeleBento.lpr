@@ -1,6 +1,6 @@
-program PlayOnTV;
+program TeleBento;
 {
-  PlayOnTV — Native 10-foot TV launcher for Windows and Linux (Lazarus / Free Pascal).
+  TeleBento — Native 10-foot TV launcher for Windows and Linux (Lazarus / Free Pascal).
   Handles lightweight CLI signal flags (--kill-browser, --virtual-keyboard, --quick-panel) before
   initializing the LCL fullscreen UI so external hotkeys can control an active instance.
 }
@@ -98,7 +98,7 @@ begin
     end;
   end;
 
-  // Single-instance guard: if another PlayOnTV instance is already running,
+  // Single-instance guard: if another TeleBento instance is already running,
   // signal it to restore/focus itself and exit without touching shared state.
   if not AcquireSingleInstanceLock then
   begin
@@ -108,7 +108,7 @@ begin
 
   try
     RequireDerivedFormResource := True;
-    Application.Title := 'PlayOnTV';
+    Application.Title := 'TeleBento';
     Application.Scaled := True;
     Application.MainFormOnTaskBar := True;
     Application.Initialize;

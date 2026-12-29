@@ -698,7 +698,7 @@ var
   GXTestFakeButton: TXTestFakeButtonFunc = nil;
   GXTestFakeKey: TXTestFakeKeyFunc = nil;
 
-function PlayOnTVX11IgnoreError(display: Pointer; error_event: Pointer): cint; cdecl;
+function TeleBentoX11IgnoreError(display: Pointer; error_event: Pointer): cint; cdecl;
 begin
   if (display = nil) or (error_event = nil) then ;
   Result := 0;
@@ -822,7 +822,7 @@ var
       FpIOCtl(FD, TIOCtlRequest(UI_SET_KEYBIT), Pointer(PtrUInt(KEY_CODES[I])));
 
     FillChar(UDev, SizeOf(UDev), 0);
-    DevName := 'PlayOnTV Virtual Gamepad Mouse';
+    DevName := 'TeleBento Virtual Gamepad Mouse';
     for I := 1 to Length(DevName) do
       if I < SizeOf(UDev.name) then
         UDev.name[I - 1] := DevName[I];
@@ -914,7 +914,7 @@ begin
     LowName := LowerCase(Trim(StrPas(PAnsiChar(@NameBuf[0]))));
 
     // Skip our own virtual uinput device
-    if Pos('playontv', LowName) > 0 then
+    if Pos('telebento', LowName) > 0 then
     begin
       FpClose(FD);
       Continue;
@@ -1007,7 +1007,7 @@ begin
     begin
       PrevErrHandler := nil;
       if Assigned(GXSetErrorHandler) then
-        PrevErrHandler := GXSetErrorHandler(@PlayOnTVX11IgnoreError);
+        PrevErrHandler := GXSetErrorHandler(@TeleBentoX11IgnoreError);
       try
         FXGrabbedCount := 0;
         AddGrabKey(XK_F8, 11); // Always allow toggling Remote Mouse ON/OFF
@@ -1419,7 +1419,7 @@ begin
       WasGrabbed := IsX11KeycodeGrabbed(KC);
       PrevErrHandler := nil;
       if WasGrabbed and Assigned(GXSetErrorHandler) then
-        PrevErrHandler := GXSetErrorHandler(@PlayOnTVX11IgnoreError);
+        PrevErrHandler := GXSetErrorHandler(@TeleBentoX11IgnoreError);
       try
         if WasGrabbed then
           UngrabX11Keycode(KC);
@@ -2005,7 +2005,7 @@ begin
       NowTick := GetTickCount64;
       if FExternalAppRunning and FExternalAppIsPWA then
       begin
-        // Do not inject synthetic mouse/click events onto PlayOnTV while the launch overlay is still foreground
+        // Do not inject synthetic mouse/click events onto TeleBento while the launch overlay is still foreground
         if FIsLauncherFocused then
         begin
           if ((KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160)) and
@@ -2124,7 +2124,7 @@ begin
       begin
         // Native external app / Kodi / game: keep HDMI-CEC active for virtual key navigation,
         // volume, Quick Panel, Virtual Keyboard, Close App, and TV Standby without mouse emulation
-        // or background PlayOnTV navigation.
+        // or background TeleBento navigation.
         if FIsLauncherFocused then
         begin
           if ((KeyName <> FLastCECKey) or (NowTick - FLastCECTick > 160)) and
@@ -2459,7 +2459,7 @@ procedure TInputManager.UpdateSuspensionState;
 var
   NewSuspended: Boolean;
 begin
-  // Keep Gamepad & HDMI-CEC fully active while PlayOnTV's built-in Live TV player (mpv) is running
+  // Keep Gamepad & HDMI-CEC fully active while TeleBento's built-in Live TV player (mpv) is running
   NewSuspended := (not FInternalPlayerActive) and (FExternalAppRunning or (not FIsLauncherFocused));
   if NewSuspended <> FInputsSuspended then
   begin
@@ -2504,7 +2504,7 @@ begin
       end;
 
       // Always poll gamepad so:
-      // 1) In Mouse & Keyboard Emulation mode (PWAs & enabled native apps), PlayOnTV drives cursor/scroll/keys at 60Hz.
+      // 1) In Mouse & Keyboard Emulation mode (PWAs & enabled native apps), TeleBento drives cursor/scroll/keys at 60Hz.
       // 2) In Suspend mode (native games), Hold Back+Start (1s) rescues focus without stealing buttons from the game.
       PollGamepad;
       if FModalPaused then Exit;
@@ -2773,7 +2773,7 @@ begin
         FKillComboTick := 0;
 
       // Wait for buttons that were still held when launching the PWA (e.g. A) to be released first,
-      // and never inject mouse clicks/keys onto PlayOnTV's own window while the launch overlay is foreground.
+      // and never inject mouse clicks/keys onto TeleBento's own window while the launch overlay is foreground.
       FEmuWaitReleaseMask := FEmuWaitReleaseMask and NormButtons;
       if FIsLauncherFocused then
       begin
@@ -2863,8 +2863,8 @@ begin
 
     if FInputsSuspended then
     begin
-      // Passive emergency rescue combo while a native game/app is running or PlayOnTV is unfocused:
-      // Hold Back+Start (64+128) for 1 second to return PlayOnTV to fullscreen and reclaim gamepad control.
+      // Passive emergency rescue combo while a native game/app is running or TeleBento is unfocused:
+      // Hold Back+Start (64+128) for 1 second to return TeleBento to fullscreen and reclaim gamepad control.
       if (NormButtons and (64 or 128)) = (64 or 128) then
       begin
         if FKillComboTick = 0 then
@@ -3139,7 +3139,7 @@ begin
       else
         FKillComboTick := 0;
 
-      // Wait for buttons held during launch (e.g. A) to be released and never inject into PlayOnTV itself
+      // Wait for buttons held during launch (e.g. A) to be released and never inject into TeleBento itself
       FEmuWaitReleaseMask := FEmuWaitReleaseMask and FLinuxJoyBtns;
       if FIsLauncherFocused then
       begin

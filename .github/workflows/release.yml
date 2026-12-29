@@ -1,4 +1,4 @@
-name: Release PlayOnTV
+name: Release TeleBento
 
 on:
   push:
@@ -15,7 +15,7 @@ permissions:
   contents: read
 
 env:
-  APP_NAME: playontv
+  APP_NAME: telebento
 
 jobs:
   meta:
@@ -56,9 +56,9 @@ jobs:
         env:
           VER: ${{ needs.meta.outputs.version }}
         run: |
-          printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${VER}" > version.inc
-          lazbuild -B --widgetset=qt5 --build-mode=Release PlayOnTV.lpi
-          strip bin/PlayOnTV || true
+          printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/TeleBento';\n" "${VER}" > version.inc
+          lazbuild -B --widgetset=qt5 --build-mode=Release TeleBento.lpi
+          strip bin/TeleBento || true
 
       - name: Package .deb (Debian/Ubuntu - Qt5)
         env:
@@ -74,7 +74,7 @@ jobs:
           mkdir -p "$PKG_DIR/usr/share/icons/hicolor/256x256/apps"
           mkdir -p "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
 
-          install -m 755 bin/PlayOnTV "$PKG_DIR/usr/bin/${APP_NAME}"
+          install -m 755 bin/TeleBento "$PKG_DIR/usr/bin/${APP_NAME}"
           if [ -d assets ]; then cp -r assets/* "$PKG_DIR/usr/share/${APP_NAME}/assets/"; fi
           if [ -d locales ]; then cp -r locales/* "$PKG_DIR/usr/share/${APP_NAME}/locales/"; fi
           if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$PKG_DIR/usr/share/${APP_NAME}/launcher_config.json"; fi
@@ -84,7 +84,7 @@ jobs:
             install -m 644 LICENSE.txt "$PKG_DIR/usr/share/doc/${APP_NAME}/copyright"
             install -m 644 LICENSE.txt "$PKG_DIR/usr/share/${APP_NAME}/LICENSE.txt"
           fi
-          install -m 644 packaging/linux/playontv.desktop "$PKG_DIR/usr/share/applications/${APP_NAME}.desktop"
+          install -m 644 packaging/linux/telebento.desktop "$PKG_DIR/usr/share/applications/${APP_NAME}.desktop"
           if [ -f packaging/linux/icon.png ]; then
             install -m 644 packaging/linux/icon.png "$PKG_DIR/usr/share/icons/hicolor/256x256/apps/${APP_NAME}.png"
           elif [ -f assets/app_icon.png ]; then
@@ -97,10 +97,10 @@ jobs:
           fi
 
           INSTALLED_SIZE="$(du -sk "$PKG_DIR" | awk '{print $1}')"
-          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/PlayOnTV\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6, mpv\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nMaintainer: PlayOnTV <noreply@github.com>\nDescription: 10-foot TV launcher with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
+          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/TeleBento\nReplaces: playontv\nConflicts: playontv\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6, mpv\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nMaintainer: TeleBento <noreply@github.com>\nDescription: 10-foot TV launcher with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
 
           mkdir -p out
-          dpkg-deb --build "$PKG_DIR" "out/PlayOnTV-${VER}-linux-amd64.deb"
+          dpkg-deb --build "$PKG_DIR" "out/TeleBento-${VER}-linux-amd64.deb"
 
       - name: Build AppImage x86_64 (Qt5 + bundled QPA plugins, glibc 2.35)
         env:
@@ -116,7 +116,7 @@ jobs:
           mkdir -p "$APPDIR/usr/share/icons/hicolor/256x256/apps"
           mkdir -p "$APPDIR/usr/share/icons/hicolor/scalable/apps"
 
-          install -m 755 bin/PlayOnTV "$APPDIR/usr/bin/${APP_NAME}"
+          install -m 755 bin/TeleBento "$APPDIR/usr/bin/${APP_NAME}"
           cp -av /usr/lib/x86_64-linux-gnu/libQt5Pas.so* "$APPDIR/usr/lib/" || true
           if [ -d assets ]; then cp -r assets/* "$APPDIR/usr/share/${APP_NAME}/assets/"; fi
           if [ -d locales ]; then cp -r locales/* "$APPDIR/usr/share/${APP_NAME}/locales/"; fi
@@ -125,7 +125,7 @@ jobs:
           if [ -f README.md ]; then install -m 644 README.md "$APPDIR/usr/share/${APP_NAME}/README.md"; fi
           if [ -f LICENSE.txt ]; then install -m 644 LICENSE.txt "$APPDIR/usr/share/${APP_NAME}/LICENSE.txt"; fi
 
-          ICON_SRC="/tmp/playontv.png"
+          ICON_SRC="/tmp/telebento.png"
           if [ -f packaging/linux/icon.png ]; then
             cp packaging/linux/icon.png "$ICON_SRC"
           elif [ -f assets/app_icon.png ]; then
@@ -150,7 +150,7 @@ jobs:
           APPIMAGE_EXTRACT_AND_RUN=1 ./linuxdeploy \
             --appdir "$APPDIR" \
             --executable "$APPDIR/usr/bin/${{ env.APP_NAME }}" \
-            --desktop-file packaging/linux/playontv.desktop \
+            --desktop-file packaging/linux/telebento.desktop \
             --icon-file "$ICON_SRC" \
             --plugin qt
 
@@ -169,27 +169,27 @@ jobs:
           cat > "$APPDIR/AppRun" <<'EOF'
           #!/bin/sh
           HERE="$(dirname "$(readlink -f "$0")")"
-          # Snapshot host linker/Qt variables so PlayOnTV can restore them for launched child apps
-          export PLAYONTV_IN_APPIMAGE=1
+          # Snapshot host linker/Qt variables so TeleBento can restore them for launched child apps
+          export TELEBENTO_IN_APPIMAGE=1
           if [ -n "${LD_LIBRARY_PATH+x}" ]; then
-            export PLAYONTV_ORIG_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
+            export TELEBENTO_ORIG_LD_LIBRARY_PATH="$LD_LIBRARY_PATH"
           else
-            export PLAYONTV_ORIG_LD_LIBRARY_PATH="__UNSET__"
+            export TELEBENTO_ORIG_LD_LIBRARY_PATH="__UNSET__"
           fi
           if [ -n "${QT_PLUGIN_PATH+x}" ]; then
-            export PLAYONTV_ORIG_QT_PLUGIN_PATH="$QT_PLUGIN_PATH"
+            export TELEBENTO_ORIG_QT_PLUGIN_PATH="$QT_PLUGIN_PATH"
           else
-            export PLAYONTV_ORIG_QT_PLUGIN_PATH="__UNSET__"
+            export TELEBENTO_ORIG_QT_PLUGIN_PATH="__UNSET__"
           fi
           if [ -n "${QT_QPA_PLATFORM_PLUGIN_PATH+x}" ]; then
-            export PLAYONTV_ORIG_QT_QPA_PLATFORM_PLUGIN_PATH="$QT_QPA_PLATFORM_PLUGIN_PATH"
+            export TELEBENTO_ORIG_QT_QPA_PLATFORM_PLUGIN_PATH="$QT_QPA_PLATFORM_PLUGIN_PATH"
           else
-            export PLAYONTV_ORIG_QT_QPA_PLATFORM_PLUGIN_PATH="__UNSET__"
+            export TELEBENTO_ORIG_QT_QPA_PLATFORM_PLUGIN_PATH="__UNSET__"
           fi
           if [ -n "${QT_QPA_PLATFORM+x}" ]; then
-            export PLAYONTV_ORIG_QT_QPA_PLATFORM="$QT_QPA_PLATFORM"
+            export TELEBENTO_ORIG_QT_QPA_PLATFORM="$QT_QPA_PLATFORM"
           else
-            export PLAYONTV_ORIG_QT_QPA_PLATFORM="__UNSET__"
+            export TELEBENTO_ORIG_QT_QPA_PLATFORM="__UNSET__"
           fi
           export LD_LIBRARY_PATH="$HERE/usr/lib:$HERE/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
           export QT_PLUGIN_PATH="$HERE/usr/plugins"
@@ -201,19 +201,19 @@ jobs:
               export QT_QPA_PLATFORM="xcb"
             fi
           fi
-          exec "$HERE/usr/bin/playontv" "$@"
+          exec "$HERE/usr/bin/telebento" "$@"
           EOF
           chmod +x "$APPDIR/AppRun"
 
           MAX_GLIBC="$(objdump -T "$APPDIR/usr/bin/${{ env.APP_NAME }}" "$APPDIR"/usr/lib/*.so* 2>/dev/null | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -Vu | tail -n 1 || true)"
           echo "Max GLIBC symbol required by AppImage: ${MAX_GLIBC:-none}"
 
-          UPDATE_INFO="gh-releases-zsync|nightranger73|PlayOnTV|latest|PlayOnTV-*-x86_64.AppImage.zsync"
-          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool -u "$UPDATE_INFO" "$APPDIR" "out/PlayOnTV-${VER}-x86_64.AppImage"
-          if [ -f "PlayOnTV-${VER}-x86_64.AppImage.zsync" ]; then
-            mv "PlayOnTV-${VER}-x86_64.AppImage.zsync" "out/"
-          elif [ ! -f "out/PlayOnTV-${VER}-x86_64.AppImage.zsync" ] && command -v zsyncmake >/dev/null 2>&1; then
-            (cd out && zsyncmake -u "PlayOnTV-${VER}-x86_64.AppImage" "PlayOnTV-${VER}-x86_64.AppImage")
+          UPDATE_INFO="gh-releases-zsync|nightranger73|TeleBento|latest|TeleBento-*-x86_64.AppImage.zsync"
+          ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 ./appimagetool -u "$UPDATE_INFO" "$APPDIR" "out/TeleBento-${VER}-x86_64.AppImage"
+          if [ -f "TeleBento-${VER}-x86_64.AppImage.zsync" ]; then
+            mv "TeleBento-${VER}-x86_64.AppImage.zsync" "out/"
+          elif [ ! -f "out/TeleBento-${VER}-x86_64.AppImage.zsync" ] && command -v zsyncmake >/dev/null 2>&1; then
+            (cd out && zsyncmake -u "TeleBento-${VER}-x86_64.AppImage" "TeleBento-${VER}-x86_64.AppImage")
           fi
 
       - uses: actions/upload-artifact@v7
@@ -239,11 +239,11 @@ jobs:
         env:
           VER: ${{ needs.meta.outputs.version }}
         run: |
-          printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${VER}" > version.inc
+          printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/TeleBento';\n" "${VER}" > version.inc
           if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
             lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
           fi
-          if ! lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi; then
+          if ! lazbuild -B --widgetset=qt6 --build-mode=Release TeleBento.lpi; then
             echo "Prebuilt LCL/Qt6 units out of sync with FPC ($(fpc -iV)); rebuilding Lazarus packages for Qt6..."
             LAZDIR="/usr/lib64/lazarus"
             if [ -f "$LAZDIR/packager/registration/fcl.lpk" ]; then
@@ -272,17 +272,17 @@ jobs:
               lazbuild -B --widgetset=qt6 "$LAZDIR/lcl/interfaces/lcl.lpk"
             fi
             rm -rf lib/x86_64-linux
-            lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+            lazbuild -B --widgetset=qt6 --build-mode=Release TeleBento.lpi
           fi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          mkdir -p "playontv-${VER}"
+          mkdir -p "telebento-${VER}"
           for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md LICENSE.txt; do
-            if [ -e "$item" ]; then cp -r "$item" "playontv-${VER}/"; fi
+            if [ -e "$item" ]; then cp -r "$item" "telebento-${VER}/"; fi
           done
-          tar -czf "$HOME/rpmbuild/SOURCES/playontv.tar.gz" "playontv-${VER}"
-          rpmbuild -bb packaging/linux/playontv.spec --define "_topdir $HOME/rpmbuild" --define "pkg_version ${VER}"
+          tar -czf "$HOME/rpmbuild/SOURCES/telebento.tar.gz" "telebento-${VER}"
+          rpmbuild -bb packaging/linux/telebento.spec --define "_topdir $HOME/rpmbuild" --define "pkg_version ${VER}"
           mkdir -p out
-          cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "out/PlayOnTV-${VER}-fedora.x86_64.rpm"
+          cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "out/TeleBento-${VER}-fedora.x86_64.rpm"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -311,11 +311,11 @@ jobs:
         env:
           VER: ${{ needs.meta.outputs.version }}
         run: |
-          printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/PlayOnTV';\n" "${VER}" > version.inc
+          printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/TeleBento';\n" "${VER}" > version.inc
           if [ ! -f /usr/lib64/lazarus/lcl/units/x86_64-linux/qt6/alllclintfunits.ppu ] && [ -d /usr/lib64/lazarus/lcl/interfaces/qt6 ]; then
             lazbuild --widgetset=qt6 /usr/lib64/lazarus/lcl/interfaces/lcl.lpk
           fi
-          if ! lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi; then
+          if ! lazbuild -B --widgetset=qt6 --build-mode=Release TeleBento.lpi; then
             echo "Prebuilt LCL/Qt6 units out of sync with FPC ($(fpc -iV)); rebuilding Lazarus packages for Qt6..."
             LAZDIR="/usr/lib64/lazarus"
             if [ -f "$LAZDIR/packager/registration/fcl.lpk" ]; then
@@ -344,17 +344,17 @@ jobs:
               lazbuild -B --widgetset=qt6 "$LAZDIR/lcl/interfaces/lcl.lpk"
             fi
             rm -rf lib/x86_64-linux
-            lazbuild -B --widgetset=qt6 --build-mode=Release PlayOnTV.lpi
+            lazbuild -B --widgetset=qt6 --build-mode=Release TeleBento.lpi
           fi
           mkdir -p "$HOME/rpmbuild"/{BUILD,RPMS,SOURCES,SPECS,SRPMS}
-          mkdir -p "playontv-${VER}"
+          mkdir -p "telebento-${VER}"
           for item in bin assets locales launcher_config.json packaging GAMEPAD_MOUSE_CHEATSHEET.md README.md LICENSE.txt; do
-            if [ -e "$item" ]; then cp -r "$item" "playontv-${VER}/"; fi
+            if [ -e "$item" ]; then cp -r "$item" "telebento-${VER}/"; fi
           done
-          tar -czf "$HOME/rpmbuild/SOURCES/playontv.tar.gz" "playontv-${VER}"
-          rpmbuild -bb packaging/linux/playontv.spec --define "_topdir $HOME/rpmbuild" --define "pkg_version ${VER}"
+          tar -czf "$HOME/rpmbuild/SOURCES/telebento.tar.gz" "telebento-${VER}"
+          rpmbuild -bb packaging/linux/telebento.spec --define "_topdir $HOME/rpmbuild" --define "pkg_version ${VER}"
           mkdir -p out
-          cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "out/PlayOnTV-${VER}-opensuse.x86_64.rpm"
+          cp "$HOME/rpmbuild/RPMS/x86_64/"*.rpm "out/TeleBento-${VER}-opensuse.x86_64.rpm"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -390,7 +390,7 @@ jobs:
             $isccFound | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
           }
 
-      - name: Build PlayOnTV.exe
+      - name: Build TeleBento.exe
         shell: powershell
         env:
           VER: ${{ needs.meta.outputs.version }}
@@ -399,16 +399,16 @@ jobs:
           @(
             "const"
             "  APP_VERSION = '$ver';"
-            "  GITHUB_REPO = 'nightranger73/PlayOnTV';"
+            "  GITHUB_REPO = 'nightranger73/TeleBento';"
           ) | Set-Content -Path "version.inc" -Encoding Ascii
-          lazbuild -B --build-mode=Release PlayOnTV.lpi
+          lazbuild -B --build-mode=Release TeleBento.lpi
 
       - name: Bundle mpv (x86_64) for built-in Live TV
         shell: powershell
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $headers = @{ "User-Agent" = "PlayOnTV-Release-Builder" }
+          $headers = @{ "User-Agent" = "TeleBento-Release-Builder" }
           if ($env:GH_TOKEN) { $headers["Authorization"] = "Bearer $($env:GH_TOKEN)" }
           $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
           $asset = $rel.assets | Where-Object { $_.name -match "^mpv-x86_64-\d{8}-git-[0-9a-f]+\.7z$" } | Select-Object -First 1
@@ -417,7 +417,7 @@ jobs:
           }
           if (-not $asset) { throw "Could not find baseline mpv-x86_64 .7z asset in shinchiro/mpv-winbuild-cmake latest release" }
           Write-Host "Bundling Windows mpv: $($asset.name)"
-          $tmpDir = Join-Path $env:TEMP "playontv_mpv_dl"
+          $tmpDir = Join-Path $env:TEMP "telebento_mpv_dl"
           New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
           $arc = Join-Path $tmpDir $asset.name
           Invoke-WebRequest -Uri $asset.browser_download_url -OutFile $arc
@@ -444,8 +444,8 @@ jobs:
           $ver = $env:VER
           New-Item -ItemType Directory -Force -Path "packaging/windows/staging/assets" | Out-Null
           New-Item -ItemType Directory -Force -Path "packaging/windows/staging/locales" | Out-Null
-          Copy-Item "bin/PlayOnTV.exe" "packaging/windows/staging/"
-          if (Test-Path "PlayOnTV.ico") { Copy-Item "PlayOnTV.ico" "packaging/windows/staging/" }
+          Copy-Item "bin/TeleBento.exe" "packaging/windows/staging/"
+          if (Test-Path "TeleBento.ico") { Copy-Item "TeleBento.ico" "packaging/windows/staging/" }
           if (Test-Path "assets") { Copy-Item "assets/*" "packaging/windows/staging/assets/" -Recurse }
           if (Test-Path "locales") { Copy-Item "locales/*" "packaging/windows/staging/locales/" -Recurse }
           if (Test-Path "launcher_config.json") { Copy-Item "launcher_config.json" "packaging/windows/staging/" }
@@ -454,8 +454,8 @@ jobs:
           if (Test-Path "LICENSE.txt") { Copy-Item "LICENSE.txt" "packaging/windows/staging/" }
 
           New-Item -ItemType Directory -Force -Path "out" | Out-Null
-          # PlayOnTV.iss includes the optional Windows autostart task (HKCU\...\Run)
-          iscc "/DAppVersion=$ver" "packaging/windows/PlayOnTV.iss"
+          # TeleBento.iss includes the optional Windows autostart task (HKCU\...\Run)
+          iscc "/DAppVersion=$ver" "packaging/windows/TeleBento.iss"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -484,7 +484,7 @@ jobs:
         with:
           tag_name: v${{ needs.meta.outputs.version }}
           target_commitish: ${{ github.sha }}
-          name: PlayOnTV v${{ needs.meta.outputs.version }}
+          name: TeleBento v${{ needs.meta.outputs.version }}
           generate_release_notes: true
           fail_on_unmatched_files: true
           files: release-assets/*

@@ -2,7 +2,7 @@
   uAudioControl.pas
   Cross-platform OS audio output switcher, master volume & mute control, and
   lightweight HTPC system telemetry (Network/IP, CPU load/temp, RAM, Gamepad
-  battery) for PlayOnTV's collapsible right-side Quick Menu panel.
+  battery) for TeleBento's collapsible right-side Quick Menu panel.
 
   Backends:
   - Linux: pactl (PipeWire-Pulse & PulseAudio, including live stream migration

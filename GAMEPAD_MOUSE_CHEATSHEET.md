@@ -1,6 +1,6 @@
 # Built-in Gamepad & TV Remote Mouse Cheatsheet
 
-**PlayOnTV** includes a native 60 Hz **Gamepad** and **TV Remote (HDMI-CEC & IR/USB)** mouse & keyboard emulation engine — no external mapper or helper process required. It activates automatically for Web Apps / PWAs and can also be enabled per-tile for any Native App in the **Add / Edit** dialog.
+**TeleBento** includes a native 60 Hz **Gamepad** and **TV Remote (HDMI-CEC & IR/USB)** mouse & keyboard emulation engine — no external mapper or helper process required. It activates automatically for Web Apps / PWAs and can also be enabled per-tile for any Native App in the **Add / Edit** dialog.
 
 ---
 
@@ -40,7 +40,7 @@
 | **Red / Menu / F2** | **Right Mouse Click** | Opens context menu |
 | **Back / Return** | **Escape / Back** | Exit fullscreen video or go back |
 | **Yellow / Green / Info / F3 / F4** | **10-Foot Virtual Keyboard** | Opens on-screen keyboard over the browser |
-| **Exit / Stop / Home / Blue / F1** | **Close App & Return** | Closes browser/app and restores PlayOnTV |
+| **Exit / Stop / Home / Blue / F1** | **Close App & Return** | Closes browser/app and restores TeleBento |
 | **F8** *(IR / Keyboard)* | **Toggle Remote Mouse** | Temporarily switch between Remote Mouse and raw arrow keys |
 
 ---
@@ -51,7 +51,7 @@
 | :--- | :--- | :--- | :--- |
 | **Start / Menu** (quick tap) | **Options** (quick tap) | **L3** (Left Stick click) · Remote **Yellow / Green / Info / F3 / F4** | **Open 10-Foot Virtual Keyboard** |
 | **Back / Select** (quick tap) | **Share / Create** (quick tap) | **R3** (Right Stick click) · Keyboard/Remote **F9 / Sound Select / Top Menu / Setup Menu** | **Open Right-Side Quick Menu** *(Audio output, Volume/Mute, CPU/GPU Telemetry, Close PWA)* |
-| **Xbox / Guide** | **PS Button** | **Hold Back + Start** (350 ms) · Remote **Exit / Stop / Home / Blue / F1** | **Close App / Browser & Return to PlayOnTV** |
+| **Xbox / Guide** | **PS Button** | **Hold Back + Start** (350 ms) · Remote **Exit / Stop / Home / Blue / F1** | **Close App / Browser & Return to TeleBento** |
 
 > **Tip — Typing Passwords & URLs**: Move the cursor into a text field with **Left Stick** + **A** (or TV Remote **Arrows** + **OK**), then press **L3** / **Start** / **Yellow** to pop up the 10-foot Virtual Keyboard. Use **SEND** to type into the browser or **SEND+↵** to type and submit immediately.
 

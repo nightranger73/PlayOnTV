@@ -244,7 +244,7 @@ begin
     else       TagName := 'nav';
   end;
 
-  OutPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_sfx_v2_' + TagName + '.wav';
+  OutPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'telebento_sfx_v2_' + TagName + '.wav';
   if FileExists(OutPath) then
   begin
     GUiSoundPaths[AKind] := OutPath;
@@ -435,7 +435,7 @@ begin
     BufAttr.minreq := LongWord($FFFFFFFF);
     BufAttr.fragsize := LongWord($FFFFFFFF);
 
-    FPaStream := FPaNew(nil, 'PlayOnTV', 1, nil, 'UI Sounds', @Spec, nil, @BufAttr, @ErrCode);
+    FPaStream := FPaNew(nil, 'TeleBento', 1, nil, 'UI Sounds', @Spec, nil, @BufAttr, @ErrCode);
     if FPaStream = nil then
     begin
       FPaRetryAfterTick := GetTickCount64 + 10000;

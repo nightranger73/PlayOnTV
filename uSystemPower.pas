@@ -1161,7 +1161,7 @@ begin
     SetForegroundWindow(TargetWnd);
   end;
 
-  // Fallback 2: Unlock Windows foreground lock with a zero-effect Alt tap (PlayOnTV has no menu bar)
+  // Fallback 2: Unlock Windows foreground lock with a zero-effect Alt tap (TeleBento has no menu bar)
   if GetForegroundWindow <> TargetWnd then
   begin
     FillChar(Inputs, SizeOf(Inputs), 0);
@@ -1178,7 +1178,7 @@ begin
     Windows.SetFocus(TargetWnd);
   end;
 
-  // Drop TOPMOST only AFTER focus is acquired so PlayOnTV covers taskbar without blocking future apps
+  // Drop TOPMOST only AFTER focus is acquired so TeleBento covers taskbar without blocking future apps
   SetWindowPos(TargetWnd, HWND_NOTOPMOST, aLeft, aTop, aWidth, aHeight, SWP_SHOWWINDOW);
 end;
 {$ELSE}
@@ -1573,7 +1573,7 @@ begin
                     if X11ReadWindowPid(Dpy, CandWin, AtomPid) <> MyPid then Continue;
                     CandTitle := LowerCase(X11ReadWindowTitle(Dpy, CandWin, AtomNetWmName, AtomWmName));
                     IsFs := X11WindowHasAtomProp(Dpy, CandWin, AtomState, AtomFullScreen);
-                    if IsFs or (CandTitle = 'playontv') then
+                    if IsFs or (CandTitle = 'telebento') then
                     begin
                       if OwnerWin = 0 then OwnerWin := CandWin;
                     end
@@ -3075,7 +3075,7 @@ begin
             if St.Entries[I].Closed or (not St.Entries[I].Activated) then Continue;
             LowApp := LowerCase(Trim(St.Entries[I].AppId));
             LowTitle := LowerCase(Trim(St.Entries[I].Title));
-            if (Pos('playontv', LowApp) > 0) or (Pos('playontv', LowTitle) > 0) then Continue;
+            if (Pos('telebento', LowApp) > 0) or (Pos('telebento', LowTitle) > 0) then Continue;
             TargetIdx := I;
             Break;
           end;
@@ -3190,7 +3190,7 @@ end;
 {$IFDEF WINDOWS}
 const
   WIN_RUN_KEY = 'Software\Microsoft\Windows\CurrentVersion\Run';
-  WIN_RUN_VALUE = 'PlayOnTV';
+  WIN_RUN_VALUE = 'TeleBento';
 
 function IsAutostartEnabled: Boolean;
 var
@@ -3250,7 +3250,7 @@ begin
 end;
 {$ELSE}
 const
-  LINUX_SYS_AUTOSTART_FILE = '/etc/xdg/autostart/playontv.desktop';
+  LINUX_SYS_AUTOSTART_FILE = '/etc/xdg/autostart/telebento.desktop';
 
 function GetLinuxUserAutostartFile: string;
 var
@@ -3265,7 +3265,7 @@ begin
     else
       CfgHome := ExcludeTrailingPathDelimiter(GetAppConfigDir(False));
   end;
-  Result := IncludeTrailingPathDelimiter(CfgHome) + 'autostart/playontv.desktop';
+  Result := IncludeTrailingPathDelimiter(CfgHome) + 'autostart/telebento.desktop';
 end;
 
 function GetLinuxAutostartExecLine: string;
@@ -3280,8 +3280,8 @@ begin
   end;
 
   ExePath := ParamStr(0);
-  if FileExists('/usr/bin/playontv') and (Pos('/usr/', ExePath) = 1) then
-    Exit('playontv');
+  if FileExists('/usr/bin/telebento') and (Pos('/usr/', ExePath) = 1) then
+    Exit('telebento');
 
   if Pos(' ', ExePath) > 0 then Result := '"' + ExePath + '"'
   else Result := ExePath;
@@ -3340,10 +3340,10 @@ begin
       try
         SL.Add('[Desktop Entry]');
         SL.Add('Type=Application');
-        SL.Add('Name=PlayOnTV');
+        SL.Add('Name=TeleBento');
         SL.Add('Comment=10-foot TV launcher with remote, gamepad, and PWA support');
         SL.Add('Exec=' + GetLinuxAutostartExecLine + ' --autostart');
-        SL.Add('Icon=playontv');
+        SL.Add('Icon=telebento');
         SL.Add('Terminal=false');
         SL.Add('Hidden=false');
         SL.Add('X-GNOME-Autostart-enabled=true');
@@ -3369,7 +3369,7 @@ begin
         try
           SL.Add('[Desktop Entry]');
           SL.Add('Type=Application');
-          SL.Add('Name=PlayOnTV');
+          SL.Add('Name=TeleBento');
           SL.Add('Exec=' + GetLinuxAutostartExecLine);
           SL.Add('Hidden=true');
           SL.Add('X-GNOME-Autostart-enabled=false');
@@ -3973,7 +3973,7 @@ begin
   if GInstanceMutex <> 0 then Exit;
   // Local\ namespace keeps lock per interactive user session; nil security
   // attributes guarantee bInheritHandle = False so child apps never inherit it.
-  GInstanceMutex := CreateMutexW(nil, True, PWideChar(WideString('Local\PlayOnTV_SingleInstance_Mutex')));
+  GInstanceMutex := CreateMutexW(nil, True, PWideChar(WideString('Local\TeleBento_SingleInstance_Mutex')));
   if GInstanceMutex = 0 then Exit(True);
   if GetLastError = ERROR_ALREADY_EXISTS then
   begin
@@ -4002,7 +4002,7 @@ const
 var
   GInstanceLockFD: LongInt = -1;
 
-// Acquires a non-blocking kernel flock on ~/.config/PlayOnTV/playontv.lock.
+// Acquires a non-blocking kernel flock on ~/.config/TeleBento/telebento.lock.
 // Sets FD_CLOEXEC so launched games/browsers never inherit the lock descriptor.
 function AcquireSingleInstanceLock: Boolean;
 var
@@ -4014,7 +4014,7 @@ begin
   try
     LockDir := ExcludeTrailingPathDelimiter(GetUserDataDir);
     if LockDir <> '' then ForceDirectories(LockDir);
-    LockPath := IncludeTrailingPathDelimiter(GetUserDataDir) + 'playontv.lock';
+    LockPath := IncludeTrailingPathDelimiter(GetUserDataDir) + 'telebento.lock';
     GInstanceLockFD := FpOpen(LockPath, O_Creat or O_RdWr, &600);
     if GInstanceLockFD < 0 then Exit(True); // Fail-open on read-only filesystem
     if FpFlock(GInstanceLockFD, UNIX_LOCK_EX or UNIX_LOCK_NB) <> 0 then

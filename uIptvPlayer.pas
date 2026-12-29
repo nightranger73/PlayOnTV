@@ -1,6 +1,6 @@
 { ============================================================================
   uIptvPlayer.pas
-  Native fullscreen Live TV / IPTV player for PlayOnTV powered by mpv JSON IPC
+  Native fullscreen Live TV / IPTV player for TeleBento powered by mpv JSON IPC
   and hardware-composited semi-transparent ASS vector overlays:
     - Launches fullscreen directly onto the last watched channel.
     - Right-side collapsible translucent Channel List + EPG + Country switcher.
@@ -453,7 +453,7 @@ var
 begin
   AppDir := IncludeTrailingPathDelimiter(ExtractFilePath(ParamStr(0)));
   {$IFDEF WINDOWS}
-  // 1. Prefer mpv bundled inside PlayOnTV's installation folder (zero manual setup on Windows)
+  // 1. Prefer mpv bundled inside TeleBento's installation folder (zero manual setup on Windows)
   Candidate := AppDir + 'mpv\mpv.exe';
   if FileExists(Candidate) then Exit(Candidate);
   Candidate := AppDir + 'mpv.exe';
@@ -486,96 +486,96 @@ var
 begin
   SL := TStringList.Create;
   try
-    SL.Add('UP script-message playontv-key up');
-    SL.Add('DOWN script-message playontv-key down');
-    SL.Add('LEFT script-message playontv-key left');
-    SL.Add('RIGHT script-message playontv-key right');
-    SL.Add('ENTER script-message playontv-key confirm');
-    SL.Add('KP_ENTER script-message playontv-key confirm');
-    SL.Add('SPACE script-message playontv-key info');
-    SL.Add('ESC script-message playontv-key back');
-    SL.Add('BS script-message playontv-key back');
-    SL.Add('BACK script-message playontv-key back');
-    SL.Add('XF86_BACK script-message playontv-key back');
-    SL.Add('STOP script-message playontv-key back');
-    SL.Add('PGUP script-message playontv-key ch_up');
-    SL.Add('PGDWN script-message playontv-key ch_down');
-    SL.Add('CHANNEL_UP script-message playontv-key ch_up');
-    SL.Add('CHANNEL_DOWN script-message playontv-key ch_down');
-    SL.Add('i script-message playontv-key info');
-    SL.Add('I script-message playontv-key info');
-    SL.Add('TAB script-message playontv-key info');
-    SL.Add('INFO script-message playontv-key info');
-    SL.Add('F1 script-message playontv-key info');
-    SL.Add('PLAY script-message playontv-key info');
-    SL.Add('PAUSE script-message playontv-key info');
-    SL.Add('PLAYPAUSE script-message playontv-key info');
-    SL.Add('g script-message playontv-key guide');
-    SL.Add('G script-message playontv-key guide');
-    SL.Add('F2 script-message playontv-key guide');
-    SL.Add('F5 script-message playontv-key guide');
-    SL.Add('GUIDE script-message playontv-key guide');
-    SL.Add('EPG script-message playontv-key guide');
-    SL.Add('l script-message playontv-key list');
-    SL.Add('L script-message playontv-key list');
-    SL.Add('MENU script-message playontv-key list');
-    SL.Add('XF86_HOME_PAGE script-message playontv-key list');
-    SL.Add('c script-message playontv-key country_next');
-    SL.Add('C script-message playontv-key country_next');
-    SL.Add('p script-message playontv-key provider_next');
-    SL.Add('P script-message playontv-key provider_next');
-    SL.Add('F3 script-message playontv-key provider_next');
-    SL.Add('F4 script-message playontv-key provider_prev');
-    SL.Add('f script-message playontv-key filter_next');
-    SL.Add('F script-message playontv-key filter_next');
-    SL.Add('F6 script-message playontv-key filter_next');
-    SL.Add('F7 script-message playontv-key filter_prev');
-    SL.Add('s script-message playontv-key fav_toggle');
-    SL.Add('S script-message playontv-key fav_toggle');
-    SL.Add('* script-message playontv-key fav_toggle');
-    SL.Add('KP_MULTIPLY script-message playontv-key fav_toggle');
-    SL.Add('F8 script-message playontv-key fav_toggle');
-    SL.Add('FAVORITES script-message playontv-key fav_toggle');
-    SL.Add('o script-message playontv-key quick_panel');
-    SL.Add('O script-message playontv-key quick_panel');
-    SL.Add('F9 script-message playontv-key quick_panel');
-    SL.Add('q script-message playontv-key country_prev');
-    SL.Add('Q script-message playontv-key country_prev');
-    SL.Add('e script-message playontv-key country_next');
-    SL.Add('E script-message playontv-key country_next');
-    SL.Add('r script-message playontv-key refresh');
-    SL.Add('R script-message playontv-key refresh');
-    SL.Add('m script-message playontv-key mute');
-    SL.Add('M script-message playontv-key mute');
-    SL.Add('+ script-message playontv-key vol_up');
-    SL.Add('= script-message playontv-key vol_up');
-    SL.Add('VOLUME_UP script-message playontv-key vol_up');
-    SL.Add('- script-message playontv-key vol_down');
-    SL.Add('VOLUME_DOWN script-message playontv-key vol_down');
-    SL.Add('0 script-message playontv-key digit_0');
-    SL.Add('1 script-message playontv-key digit_1');
-    SL.Add('2 script-message playontv-key digit_2');
-    SL.Add('3 script-message playontv-key digit_3');
-    SL.Add('4 script-message playontv-key digit_4');
-    SL.Add('5 script-message playontv-key digit_5');
-    SL.Add('6 script-message playontv-key digit_6');
-    SL.Add('7 script-message playontv-key digit_7');
-    SL.Add('8 script-message playontv-key digit_8');
-    SL.Add('9 script-message playontv-key digit_9');
-    SL.Add('KP0 script-message playontv-key digit_0');
-    SL.Add('KP1 script-message playontv-key digit_1');
-    SL.Add('KP2 script-message playontv-key digit_2');
-    SL.Add('KP3 script-message playontv-key digit_3');
-    SL.Add('KP4 script-message playontv-key digit_4');
-    SL.Add('KP5 script-message playontv-key digit_5');
-    SL.Add('KP6 script-message playontv-key digit_6');
-    SL.Add('KP7 script-message playontv-key digit_7');
-    SL.Add('KP8 script-message playontv-key digit_8');
-    SL.Add('KP9 script-message playontv-key digit_9');
-    SL.Add('MBTN_LEFT script-message playontv-key mouse_click');
-    SL.Add('MBTN_RIGHT script-message playontv-key mouse_rclick');
-    SL.Add('WHEEL_UP script-message playontv-key wheel_up');
-    SL.Add('WHEEL_DOWN script-message playontv-key wheel_down');
+    SL.Add('UP script-message telebento-key up');
+    SL.Add('DOWN script-message telebento-key down');
+    SL.Add('LEFT script-message telebento-key left');
+    SL.Add('RIGHT script-message telebento-key right');
+    SL.Add('ENTER script-message telebento-key confirm');
+    SL.Add('KP_ENTER script-message telebento-key confirm');
+    SL.Add('SPACE script-message telebento-key info');
+    SL.Add('ESC script-message telebento-key back');
+    SL.Add('BS script-message telebento-key back');
+    SL.Add('BACK script-message telebento-key back');
+    SL.Add('XF86_BACK script-message telebento-key back');
+    SL.Add('STOP script-message telebento-key back');
+    SL.Add('PGUP script-message telebento-key ch_up');
+    SL.Add('PGDWN script-message telebento-key ch_down');
+    SL.Add('CHANNEL_UP script-message telebento-key ch_up');
+    SL.Add('CHANNEL_DOWN script-message telebento-key ch_down');
+    SL.Add('i script-message telebento-key info');
+    SL.Add('I script-message telebento-key info');
+    SL.Add('TAB script-message telebento-key info');
+    SL.Add('INFO script-message telebento-key info');
+    SL.Add('F1 script-message telebento-key info');
+    SL.Add('PLAY script-message telebento-key info');
+    SL.Add('PAUSE script-message telebento-key info');
+    SL.Add('PLAYPAUSE script-message telebento-key info');
+    SL.Add('g script-message telebento-key guide');
+    SL.Add('G script-message telebento-key guide');
+    SL.Add('F2 script-message telebento-key guide');
+    SL.Add('F5 script-message telebento-key guide');
+    SL.Add('GUIDE script-message telebento-key guide');
+    SL.Add('EPG script-message telebento-key guide');
+    SL.Add('l script-message telebento-key list');
+    SL.Add('L script-message telebento-key list');
+    SL.Add('MENU script-message telebento-key list');
+    SL.Add('XF86_HOME_PAGE script-message telebento-key list');
+    SL.Add('c script-message telebento-key country_next');
+    SL.Add('C script-message telebento-key country_next');
+    SL.Add('p script-message telebento-key provider_next');
+    SL.Add('P script-message telebento-key provider_next');
+    SL.Add('F3 script-message telebento-key provider_next');
+    SL.Add('F4 script-message telebento-key provider_prev');
+    SL.Add('f script-message telebento-key filter_next');
+    SL.Add('F script-message telebento-key filter_next');
+    SL.Add('F6 script-message telebento-key filter_next');
+    SL.Add('F7 script-message telebento-key filter_prev');
+    SL.Add('s script-message telebento-key fav_toggle');
+    SL.Add('S script-message telebento-key fav_toggle');
+    SL.Add('* script-message telebento-key fav_toggle');
+    SL.Add('KP_MULTIPLY script-message telebento-key fav_toggle');
+    SL.Add('F8 script-message telebento-key fav_toggle');
+    SL.Add('FAVORITES script-message telebento-key fav_toggle');
+    SL.Add('o script-message telebento-key quick_panel');
+    SL.Add('O script-message telebento-key quick_panel');
+    SL.Add('F9 script-message telebento-key quick_panel');
+    SL.Add('q script-message telebento-key country_prev');
+    SL.Add('Q script-message telebento-key country_prev');
+    SL.Add('e script-message telebento-key country_next');
+    SL.Add('E script-message telebento-key country_next');
+    SL.Add('r script-message telebento-key refresh');
+    SL.Add('R script-message telebento-key refresh');
+    SL.Add('m script-message telebento-key mute');
+    SL.Add('M script-message telebento-key mute');
+    SL.Add('+ script-message telebento-key vol_up');
+    SL.Add('= script-message telebento-key vol_up');
+    SL.Add('VOLUME_UP script-message telebento-key vol_up');
+    SL.Add('- script-message telebento-key vol_down');
+    SL.Add('VOLUME_DOWN script-message telebento-key vol_down');
+    SL.Add('0 script-message telebento-key digit_0');
+    SL.Add('1 script-message telebento-key digit_1');
+    SL.Add('2 script-message telebento-key digit_2');
+    SL.Add('3 script-message telebento-key digit_3');
+    SL.Add('4 script-message telebento-key digit_4');
+    SL.Add('5 script-message telebento-key digit_5');
+    SL.Add('6 script-message telebento-key digit_6');
+    SL.Add('7 script-message telebento-key digit_7');
+    SL.Add('8 script-message telebento-key digit_8');
+    SL.Add('9 script-message telebento-key digit_9');
+    SL.Add('KP0 script-message telebento-key digit_0');
+    SL.Add('KP1 script-message telebento-key digit_1');
+    SL.Add('KP2 script-message telebento-key digit_2');
+    SL.Add('KP3 script-message telebento-key digit_3');
+    SL.Add('KP4 script-message telebento-key digit_4');
+    SL.Add('KP5 script-message telebento-key digit_5');
+    SL.Add('KP6 script-message telebento-key digit_6');
+    SL.Add('KP7 script-message telebento-key digit_7');
+    SL.Add('KP8 script-message telebento-key digit_8');
+    SL.Add('KP9 script-message telebento-key digit_9');
+    SL.Add('MBTN_LEFT script-message telebento-key mouse_click');
+    SL.Add('MBTN_RIGHT script-message telebento-key mouse_rclick');
+    SL.Add('WHEEL_UP script-message telebento-key wheel_up');
+    SL.Add('WHEEL_DOWN script-message telebento-key wheel_down');
     SL.Add('CLOSE_WIN quit');
     SL.SaveToFile(FInputConfPath);
   finally
@@ -644,7 +644,7 @@ begin
   XdgRun := Trim(SysUtils.GetEnvironmentVariable('XDG_RUNTIME_DIR'));
   if (XdgRun <> '') and DirectoryExists(XdgRun) then
   begin
-    Dir := IncludeTrailingPathDelimiter(XdgRun) + 'playontv';
+    Dir := IncludeTrailingPathDelimiter(XdgRun) + 'telebento';
     if ForceDirectories(Dir) and DirectoryExists(Dir) then
     begin
       fpChmod(Dir, $1C0); // 0700 private user runtime dir on tmpfs
@@ -677,18 +677,18 @@ begin
   PidTag := IntToStr(GetProcessID) + '_' + IntToStr(GetTickCount64 mod 100000) + '_' + IntToStr(FMpvLaunchAttempt);
   RunDir := GetIptvRuntimeDir;
   {$IFDEF WINDOWS}
-  FSockPath := '\\.\pipe\playontv_mpv_' + PidTag;
+  FSockPath := '\\.\pipe\telebento_mpv_' + PidTag;
   {$ELSE}
   // Respect sockaddr_un.sun_path 108-byte limit even with unusually long XDG_RUNTIME_DIR
-  if Length(RunDir) + Length('playontv_mpv_' + PidTag + '.sock') < 100 then
-    FSockPath := RunDir + 'playontv_mpv_' + PidTag + '.sock'
+  if Length(RunDir) + Length('telebento_mpv_' + PidTag + '.sock') < 100 then
+    FSockPath := RunDir + 'telebento_mpv_' + PidTag + '.sock'
   else
-    FSockPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'playontv_mpv_' + PidTag + '.sock';
+    FSockPath := IncludeTrailingPathDelimiter(GetTempDir(False)) + 'telebento_mpv_' + PidTag + '.sock';
   if FileExists(FSockPath) then SysUtils.DeleteFile(FSockPath);
   {$ENDIF}
   if FInputConfPath = '' then
   begin
-    FInputConfPath := RunDir + 'playontv_mpv_input_' + PidTag + '.conf';
+    FInputConfPath := RunDir + 'telebento_mpv_input_' + PidTag + '.conf';
     WriteMpvInputConf;
   end;
 
@@ -725,7 +725,7 @@ begin
   FMpvProc.Parameters.Add('--network-timeout=15');
   FMpvProc.Parameters.Add('--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5');
   FMpvProc.Parameters.Add('--deinterlace=auto');
-  FMpvProc.Parameters.Add('--title=PlayOnTV Live TV');
+  FMpvProc.Parameters.Add('--title=TeleBento Live TV');
   FMpvProc.Parameters.Add('--input-default-bindings=no');
   FMpvProc.Parameters.Add('--input-vo-keyboard=yes');
   FMpvProc.Parameters.Add('--input-conf=' + FInputConfPath);
@@ -1165,12 +1165,12 @@ begin
 
   Inc(FColorTempSeq);
   OutPath := GetIptvRuntimeDir +
-    'playontv_ctemp_' + IntToStr(GetProcessID) + '_' + IntToStr(FColorTempSeq) + '.glsl';
+    'telebento_ctemp_' + IntToStr(GetProcessID) + '_' + IntToStr(FColorTempSeq) + '.glsl';
   SL := TStringList.Create;
   try
     SL.Add('//!HOOK MAIN');
     SL.Add('//!BIND HOOKED');
-    SL.Add('//!DESC PlayOnTV Color Temperature (' + IntToStr(AKelvin) + 'K)');
+    SL.Add('//!DESC TeleBento Color Temperature (' + IntToStr(AKelvin) + 'K)');
     SL.Add('vec4 hook() {');
     SL.Add('    vec4 color = HOOKED_tex(HOOKED_pos);');
     SL.Add('    color.rgb *= vec3(' +
@@ -1593,7 +1593,7 @@ begin
       if (ArgsNode is TJSONArray) and (TJSONArray(ArgsNode).Count >= 2) then
       begin
         Arr := TJSONArray(ArgsNode);
-        if Arr.Strings[0] = 'playontv-key' then
+        if Arr.Strings[0] = 'telebento-key' then
           HandleMpvKeyMessage(Arr.Strings[1]);
       end;
     end
@@ -2550,7 +2550,7 @@ begin
   FOwner.Hide;
   {$ELSE}
   // On native Wayland, avoid FOwner.Hide so Qt6 does not destroy MainForm's wl_surface
-  // (which triggers GNOME "PlayOnTV is ready" notifications and loses monitor placement/focus
+  // (which triggers GNOME "TeleBento is ready" notifications and loses monitor placement/focus
   // on return). On X11/XWayland, Hide keeps panels and MainForm cleanly behind mpv.
   if IsLauncherQtWayland then
     FOwner.SendToBack
@@ -4324,7 +4324,7 @@ begin
     // Pinned System Info footer card (Y=824..1010)
     SL.Add(AssBox(1284, 824, 1876, 1010, TileRadius(12), '201610', '18', '5A4E44', 1, '35'));
     SL.Add(AssText(1304, 838, 7, 16, True, 'B4ACA4', UpperCase(I18n.T('quickPanel.sectionSystem'))));
-    SL.Add(AssText(1856, 838, 9, 15, False, '948C84', 'PlayOnTV v' + FQpSysInfo.AppVersion));
+    SL.Add(AssText(1856, 838, 9, 15, False, '948C84', 'TeleBento v' + FQpSysInfo.AppVersion));
 
     if FQpSysInfo.NetworkConnected then
     begin

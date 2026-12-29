@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=TeleBento
+Comment=Start TeleBento automatically at desktop login
+Exec=telebento --autostart
+Icon=telebento
+Terminal=false
+Hidden=true
+X-GNOME-Autostart-enabled=false
+X-GNOME-Autostart-Delay=2

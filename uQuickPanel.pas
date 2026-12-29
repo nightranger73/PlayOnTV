@@ -1,7 +1,7 @@
 { ============================================================================
   uQuickPanel.pas
-  Collapsible right-side 10-foot Quick Menu drawer for PlayOnTV.
-  - Opens embedded inside PlayOnTV (docked flush right) when in the launcher.
+  Collapsible right-side 10-foot Quick Menu drawer for TeleBento.
+  - Opens embedded inside TeleBento (docked flush right) when in the launcher.
   - Opens as a topmost right-edge overlay over active PWAs (never over native
     games) so users can switch audio outputs, adjust volume/mute, inspect
     system telemetry, open the Virtual Keyboard, or close the PWA cleanly.
@@ -436,7 +436,7 @@ begin
   if FExternalMode then
   begin
     if not Application.Icon.Empty then Icon.Assign(Application.Icon);
-    Caption := 'PlayOnTV-QuickPanel';
+    Caption := 'TeleBento-QuickPanel';
     FormStyle := fsStayOnTop;
     PopupMode := pmExplicit;
     PopupParent := nil;
@@ -1820,7 +1820,7 @@ begin
 
   SetFontPx(C, 12, False);
   C.Font.Color := RGBToColor(113, 113, 122);
-  VerTxt := 'PlayOnTV v' + FSysInfo.AppVersion;
+  VerTxt := 'TeleBento v' + FSysInfo.AppVersion;
   C.TextOut(SysR.Right - Sc(14) - C.TextWidth(VerTxt), SysR.Top + Sc(10), VerTxt);
 
   ColW := (SysR.Right - SysR.Left - Sc(28)) div 2;
