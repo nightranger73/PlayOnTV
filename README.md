@@ -11,7 +11,7 @@ The name **TeleBento** combines **Television** and **Bento Box** — inspired by
 
 **Philosophy:** TeleBento is **not** meant to replace dedicated media centers or applications that already work great on their own (such as **Kodi** or **Plex**). Instead, it is built to **complement and integrate them** side by side — filling the gap where traditional media apps are weakest, especially when running and controlling web streaming sites and PWAs from the couch with a TV remote, gamepad, or smartphone.
 
-I had to rename the project to avoid potential trademarks infringement with playon.tv service. The new package should take care migrating settings and removing the old package. If you want to be on the safe spot just backup your old config in PlayOnTV and save it in your Documents folder to be imported later in TeleBento.
+I had to rename the project to avoid potential trademarks infringement with playon.tv service. **The new package should take care migrating settings and removing the old package**. If you want to be on the safe spot just **backup your old config in PlayOnTV and save it in your Documents folder** to be imported later in TeleBento.
 
 ## Supported Controls
 - Keyboard and mouse
