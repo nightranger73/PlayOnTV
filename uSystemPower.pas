@@ -89,6 +89,9 @@ function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: B
 function WasLaunchedViaAutostart: Boolean;
 function IsAutostartEnabled: Boolean;
 function SetAutostartEnabled(aEnable: Boolean): Boolean;
+function IsGamescopeInstalled: Boolean;
+function IsWaylandSessionRegistered: Boolean;
+function SetWaylandSessionEnabled(aEnable: Boolean; out aErrMsg: string): Boolean;
 function IsNetworkConnected: Boolean;
 function ExecuteSystemPower(aAction: TPowerAction): Boolean;
 
@@ -1234,6 +1237,7 @@ begin
 end;
 {$ENDIF}
 
+
 procedure ForceOverlayWindowToForeground(aWinHandle: PtrUInt; aKeepTopMost: Boolean = True; const aWindowTitle: string = '');
 {$IFDEF WINDOWS}
 const
@@ -1394,6 +1398,7 @@ begin
   end;
 end;
 {$ENDIF}
+
 
 {$IFNDEF WINDOWS}
 function X11ReadWindowTitle(Dpy: Pointer; Win, AtomNetWmName, AtomWmName: PtrUInt): string;
@@ -2690,6 +2695,7 @@ begin
 end;
 {$ENDIF}
 
+
 function SendTextToExternalWindow(const WinRef, TextToSend: string; SendEnter: Boolean;
   AllowClipboardFallback: Boolean = True): Boolean;
 {$IFDEF WINDOWS}
@@ -3472,6 +3478,166 @@ begin
       except
         Result := False;
       end;
+    end;
+  end;
+end;
+{$ENDIF}
+
+function IsGamescopeInstalled: Boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := False;
+  {$ELSE}
+  Result := (FindDefaultExecutablePath('gamescope') <> '') or FileExists('/usr/bin/gamescope');
+  {$ENDIF}
+end;
+
+function IsWaylandSessionRegistered: Boolean;
+begin
+  {$IFDEF WINDOWS}
+  Result := False;
+  {$ELSE}
+  Result := FileExists('/usr/share/wayland-sessions/telebento.desktop');
+  {$ENDIF}
+end;
+
+function SetWaylandSessionEnabled(aEnable: Boolean; out aErrMsg: string): Boolean;
+{$IFDEF WINDOWS}
+begin
+  if aEnable then ;
+  aErrMsg := 'Wayland sessions are only supported on Linux.';
+  Result := False;
+end;
+{$ELSE}
+const
+  WAYLAND_SESSION_DST = '/usr/share/wayland-sessions/telebento.desktop';
+var
+  TmpFile, ExecLine, PkexecBin, InstallBin, RmBin: string;
+  SL: TStringList;
+  Proc: TProcess;
+begin
+  Result := False;
+  aErrMsg := '';
+
+  if aEnable then
+  begin
+    if not IsGamescopeInstalled then
+    begin
+      aErrMsg := 'gamescope is not installed';
+      Exit(False);
+    end;
+
+    if FileExists('/usr/bin/telebento-session') then
+      ExecLine := '/usr/bin/telebento-session'
+    else
+      ExecLine := 'gamescope -f -- ' + GetLinuxAutostartExecLine + ' --htpc-session';
+
+    TmpFile := GetTempDir(False) + 'telebento-wayland-session-' + IntToStr(FpGetPid) + '.desktop';
+    SL := TStringList.Create;
+    try
+      SL.Add('[Desktop Entry]');
+      SL.Add('Name=TeleBento (HTPC Session)');
+      SL.Add('Comment=Fullscreen 10-foot TV launcher Wayland session powered by gamescope');
+      SL.Add('Exec=' + ExecLine);
+      SL.Add('TryExec=gamescope');
+      SL.Add('Type=Application');
+      SL.Add('DesktopNames=gamescope;TeleBento');
+      try
+        SL.SaveToFile(TmpFile);
+      except
+        on E: Exception do
+        begin
+          aErrMsg := E.Message;
+          Exit(False);
+        end;
+      end;
+    finally
+      SL.Free;
+    end;
+
+    try
+      InstallBin := FindDefaultExecutablePath('install');
+      if InstallBin = '' then InstallBin := '/usr/bin/install';
+      Proc := TProcess.Create(nil);
+      try
+        if FpGetEUid = 0 then
+        begin
+          Proc.Executable := InstallBin;
+          Proc.Parameters.Add('-m');
+          Proc.Parameters.Add('0644');
+          Proc.Parameters.Add('-D');
+          Proc.Parameters.Add(TmpFile);
+          Proc.Parameters.Add(WAYLAND_SESSION_DST);
+        end
+        else
+        begin
+          PkexecBin := FindDefaultExecutablePath('pkexec');
+          if PkexecBin = '' then
+          begin
+            aErrMsg := 'pkexec not found (copy /usr/share/telebento/telebento-wayland-session.desktop to /usr/share/wayland-sessions/telebento.desktop as root)';
+            Exit(False);
+          end;
+          Proc.Executable := PkexecBin;
+          Proc.Parameters.Add(InstallBin);
+          Proc.Parameters.Add('-m');
+          Proc.Parameters.Add('0644');
+          Proc.Parameters.Add('-D');
+          Proc.Parameters.Add(TmpFile);
+          Proc.Parameters.Add(WAYLAND_SESSION_DST);
+        end;
+        Proc.Options := [poWaitOnExit];
+        try
+          Proc.Execute;
+          Result := (Proc.ExitStatus = 0) and FileExists(WAYLAND_SESSION_DST);
+          if not Result then
+            aErrMsg := 'Authorization cancelled or install failed (exit ' + IntToStr(Proc.ExitStatus) + ')';
+        except
+          on E: Exception do
+            aErrMsg := E.Message;
+        end;
+      finally
+        Proc.Free;
+      end;
+    finally
+      if FileExists(TmpFile) then DeleteFile(TmpFile);
+    end;
+  end
+  else
+  begin
+    if not FileExists(WAYLAND_SESSION_DST) then Exit(True);
+    if FpGetEUid = 0 then
+    begin
+      Result := DeleteFile(WAYLAND_SESSION_DST);
+      if not Result then aErrMsg := 'Failed to remove ' + WAYLAND_SESSION_DST;
+      Exit;
+    end;
+
+    PkexecBin := FindDefaultExecutablePath('pkexec');
+    if PkexecBin = '' then
+    begin
+      aErrMsg := 'pkexec not found (remove /usr/share/wayland-sessions/telebento.desktop as root)';
+      Exit(False);
+    end;
+    RmBin := FindDefaultExecutablePath('rm');
+    if RmBin = '' then RmBin := '/bin/rm';
+    Proc := TProcess.Create(nil);
+    try
+      Proc.Executable := PkexecBin;
+      Proc.Parameters.Add(RmBin);
+      Proc.Parameters.Add('-f');
+      Proc.Parameters.Add(WAYLAND_SESSION_DST);
+      Proc.Options := [poWaitOnExit];
+      try
+        Proc.Execute;
+        Result := (Proc.ExitStatus = 0) and (not FileExists(WAYLAND_SESSION_DST));
+        if not Result then
+          aErrMsg := 'Authorization cancelled or remove failed (exit ' + IntToStr(Proc.ExitStatus) + ')';
+      except
+        on E: Exception do
+          aErrMsg := E.Message;
+      end;
+    finally
+      Proc.Free;
     end;
   end;
 end;
