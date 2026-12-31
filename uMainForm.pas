@@ -2310,6 +2310,52 @@ begin
     Exit;
   end;
 
+  if aAction = naHomeButton then
+  begin
+    NoteUserActivity;
+    if WakeFromIdleDim then Exit;
+    if FLiveTvActive then
+    begin
+      if Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
+        FInputMgr.OnNavAction(Self, naKillExternalApp);
+      Exit;
+    end;
+    if (Assigned(FRunningProcess) and FRunningProcess.Running) or FRunningSharedPwa or FRunningShellApp then
+    begin
+      if LowerCase(Trim(FConfig.Settings.HomeButtonAction)) = 'return' then
+      begin
+        // Bring TeleBento back to foreground fullscreen without terminating the running app
+        ProcessMonitorTimer.Enabled := False;
+        FreeAndNil(FRunningProcess);
+        FRunningProcessPid := 0;
+        FRunningSharedPwa := False;
+        FRunningShellApp := False;
+        FRunningItemId := '';
+        FRunningItemTitle := '';
+        FRunningItemIsPWA := False;
+        FInputMgr.SetExternalAppRunning(False, False);
+        ResetDisplayColorProfile;
+        RestoreLauncherToForeground;
+        ShowToast(I18n.T('main.returnedToLauncherToast'), False, 3000);
+        PushCompanionStateSnapshot;
+      end
+      else
+        KillRunningExternalApp;
+      Exit;
+    end;
+    // Already in TeleBento: exit overlays, design mode, or submenus and return to top of active tab
+    FShowPowerOverlay := False;
+    if FDesignMode then SetDesignMode(False);
+    if Length(FSubmenuStack) > 0 then
+      SetLength(FSubmenuStack, 0);
+    FSelectedTileIndex := 0;
+    FScrollRow := 0;
+    ResetScrollAndFocusAnim(True);
+    PlaySfx(uskBack);
+    PaintBoxUI.Invalidate;
+    Exit;
+  end;
+
   if WakeFromIdleDim then
     Exit;
 
@@ -4066,7 +4112,7 @@ begin
           else if Cmd.StrVal1 = 'iptvFilter' then NavAct := naIptvFilter
           else if Cmd.StrVal1 = 'iptvFav' then NavAct := naIptvFav
           else if Cmd.StrVal1 = 'iptvProvider' then NavAct := naReorder
-          else if (Cmd.StrVal1 = 'powerMenu') or (Cmd.StrVal1 = 'killExternalApp') then NavAct := naKillExternalApp;
+          else if (Cmd.StrVal1 = 'powerMenu') or (Cmd.StrVal1 = 'killExternalApp') or (Cmd.StrVal1 = 'home') then NavAct := naKillExternalApp;
           if (NavAct <> naNone) and Assigned(FInputMgr) and Assigned(FInputMgr.OnNavAction) then
             FInputMgr.OnNavAction(Self, NavAct);
           Exit;
@@ -4074,6 +4120,11 @@ begin
         if Cmd.StrVal1 = 'killExternalApp' then
         begin
           if ExtRunning then KillRunningExternalApp;
+          Exit;
+        end;
+        if Cmd.StrVal1 = 'home' then
+        begin
+          HandleNavAction(Self, naHomeButton);
           Exit;
         end;
         // Inject virtual navigation keys to ANY active external app (PWAs, Kodi, VLC, games, etc.)
@@ -4446,6 +4497,8 @@ begin
   end
   else
   begin
+    // Raise TeleBento fullscreen BEFORE terminating isolated/native apps so the desktop never flashes
+    RestoreLauncherToForeground;
     if FTrackedExternalWnd <> 0 then
       CloseExternalWindowHandle(FTrackedExternalWnd);
     TerminateExternalProcessTree(FRunningProcess, FRunningCommandLine);
