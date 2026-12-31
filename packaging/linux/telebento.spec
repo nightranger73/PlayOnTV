@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.6.5}
+%{!?pkg_version: %define pkg_version 1.7.0}
 
 Name:           telebento
 Version:        %{pkg_version}
@@ -14,9 +14,11 @@ Conflicts:      playontv
 %if 0%{?suse_version}
 Requires:       libQt6Pas.so.6()(64bit), libQt6Gui6, libX11-6
 Recommends:     mpv, curl, rsvg-convert, libcec-utils, libXtst6, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
+Suggests:       gamescope
 %else
 Requires:       qt6pas, qt6-qtbase-gui, libX11
 Recommends:     mpv, curl, librsvg2-tools, cec-utils, libXtst, xdotool, wtype, ydotool, wireplumber, pulseaudio-utils, alsa-utils
+Suggests:       gamescope
 %endif
 
 %description
@@ -38,6 +40,12 @@ mkdir -p %{buildroot}/usr/share/icons/hicolor/256x256/apps
 mkdir -p %{buildroot}/usr/share/icons/hicolor/scalable/apps
 
 install -m 755 bin/TeleBento %{buildroot}/usr/bin/telebento
+if [ -f packaging/linux/telebento-session ]; then
+  install -m 755 packaging/linux/telebento-session %{buildroot}/usr/bin/telebento-session
+fi
+if [ -f packaging/linux/telebento-wayland-session.desktop ]; then
+  install -m 644 packaging/linux/telebento-wayland-session.desktop %{buildroot}/usr/share/telebento/telebento-wayland-session.desktop
+fi
 if [ -d assets ]; then
   cp -a assets/* %{buildroot}/usr/share/telebento/assets/
 fi
@@ -67,6 +75,9 @@ fi
 
 rm -f rpm_files.list
 echo "/usr/bin/telebento" >> rpm_files.list
+if [ -f %{buildroot}/usr/bin/telebento-session ]; then
+  echo "/usr/bin/telebento-session" >> rpm_files.list
+fi
 echo "/usr/share/telebento" >> rpm_files.list
 echo "/usr/share/applications/telebento.desktop" >> rpm_files.list
 if [ -f %{buildroot}/usr/share/icons/hicolor/256x256/apps/telebento.png ]; then
@@ -80,6 +91,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Tue Dec 29 2026 TeleBento Maintainers <telebento@users.noreply.github.com> - 1.7.0-1
+- TeleBento 1.7.0: Configurable Home button hand-off (Close active app or Return to launcher keeping app open) for HDMI-CEC/IR/Windows remotes, reduced desktop flash on app exit, and optional Linux Wayland HTPC session powered by gamescope (disabled by default, toggleable in Settings -> System)
+
 * Tue Dec 29 2026 TeleBento Maintainers <telebento@users.noreply.github.com> - 1.6.5-1
 - TeleBento 1.6.5: Rebrand from PlayOnTV to TeleBento with automatic config/profile migration and package replacements (AUR/DEB/RPM/Inno Setup), Web Companion Send-to-TV (Browser/Smart TV/MPV + Save as Tile), and per-tile PWA User-Agent presets including Smart TV 10-foot (YouTube TV)
 
