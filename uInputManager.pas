@@ -31,7 +31,7 @@ type
     naPrevTab, naNextTab,
     naOptions, naReorder, naResizeTile, naDelete, naNewCategory, naSettings, naToggleDesignMode, naContextMenu, naPowerMenu,
     naPowerOpt0, naPowerOpt1, naPowerOpt2, naPowerOpt3, naPowerOpt4, naPowerOpt5,
-    naKillExternalApp, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv, naIptvFilter, naIptvFav,
+    naKillExternalApp, naHomeButton, naReturnToLauncher, naVirtualKeyboard, naQuickPanel, naLiveTv, naIptvFilter, naIptvFav,
     naCecTvStandby, naCecTvPowerOn
   );
 
@@ -498,7 +498,9 @@ begin
       end;
     VK_F2, VK_APPS: HandleRemoteClick(True);
     VK_F3, VK_F4:   FPendingRemoteAction := naVirtualKeyboard;
-    VK_F1, WIN_VK_BROWSER_HOME, WIN_VK_MEDIA_STOP:
+    WIN_VK_BROWSER_HOME:
+      FPendingRemoteAction := naHomeButton;
+    VK_F1, WIN_VK_MEDIA_STOP:
       FPendingRemoteAction := naKillExternalApp;
   else
     Swallow := False;
@@ -1118,8 +1120,13 @@ begin
 
         if FIsLauncherFocused then
         begin
-          if (Ev.value = 1) and ((Ev.code = KEY_EXIT) or (Ev.code = KEY_STOP) or (Ev.code = KEY_HOMEPAGE) or (Ev.code = KEY_BLUE) or (Ev.code = KEY_F1)) then
-            FPendingRemoteAction := naKillExternalApp;
+          if Ev.value = 1 then
+          begin
+            if Ev.code = KEY_HOMEPAGE then
+              FPendingRemoteAction := naHomeButton
+            else if (Ev.code = KEY_EXIT) or (Ev.code = KEY_STOP) or (Ev.code = KEY_BLUE) or (Ev.code = KEY_F1) then
+              FPendingRemoteAction := naKillExternalApp;
+          end;
           BytesRead := FpRead(FIrEvFDs[I], Ev, SizeOf(Ev));
           Continue;
         end;
@@ -1141,7 +1148,9 @@ begin
           KEY_VOLUMEDOWN:  HandleRemoteVolume(False);
           KEY_YELLOW, KEY_GREEN, KEY_INFO, KEY_MENU, KEY_F3, KEY_F4:
             if Ev.value = 1 then FPendingRemoteAction := naVirtualKeyboard;
-          KEY_EXIT, KEY_STOP, KEY_HOMEPAGE, KEY_BLUE, KEY_F1:
+          KEY_HOMEPAGE:
+            if Ev.value = 1 then FPendingRemoteAction := naHomeButton;
+          KEY_EXIT, KEY_STOP, KEY_BLUE, KEY_F1:
             if Ev.value = 1 then FPendingRemoteAction := naKillExternalApp;
         end;
       end;
@@ -2097,8 +2106,10 @@ begin
             SetActiveMode(idmRemote);
             HandleRemoteEscape;
           end
-          else if (KeyName = 'exit') or (KeyName = 'stop') or (KeyName = 'home') or
-                  (KeyName = 'root menu') or (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
+          else if (KeyName = 'home') or (KeyName = 'root menu') then
+            lAction := naHomeButton
+          else if (KeyName = 'exit') or (KeyName = 'stop') or
+                  (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
                   (KeyName = 'blue') then
             lAction := naKillExternalApp
           else if (KeyName = 'sound select') or (KeyName = 'top menu') or
@@ -2136,7 +2147,12 @@ begin
             FLastCECTick := NowTick;
             SetActiveMode(idmRemote);
             if Assigned(FOnNavAction) then
-              FOnNavAction(Self, naKillExternalApp);
+            begin
+              if (KeyName = 'home') or (KeyName = 'root menu') then
+                FOnNavAction(Self, naHomeButton)
+              else
+                FOnNavAction(Self, naKillExternalApp);
+            end;
           end;
         end
         else if (KeyName = 'up') or (KeyName = 'down') or
@@ -2211,8 +2227,10 @@ begin
             InjectVirtualKey(5, True);
             InjectVirtualKey(5, False);
           end
-          else if (KeyName = 'exit') or (KeyName = 'stop') or (KeyName = 'home') or
-                  (KeyName = 'root menu') or (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
+          else if (KeyName = 'home') or (KeyName = 'root menu') then
+            lAction := naHomeButton
+          else if (KeyName = 'exit') or (KeyName = 'stop') or
+                  (KeyName = 'f1 (blue)') or (KeyName = 'f1') or
                   (KeyName = 'blue') then
             lAction := naKillExternalApp
           else if (KeyName = 'sound select') or (KeyName = 'top menu') or
