@@ -141,6 +141,7 @@ type
     AccentColorHex: string;
     ClockFormat24h: Boolean;
     DefaultPwaBrowser: string;
+    HomeButtonAction: string;   // 'close' (default) or 'return' (bring TeleBento to front keeping app open)
     AutoSuspendOnFocusLoss: Boolean;
     StartOnBoot: Boolean;
     TileScale: string;
@@ -1384,6 +1385,7 @@ begin
   Settings.AccentColorHex := '#38bdf8';
   Settings.ClockFormat24h := True;
   Settings.DefaultPwaBrowser := 'chromium';
+  Settings.HomeButtonAction := 'close';
   Settings.AutoSuspendOnFocusLoss := True;
   Settings.StartOnBoot := False;
   Settings.TileScale := 'medium';
@@ -1607,6 +1609,9 @@ begin
           Settings.AccentColorHex := SetObj.Get('accentColor', '#38bdf8');
           Settings.ClockFormat24h := SetObj.Get('clockFormat24h', True);
           Settings.DefaultPwaBrowser := SetObj.Get('defaultPwaBrowser', 'chromium');
+          Settings.HomeButtonAction := LowerCase(Trim(SetObj.Get('homeButtonAction', 'close')));
+          if (Settings.HomeButtonAction <> 'close') and (Settings.HomeButtonAction <> 'return') then
+            Settings.HomeButtonAction := 'close';
           Settings.AutoSuspendOnFocusLoss := SetObj.Get('autoSuspendInputOnFocusLoss', True);
           Settings.StartOnBoot := SetObj.Get('startOnBoot', False);
           Settings.TileScale := LowerCase(Trim(SetObj.Get('tileScale', 'medium')));
@@ -1785,6 +1790,7 @@ begin
       SetObj.Add('accentColor', Settings.AccentColorHex);
       SetObj.Add('clockFormat24h', Settings.ClockFormat24h);
       SetObj.Add('defaultPwaBrowser', Settings.DefaultPwaBrowser);
+      SetObj.Add('homeButtonAction', Settings.HomeButtonAction);
       SetObj.Add('autoSuspendInputOnFocusLoss', Settings.AutoSuspendOnFocusLoss);
       SetObj.Add('startOnBoot', Settings.StartOnBoot);
       SetObj.Add('tileScale', Settings.TileScale);
