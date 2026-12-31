@@ -6,12 +6,10 @@ https://github.com/user-attachments/assets/8a573e35-94ee-4014-92ce-c1dc55a8edd5
 
 A lightweight, native 10-foot TV launcher for **Windows** and **Linux**, designed for the living room to watch **built-in Live TV / IPTV** and run full-screen PWAs, games, and native apps.
 
-### Why "TeleBento" and the name change?
+### Why "TeleBento"?
 The name **TeleBento** combines **Television** and **Bento Box** — inspired by its modular bento-grid tile layout where every streaming service, app, game, and Live TV channel has its own neat compartment on the big screen.
 
 **Philosophy:** TeleBento is **not** meant to replace dedicated media centers or applications that already work great on their own (such as **Kodi** or **Plex**). Instead, it is built to **complement and integrate them** side by side — filling the gap where traditional media apps are weakest, especially when running and controlling web streaming sites and PWAs from the couch with a TV remote, gamepad, or smartphone.
-
-I had to rename the project to avoid potential trademarks infringement with playon.tv service. **The new package should take care migrating settings and removing the old package**. If you want to be on the safe spot just **backup your old config in PlayOnTV and save it in your Documents folder** to be imported later in TeleBento.
 
 ## Supported Controls
 - Keyboard and mouse
