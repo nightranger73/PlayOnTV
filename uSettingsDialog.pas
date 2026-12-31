@@ -35,6 +35,7 @@ type
     FBrowserIdx: Integer;
     FChanged: Boolean;
     FStartOnBoot: Boolean;
+    FWaylandSessionReg: Boolean;
     FActiveTab: Integer; // 0: Appearance & Tiles, 1: System & Updates, 2: Categories
     FFocusIdx: Integer; // 0: Top tab bar; Tab 0/1: 1..RowCount rows, RowCount+1 Apply; Tab 2: 1 list, 2 buttons, 3 Apply
     FSettingsScroll: Integer;
@@ -62,6 +63,8 @@ type
     procedure CycleTargetMonitor(Delta: Integer);
     procedure ToggleHeaderStatus;
     procedure ToggleAutostart;
+    procedure ToggleHomeButtonAction;
+    procedure ToggleWaylandSession;
     procedure TogglePreventScreenSleep;
     procedure CycleIdleDimMinutes(Delta: Integer);
     procedure CycleIdleDimPercent(Delta: Integer);
@@ -134,9 +137,11 @@ const
     6,  // Header Status Indicators
     1   // Interface Language
   );
-  SETTINGS_TAB1_COUNT = 20;
+  {$IFDEF WINDOWS}
+  SETTINGS_TAB1_COUNT = 21;
   SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
     4,  // Default PWA Browser
+    29, // Home Button Behavior (Close active app / Return to launcher)
     7,  // Start at System Boot
     8,  // Prevent Screen Sleep
     27, // Dim Screen When Inactive (Off / 1..15 min)
@@ -157,6 +162,33 @@ const
     12, // Auto-Check Updates at Startup
     13  // Check GitHub Releases Now
   );
+  {$ELSE}
+  SETTINGS_TAB1_COUNT = 22;
+  SETTINGS_TAB1_ROWS: array[0..SETTINGS_TAB1_COUNT - 1] of Integer = (
+    4,  // Default PWA Browser
+    29, // Home Button Behavior (Close active app / Return to launcher)
+    7,  // Start at System Boot
+    30, // Wayland HTPC Session (Gamescope, disabled by default)
+    8,  // Prevent Screen Sleep
+    27, // Dim Screen When Inactive (Off / 1..15 min)
+    28, // Inactivity Dim Level (50% / 65% / 80% / 90%)
+    15, // Suspend PC on Display Off
+    16, // Watched Display Output
+    17, // Display-Off Suspend Delay
+    9,  // UI Navigation Sounds
+    18, // Enable Web Companion (LAN)
+    19, // Web Companion QR & Port
+    23, // Live TV Provider (Free-TV / iptv-org / Combined / Custom M3U)
+    22, // Live TV Country
+    24, // Include FAST Channels (Pluto TV, Samsung TV Plus, Rakuten TV)
+    25, // Custom M3U/M3U8 Playlist (File or URL)
+    26, // Custom XMLTV EPG (optional)
+    10, // Full Backup
+    11, // Quick Restore
+    12, // Auto-Check Updates at Startup
+    13  // Check GitHub Releases Now
+  );
+  {$ENDIF}
 
 constructor TSettings10FootForm.Create10Foot(AOwner: TComponent; aConfig: TLauncherConfig;
   const AInitialUpdateInfo: TUpdateCheckInfo);
@@ -168,6 +200,7 @@ begin
   FChanged := False;
   FStartOnBoot := IsAutostartEnabled;
   FConfig.Settings.StartOnBoot := FStartOnBoot;
+  FWaylandSessionReg := IsWaylandSessionRegistered;
   FActiveTab := 0;
   FFocusIdx := SETTINGS_IDX_TABS;
   FSettingsScroll := 0;
@@ -436,6 +469,77 @@ begin
     FChanged := True;
   end;
   FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleHomeButtonAction;
+begin
+  if LowerCase(Trim(FConfig.Settings.HomeButtonAction)) = 'return' then
+    FConfig.Settings.HomeButtonAction := 'close'
+  else
+    FConfig.Settings.HomeButtonAction := 'return';
+  FChanged := True;
+  FPaintBox.Invalidate;
+end;
+
+procedure TSettings10FootForm.ToggleWaylandSession;
+var
+  WantEnable: Boolean;
+  ErrMsg: string;
+begin
+  WantEnable := not FWaylandSessionReg;
+  if WantEnable and (not IsGamescopeInstalled) then
+  begin
+    FInput.PausePolling(True);
+    try
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('settings.waylandSessionErrorTitle'),
+        I18n.T('settings.waylandSessionMissingGamescope'),
+        mtWarning, False
+      );
+    finally
+      ActivateModalOverlayForm(Self);
+      FInput.PausePolling(False);
+      FPaintBox.Invalidate;
+    end;
+    Exit;
+  end;
+
+  FInput.PausePolling(True);
+  try
+    if SetWaylandSessionEnabled(WantEnable, ErrMsg) then
+    begin
+      FWaylandSessionReg := IsWaylandSessionRegistered;
+      if FWaylandSessionReg then
+        ShowMessage10FootDialog(
+          Self,
+          I18n.T('settings.waylandSessionEnabledTitle'),
+          I18n.T('settings.waylandSessionEnabledMsg'),
+          mtInformation, False
+        )
+      else
+        ShowMessage10FootDialog(
+          Self,
+          I18n.T('settings.waylandSessionEnabledTitle'),
+          I18n.T('settings.waylandSessionDisabledMsg'),
+          mtInformation, False
+        );
+    end
+    else
+    begin
+      FWaylandSessionReg := IsWaylandSessionRegistered;
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('settings.waylandSessionErrorTitle'),
+        I18n.Fmt('settings.waylandSessionErrorMsg', ['err', ErrMsg]),
+        mtError, False
+      );
+    end;
+  finally
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
 end;
 
 procedure TSettings10FootForm.TogglePreventScreenSleep;
@@ -1060,6 +1164,8 @@ begin
     5: CycleTargetMonitor(1);
     6: ToggleHeaderStatus;
     7: ToggleAutostart;
+    29: ToggleHomeButtonAction;
+    30: ToggleWaylandSession;
     8: TogglePreventScreenSleep;
     27: CycleIdleDimMinutes(1);
     28: CycleIdleDimPercent(1);
@@ -1153,6 +1259,8 @@ begin
             5: CycleTargetMonitor(-1);
             6: ToggleHeaderStatus;
             7: ToggleAutostart;
+            29: ToggleHomeButtonAction;
+            30: ToggleWaylandSession;
             8: TogglePreventScreenSleep;
             27: CycleIdleDimMinutes(-1);
             28: CycleIdleDimPercent(-1);
@@ -1200,6 +1308,8 @@ begin
             5: CycleTargetMonitor(1);
             6: ToggleHeaderStatus;
             7: ToggleAutostart;
+            29: ToggleHomeButtonAction;
+            30: ToggleWaylandSession;
             8: TogglePreventScreenSleep;
             27: CycleIdleDimMinutes(1);
             28: CycleIdleDimPercent(1);
@@ -1716,6 +1826,41 @@ begin
             begin
               ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
               StateCol := RGBToColor(74, 222, 128);
+            end
+            else
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled');
+              StateCol := $D4D4D8;
+            end;
+          end;
+        29:
+          begin
+            LabelTxt := I18n.T('settings.homeButtonLabel');
+            HintTxt := I18n.T('settings.autostartToggleHint');
+            if LowerCase(Trim(FConfig.Settings.HomeButtonAction)) = 'return' then
+            begin
+              ValTxt := I18n.T('settings.homeButtonReturn');
+              StateCol := FocusCol;
+            end
+            else
+            begin
+              ValTxt := I18n.T('settings.homeButtonClose');
+              StateCol := clWhite;
+            end;
+          end;
+        30:
+          begin
+            LabelTxt := I18n.T('settings.waylandSessionLabel');
+            HintTxt := I18n.T('settings.waylandSessionHint');
+            if FWaylandSessionReg then
+            begin
+              ValTxt := '[X]  ' + I18n.T('settings.autostartEnabled');
+              StateCol := RGBToColor(74, 222, 128);
+            end
+            else if not IsGamescopeInstalled then
+            begin
+              ValTxt := '[ ]  ' + I18n.T('settings.autostartDisabled') + ' (gamescope)';
+              StateCol := $71717A;
             end
             else
             begin
