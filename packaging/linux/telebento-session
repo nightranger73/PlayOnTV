@@ -1,0 +1,36 @@
+#!/bin/sh
+# Dedicated Wayland HTPC session for TeleBento powered by gamescope.
+# Disabled by default; enable in TeleBento Settings -> System (or copy
+# /usr/share/telebento/telebento-wayland-session.desktop into /usr/share/wayland-sessions/).
+
+export XDG_CURRENT_DESKTOP="TeleBento"
+export XDG_SESSION_DESKTOP="telebento"
+export XDG_SESSION_TYPE="wayland"
+export QT_QPA_PLATFORM="wayland;xcb"
+
+BIN="${TELEBENTO_BIN:-}"
+if [ -z "$BIN" ]; then
+  if command -v telebento >/dev/null 2>&1; then
+    BIN="$(command -v telebento)"
+  elif [ -x /usr/bin/telebento ]; then
+    BIN="/usr/bin/telebento"
+  else
+    BIN="telebento"
+  fi
+fi
+
+EXTRA_ARGS=""
+HELP_OUT="$(gamescope --help 2>&1 || true)"
+case "$HELP_OUT" in
+  *--expose-wayland*)
+    EXTRA_ARGS="$EXTRA_ARGS --expose-wayland"
+    ;;
+esac
+case "$HELP_OUT" in
+  *--force-windows-fullscreen*)
+    EXTRA_ARGS="$EXTRA_ARGS --force-windows-fullscreen"
+    ;;
+esac
+
+# shellcheck disable=SC2086
+exec gamescope -f $EXTRA_ARGS -- "$BIN" --htpc-session "$@"
