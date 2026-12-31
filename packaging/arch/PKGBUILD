@@ -2,7 +2,7 @@
 
 _pkgname=telebento
 pkgname=${_pkgname}-git
-pkgver=1.6.5.r47.g0000000
+pkgver=1.7.0.r48.g0000000
 pkgrel=1
 pkgdesc="10-foot TV launcher built in Lazarus/FPC (Qt6) with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support"
 arch=('x86_64' 'aarch64')
@@ -23,6 +23,7 @@ optdepends=(
   'wtype: Virtual Keyboard text injection into browsers on Wayland (Sway/Hyprland)'
   'ydotool: Virtual Keyboard text injection on Wayland GNOME/KDE'
   'layer-shell-qt: native Wayland overlay positioning for Quick Menu & Virtual Keyboard over PWAs (Niri, Plasma, Hyprland, Sway)'
+  'gamescope: optional dedicated Wayland HTPC session (disabled by default; enable in Settings -> System)'
 )
 provides=("${_pkgname}")
 conflicts=("${_pkgname}" 'playontv' 'playontv-git')
@@ -51,7 +52,7 @@ build() {
   if [ -z "${_appver}" ] && [ -f version.inc ]; then
     _appver=$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" version.inc | head -n 1)
   fi
-  [ -z "${_appver}" ] && _appver="1.6.5"
+  [ -z "${_appver}" ] && _appver="1.7.0"
   printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/TeleBento';\n" "${_appver}" > version.inc
   mkdir -p "${srcdir}/lazconfig"
 
@@ -129,6 +130,13 @@ package() {
   cd "${srcdir}/${_pkgname}"
 
   install -Dm755 bin/TeleBento "${pkgdir}/usr/bin/${_pkgname}"
+  if [ -f packaging/linux/telebento-session ]; then
+    install -Dm755 packaging/linux/telebento-session "${pkgdir}/usr/bin/telebento-session"
+  fi
+  if [ -f packaging/linux/telebento-wayland-session.desktop ]; then
+    install -Dm644 packaging/linux/telebento-wayland-session.desktop \
+      "${pkgdir}/usr/share/${_pkgname}/telebento-wayland-session.desktop"
+  fi
 
   if [ -d assets ]; then
     find assets -type f -exec install -Dm644 {} "${pkgdir}/usr/share/${_pkgname}/{}" \;
