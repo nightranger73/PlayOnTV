@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=TeleBento (HTPC Session)
+Comment=Fullscreen 10-foot TV launcher Wayland session powered by gamescope
+Exec=/usr/bin/telebento-session
+TryExec=gamescope
+Type=Application
+DesktopNames=gamescope;TeleBento
