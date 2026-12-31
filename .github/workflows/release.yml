@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Release version (e.g. 1.6.5)'
+        description: 'Release version (e.g. 1.7.0)'
         required: false
-        default: '1.6.5'
+        default: '1.7.0'
 
 permissions:
   contents: read
@@ -30,7 +30,7 @@ jobs:
           if [[ "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF_NAME#v}"
           else
-            RAW_VER="${INPUT_VER:-1.6.5}"
+            RAW_VER="${INPUT_VER:-1.7.0}"
             VER="${RAW_VER#v}"
           fi
           if ! [[ "$VER" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
@@ -75,6 +75,12 @@ jobs:
           mkdir -p "$PKG_DIR/usr/share/icons/hicolor/scalable/apps"
 
           install -m 755 bin/TeleBento "$PKG_DIR/usr/bin/${APP_NAME}"
+          if [ -f packaging/linux/telebento-session ]; then
+            install -m 755 packaging/linux/telebento-session "$PKG_DIR/usr/bin/telebento-session"
+          fi
+          if [ -f packaging/linux/telebento-wayland-session.desktop ]; then
+            install -m 644 packaging/linux/telebento-wayland-session.desktop "$PKG_DIR/usr/share/${APP_NAME}/telebento-wayland-session.desktop"
+          fi
           if [ -d assets ]; then cp -r assets/* "$PKG_DIR/usr/share/${APP_NAME}/assets/"; fi
           if [ -d locales ]; then cp -r locales/* "$PKG_DIR/usr/share/${APP_NAME}/locales/"; fi
           if [ -f launcher_config.json ]; then install -m 644 launcher_config.json "$PKG_DIR/usr/share/${APP_NAME}/launcher_config.json"; fi
@@ -97,7 +103,7 @@ jobs:
           fi
 
           INSTALLED_SIZE="$(du -sk "$PKG_DIR" | awk '{print $1}')"
-          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/TeleBento\nReplaces: playontv\nConflicts: playontv\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6, mpv\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nMaintainer: TeleBento <noreply@github.com>\nDescription: 10-foot TV launcher with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
+          printf 'Package: %s\nVersion: %s\nSection: video\nPriority: optional\nArchitecture: amd64\nInstalled-Size: %s\nHomepage: https://github.com/nightranger73/TeleBento\nReplaces: playontv\nConflicts: playontv\nDepends: libqt5pas1, libqt5widgets5t64 | libqt5widgets5, libqt5gui5t64 | libqt5gui5, libqt5core5t64 | libqt5core5a, libx11-6, mpv\nRecommends: curl, librsvg2-bin, cec-utils, libxtst6, xdotool, wtype, ydotool, wireplumber | pulseaudio-utils | alsa-utils\nSuggests: gamescope\nMaintainer: TeleBento <noreply@github.com>\nDescription: 10-foot TV launcher with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support (Qt5)\n' "${APP_NAME}" "${VER}" "${INSTALLED_SIZE}" > "$PKG_DIR/DEBIAN/control"
 
           mkdir -p out
           dpkg-deb --build "$PKG_DIR" "out/TeleBento-${VER}-linux-amd64.deb"
