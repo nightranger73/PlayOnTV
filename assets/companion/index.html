@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<!-- TELEBENTO-COMPANION-PROTO:7 -->
+<!-- TELEBENTO-COMPANION-PROTO:8 -->
 <html lang="en">
 <head>
 <meta charset="UTF-8">
@@ -205,6 +205,20 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
           <button class="sm" data-nav="iptvProvider">Provider</button>
         </div>
       </div>
+      <div id="pwaMediaBar" class="hidden" style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border);">
+        <div id="pwaMediaTitle" class="muted" style="font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:6px;color:var(--acc);">Player Controls</div>
+        <div class="grid3" style="margin-bottom:6px;">
+          <button class="sm" data-media="seekBack">⏮ -10s</button>
+          <button class="sm primary" data-media="playPause">⏯ Play/Pause</button>
+          <button class="sm" data-media="seekForward">+10s ⏭</button>
+        </div>
+        <div class="grid4">
+          <button id="btnMediaSkip" class="sm ok" data-media="skipNext">Skip Intro</button>
+          <button class="sm" data-media="subtitles">CC</button>
+          <button class="sm" data-media="fullscreen">⛶ Full</button>
+          <button class="sm" data-media="mute">🔇 Mute</button>
+        </div>
+      </div>
     </div>
 
     <div class="card">
@@ -296,6 +310,19 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
           </select>
           <input id="fUaCustom" class="hidden" maxlength="256" style="margin-top:8px;" placeholder="Mozilla/5.0 ...">
         </div>
+        <div class="field" id="ctrlField">
+          <label id="lblCtrlProf">Site Control Profile</label>
+          <select id="fCtrlProf">
+            <option value="auto">Auto (Detect from URL)</option>
+            <option value="netflix">Netflix</option>
+            <option value="youtube">YouTube</option>
+            <option value="prime">Prime Video</option>
+            <option value="disney">Disney+</option>
+            <option value="twitch">Twitch</option>
+            <option value="plex">Plex / Jellyfin</option>
+            <option value="generic">Generic Video Player</option>
+          </select>
+        </div>
         <div class="field">
           <label id="lblAccent">Accent Color</label>
           <div id="accentSwatches" class="swatches"></div>
@@ -341,7 +368,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Back',dpadMenu:'Menu',
       sendUrlTitle:'Send URL to TV',sendUrlHelp:'Paste any website, YouTube link, or direct video stream (.m3u8 / .mp4) to open it fullscreen on the TV.',
       openOnTv:'Open on TV',saveAsTile:'+ Tile',urlOpened:'Opening on TV...',invalidUrl:'Enter a valid http(s):// or rtsp:// URL',
-      modeAuto:'Auto (Browser / MPV for video streams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Fullscreen)',modeMpv:'MPV Player (Direct / yt-dlp)'
+      modeAuto:'Auto (Browser / MPV for video streams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Fullscreen)',modeMpv:'MPV Player (Direct / yt-dlp)',
+      playerControls:'Player Controls',skipIntro:'Skip Intro',nextVideo:'Next',theaterMode:'Theater'
     },
     it: {
       passHelp:'Inserisci la password Companion mostrata sullo schermo della TV.',passPh:'Password',show:'Mostra',hide:'Nascondi',connect:'Connetti',logout:'Esci',
@@ -356,7 +384,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       dpadInfo:'Info',dpadGuide:'Guida',dpadBack:'Back',dpadMenu:'Menu',
       sendUrlTitle:'Invia Link alla TV',sendUrlHelp:'Incolla un sito web, un link YouTube o uno stream video (.m3u8 / .mp4) per aprirlo a schermo intero sulla TV.',
       openOnTv:'Apri sulla TV',saveAsTile:'+ Tile',urlOpened:'Apertura sulla TV...',invalidUrl:'Inserisci un URL valido (http(s):// o rtsp://)',
-      modeAuto:'Auto (Browser / MPV per stream video)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Schermo Intero)',modeMpv:'Player MPV (Diretto / yt-dlp)'
+      modeAuto:'Auto (Browser / MPV per stream video)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Schermo Intero)',modeMpv:'Player MPV (Diretto / yt-dlp)',
+      playerControls:'Controlli Player',skipIntro:'Salta Intro',nextVideo:'Avanti',theaterMode:'Teatro'
     },
     fr: {
       passHelp:'Entrez le mot de passe Compagnon affiché sur la TV.',passPh:'Mot de passe',show:'Afficher',hide:'Masquer',connect:'Connexion',logout:'Déconnexion',
@@ -371,7 +400,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Retour',dpadMenu:'Menu',
       sendUrlTitle:'Envoyer un lien à la TV',sendUrlHelp:'Collez un site web, un lien YouTube ou un flux vidéo (.m3u8 / .mp4) pour l\'ouvrir en plein écran sur la TV.',
       openOnTv:'Ouvrir sur la TV',saveAsTile:'+ Tuile',urlOpened:'Ouverture sur la TV...',invalidUrl:'Entrez une URL valide (http(s):// ou rtsp://)',
-      modeAuto:'Auto (Navigateur / MPV pour flux vidéo)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navigateur (PWA Plein écran)',modeMpv:'Lecteur MPV (Direct / yt-dlp)'
+      modeAuto:'Auto (Navigateur / MPV pour flux vidéo)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navigateur (PWA Plein écran)',modeMpv:'Lecteur MPV (Direct / yt-dlp)',
+      playerControls:'Contrôles Lecteur',skipIntro:'Passer Intro',nextVideo:'Suivant',theaterMode:'Théâtre'
     },
     de: {
       passHelp:'Geben Sie das auf dem TV-Bildschirm angezeigte Companion-Passwort ein.',passPh:'Passwort',show:'Zeigen',hide:'Verbergen',connect:'Verbinden',logout:'Abmelden',
@@ -386,7 +416,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       dpadInfo:'Info',dpadGuide:'Guide',dpadBack:'Zurück',dpadMenu:'Menü',
       sendUrlTitle:'URL an TV senden',sendUrlHelp:'Website, YouTube-Link oder Videostream (.m3u8 / .mp4) einfügen, um ihn im Vollbild auf dem TV zu öffnen.',
       openOnTv:'Auf TV öffnen',saveAsTile:'+ Kachel',urlOpened:'Wird auf TV geöffnet...',invalidUrl:'Gültige http(s)://- oder rtsp://-URL eingeben',
-      modeAuto:'Auto (Browser / MPV für Videostreams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Vollbild)',modeMpv:'MPV-Player (Direkt / yt-dlp)'
+      modeAuto:'Auto (Browser / MPV für Videostreams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Browser (PWA Vollbild)',modeMpv:'MPV-Player (Direkt / yt-dlp)',
+      playerControls:'Player-Steuerung',skipIntro:'Intro überspr.',nextVideo:'Weiter',theaterMode:'Kino'
     },
     es: {
       passHelp:'Introduce la contraseña Companion mostrada en la TV.',passPh:'Contraseña',show:'Ver',hide:'Ocultar',connect:'Conectar',logout:'Salir',
@@ -401,7 +432,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       dpadInfo:'Info',dpadGuide:'Guía',dpadBack:'Atrás',dpadMenu:'Menú',
       sendUrlTitle:'Enviar URL a la TV',sendUrlHelp:'Pega una web, enlace de YouTube o stream de vídeo (.m3u8 / .mp4) para abrirlo a pantalla completa en la TV.',
       openOnTv:'Abrir en TV',saveAsTile:'+ Tile',urlOpened:'Abriendo en la TV...',invalidUrl:'Introduce una URL válida (http(s):// o rtsp://)',
-      modeAuto:'Auto (Navegador / MPV para vídeo)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navegador (PWA Pantalla completa)',modeMpv:'Reproductor MPV (Directo / yt-dlp)'
+      modeAuto:'Auto (Navegador / MPV para vídeo)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navegador (PWA Pantalla completa)',modeMpv:'Reproductor MPV (Directo / yt-dlp)',
+      playerControls:'Controles Player',skipIntro:'Saltar Intro',nextVideo:'Siguiente',theaterMode:'Cine'
     },
     pt: {
       passHelp:'Introduza a palavra-passe Companion exibida na TV.',passPh:'Palavra-passe',show:'Mostrar',hide:'Ocultar',connect:'Ligar',logout:'Sair',
@@ -416,7 +448,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       dpadInfo:'Info',dpadGuide:'Guia',dpadBack:'Voltar',dpadMenu:'Menu',
       sendUrlTitle:'Enviar URL para a TV',sendUrlHelp:'Cole um site, link do YouTube ou stream de vídeo (.m3u8 / .mp4) para abrir em ecrã inteiro na TV.',
       openOnTv:'Abrir na TV',saveAsTile:'+ Bloco',urlOpened:'A abrir na TV...',invalidUrl:'Introduza um URL válido (http(s):// ou rtsp://)',
-      modeAuto:'Auto (Navegador / MPV para streams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navegador (PWA Ecrã inteiro)',modeMpv:'Leitor MPV (Direto / yt-dlp)'
+      modeAuto:'Auto (Navegador / MPV para streams)',modeSmartTv:'Smart TV 10-foot (YouTube TV)',modeBrowser:'Navegador (PWA Ecrã inteiro)',modeMpv:'Leitor MPV (Direto / yt-dlp)',
+      playerControls:'Controlos Player',skipIntro:'Saltar Intro',nextVideo:'Seguinte',theaterMode:'Teatro'
     }
   };
   var langCode = (navigator.language || 'en').slice(0,2).toLowerCase();
@@ -531,6 +564,17 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       $('statusDot').classList.remove('off');
       $('statusSub').textContent = data.activeApp ? ('Active: ' + data.activeApp) : ('TeleBento v' + (data.version || ''));
       if ($('liveTvBar')) $('liveTvBar').classList.toggle('hidden', !data.liveTvActive);
+      if ($('pwaMediaBar')) {
+        var prof = (!data.liveTvActive && data.activePwaProfile) ? String(data.activePwaProfile) : '';
+        $('pwaMediaBar').classList.toggle('hidden', !prof);
+        if (prof) {
+          var lbl = data.activePwaProfileLabel || '';
+          $('pwaMediaTitle').textContent = T.playerControls + (lbl ? (' · ' + lbl) : '');
+          if (prof === 'youtube' || prof === 'plex') $('btnMediaSkip').textContent = '⏭ ' + T.nextVideo;
+          else if (prof === 'twitch') $('btnMediaSkip').textContent = '▭ ' + T.theaterMode;
+          else $('btnMediaSkip').textContent = '⏭ ' + T.skipIntro;
+        }
+      }
       if (typeof data.volume === 'number') {
         $('volSlider').value = String(data.volume);
         $('volLbl').textContent = data.volume + '%';
@@ -689,6 +733,11 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       api('/api/nav', { action: btn.getAttribute('data-nav') }).then(function(){
         setTimeout(refreshState, 300);
       });
+    });
+  });
+  document.querySelectorAll('[data-media]').forEach(function(btn){
+    btn.addEventListener('click', function(){
+      api('/api/media', { action: btn.getAttribute('data-media') });
     });
   });
 
@@ -943,11 +992,13 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       $('fUaCustom').value = ua;
     }
     syncUaFieldVisibility();
+    $('fCtrlProf').value = (item && item.pwaControlProfile) ? String(item.pwaControlProfile) : 'auto';
     chosenAccent = (item && item.accentColor) ? item.accentColor : '#38bdf8';
     var isPwa = editingTileKind === 'pwa';
     $('urlField').classList.toggle('hidden', !isPwa);
     $('isoField').classList.toggle('hidden', !isPwa);
     $('uaField').classList.toggle('hidden', !isPwa);
+    $('ctrlField').classList.toggle('hidden', !isPwa);
     buildSwatches();
     $('tileForm').classList.remove('hidden');
     $('fTitle').focus();
@@ -968,7 +1019,8 @@ header{display:flex;align-items:center;justify-content:space-between;gap:10px;pa
       accentColor: chosenAccent,
       pwaUrl: editingTileKind === 'pwa' ? ($('fUrl').value || '').trim() : '',
       pwaIsolatedProfile: $('fIso').value === '1',
-      pwaUserAgent: editingTileKind === 'pwa' ? uaVal : ''
+      pwaUserAgent: editingTileKind === 'pwa' ? uaVal : '',
+      pwaControlProfile: editingTileKind === 'pwa' ? ($('fCtrlProf').value || 'auto') : 'auto'
     };
     api('/api/editor/tile', payload).then(function(r){
       if (r && r.ok) {
