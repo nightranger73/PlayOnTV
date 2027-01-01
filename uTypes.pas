@@ -90,6 +90,7 @@ type
     PwaBrowser: string;
     PwaIsolatedProfile: Boolean;
     PwaUserAgent: string;
+    PwaControlProfile: string; // 'auto', 'generic', 'netflix', 'youtube', 'prime', 'disney', 'twitch', 'plex'
     TileSize: string;
     CoverPath: string;
     IconPath: string;
@@ -227,6 +228,11 @@ function GetPwaUserAgentDisplayLabel(const Spec: string): string;
 function ApplySmartTvUrlTransform(const aUrl, aUaSpec: string): string;
 function IsDirectMediaUrl(const aUrl: string): Boolean;
 function DeriveTitleFromUrl(const aUrl: string): string;
+function NormalizePwaControlProfile(const Raw: string): string;
+function DetectPwaControlProfileFromUrl(const aUrl: string): string;
+function ResolveEffectivePwaControlProfile(const aProfileSpec, aUrl: string): string;
+function GetPwaControlProfileDisplayLabel(const aProfileSpec: string): string;
+function GetPwaControlProfileShortName(const aEffectiveProfile: string): string;
 
 implementation
 
@@ -1098,6 +1104,8 @@ begin
   Result.Add('pwaIsolatedProfile', Item.PwaIsolatedProfile);
   if Trim(Item.PwaUserAgent) <> '' then
     Result.Add('pwaUserAgent', SanitizePwaUserAgent(Item.PwaUserAgent));
+  if (Trim(Item.PwaControlProfile) <> '') and (LowerCase(Trim(Item.PwaControlProfile)) <> 'auto') then
+    Result.Add('pwaControlProfile', NormalizePwaControlProfile(Item.PwaControlProfile));
   Result.Add('tileSize', Item.TileSize);
   Result.Add('coverPath', Item.CoverPath);
   Result.Add('iconPath', Item.IconPath);
@@ -1137,6 +1145,7 @@ begin
   Result.PwaBrowser := Obj.Get('pwaBrowser', 'chromium');
   Result.PwaIsolatedProfile := Obj.Get('pwaIsolatedProfile', True);
   Result.PwaUserAgent := SanitizePwaUserAgent(Obj.Get('pwaUserAgent', ''));
+  Result.PwaControlProfile := NormalizePwaControlProfile(Obj.Get('pwaControlProfile', 'auto'));
   Result.TileSize := NormalizeTileSize(Obj.Get('tileSize', '1x1'));
   Result.CoverPath := Obj.Get('coverPath', '');
   Result.IconPath := Obj.Get('iconPath', '');
@@ -1182,6 +1191,7 @@ begin
   PwaBrowser := 'chromium';
   PwaIsolatedProfile := True;
   PwaUserAgent := '';
+  PwaControlProfile := 'auto';
   InputPolicy := ipSuspendInput;
   IsFavorite := False;
   LastLaunchedUnix := 0;
@@ -2168,6 +2178,84 @@ begin
   Result := Host;
   if (Length(Result) > 0) and (Result[1] in ['a'..'z']) then
     Result[1] := UpCase(Result[1]);
+end;
+
+function NormalizePwaControlProfile(const Raw: string): string;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(Raw));
+  if (S = 'generic') or (S = 'netflix') or (S = 'youtube') or (S = 'prime') or
+     (S = 'disney') or (S = 'twitch') or (S = 'plex') then
+    Result := S
+  else
+    Result := 'auto';
+end;
+
+function DetectPwaControlProfileFromUrl(const aUrl: string): string;
+var
+  LowU, Host: string;
+  P: Integer;
+begin
+  Result := 'generic';
+  LowU := LowerCase(Trim(aUrl));
+  if LowU = '' then Exit;
+  Host := LowU;
+  P := Pos('://', Host);
+  if P > 0 then Delete(Host, 1, P + 2);
+  P := Pos('/', Host);
+  if P > 0 then Host := Copy(Host, 1, P - 1);
+  P := Pos('?', Host);
+  if P > 0 then Host := Copy(Host, 1, P - 1);
+  P := Pos(':', Host);
+  if P > 0 then Host := Copy(Host, 1, P - 1);
+
+  if Pos('netflix.com', Host) > 0 then Exit('netflix');
+  if (Pos('youtube.com', Host) > 0) or (Host = 'youtu.be') then Exit('youtube');
+  if (Pos('primevideo.com', Host) > 0) or ((Pos('amazon.', Host) > 0) and (Pos('/video', LowU) > 0)) then Exit('prime');
+  if Pos('disneyplus.com', Host) > 0 then Exit('disney');
+  if Pos('twitch.tv', Host) > 0 then Exit('twitch');
+  if (Pos('plex.tv', Host) > 0) or (Pos('jellyfin', LowU) > 0) then Exit('plex');
+end;
+
+function ResolveEffectivePwaControlProfile(const aProfileSpec, aUrl: string): string;
+var
+  Norm: string;
+begin
+  Norm := NormalizePwaControlProfile(aProfileSpec);
+  if Norm = 'auto' then
+    Result := DetectPwaControlProfileFromUrl(aUrl)
+  else
+    Result := Norm;
+end;
+
+function GetPwaControlProfileDisplayLabel(const aProfileSpec: string): string;
+var
+  Norm: string;
+begin
+  Norm := NormalizePwaControlProfile(aProfileSpec);
+  if Norm = 'generic' then Result := I18n.T('editor.pwaCtrlGeneric')
+  else if Norm = 'netflix' then Result := 'Netflix'
+  else if Norm = 'youtube' then Result := 'YouTube'
+  else if Norm = 'prime' then Result := 'Prime Video'
+  else if Norm = 'disney' then Result := 'Disney+'
+  else if Norm = 'twitch' then Result := 'Twitch'
+  else if Norm = 'plex' then Result := 'Plex / Jellyfin'
+  else Result := I18n.T('editor.pwaCtrlAuto');
+end;
+
+function GetPwaControlProfileShortName(const aEffectiveProfile: string): string;
+var
+  S: string;
+begin
+  S := LowerCase(Trim(aEffectiveProfile));
+  if S = 'netflix' then Result := 'Netflix'
+  else if S = 'youtube' then Result := 'YouTube'
+  else if S = 'prime' then Result := 'Prime Video'
+  else if S = 'disney' then Result := 'Disney+'
+  else if S = 'twitch' then Result := 'Twitch'
+  else if S = 'plex' then Result := 'Plex'
+  else Result := 'Player';
 end;
 
 initialization
