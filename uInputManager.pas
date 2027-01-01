@@ -35,6 +35,16 @@ type
     naCecTvStandby, naCecTvPowerOn
   );
 
+  TPwaMediaAction = (
+    pmaPlayPause,
+    pmaSeekBack,
+    pmaSeekForward,
+    pmaSkipNext,
+    pmaSubtitles,
+    pmaFullscreen,
+    pmaMute
+  );
+
   TOnNavActionEvent = procedure(Sender: TObject; aAction: TNavAction) of object;
   TOnDeviceChangedEvent = procedure(Sender: TObject; NewMode: TInputDeviceMode) of object;
   TOnFocusGuardEvent = procedure(Sender: TObject; IsSuspended: Boolean) of object;
@@ -71,6 +81,15 @@ type
     FEmuMouseRightDown: Boolean;
     FEmuKeysDown: DWord;
     FEmuWaitReleaseMask: DWord;
+    FActiveSiteProfile: string;
+    FEmuYWasDown: Boolean;
+    FEmuYHoldTick: QWord;
+    FEmuYHoldFired: Boolean;
+    FEmuXWasDown: Boolean;
+    FEmuXHoldTick: QWord;
+    FEmuXHoldFired: Boolean;
+    FEmuPrevLB: Boolean;
+    FEmuPrevRB: Boolean;
     // Built-in TV Remote (HDMI-CEC + IR/USB) -> Mouse & Scroll emulation state
     FRemoteMouseEnabled: Boolean;
     FRemoteMoveDirX: LongInt;
@@ -170,6 +189,7 @@ type
     constructor Create(AOwnerForm: TForm);
     destructor Destroy; override;
     procedure SetExternalAppRunning(ARunning: Boolean; AIsPWA: Boolean = False);
+    procedure SetActiveSiteProfile(const AProfile: string);
     procedure SetInternalPlayerActive(AActive: Boolean);
     procedure PausePolling(APause: Boolean);
     procedure HandleFormKeyDown(var Key: Word; Shift: TShiftState);
@@ -177,6 +197,8 @@ type
     procedure InjectMouseButton(IsRight, IsDown: Boolean);
     procedure InjectMouseWheel(DeltaSteps: LongInt);
     procedure InjectVirtualKey(KeySlot: Integer; IsDown: Boolean);
+    procedure InjectAsciiKey(ACh: Char; AShift: Boolean = False; AAlt: Boolean = False);
+    function TriggerSiteMediaAction(AAction: TPwaMediaAction): Boolean;
     function InjectCloseActiveWindowCombo(APreferBrowserTabClose: Boolean): Boolean;
     function HasWaylandNativeVirtualInput: Boolean;
     property ActiveMode: TInputDeviceMode read FActiveMode;
@@ -296,7 +318,10 @@ const
   WIN_VK_BROWSER_HOME = $AC;
   WIN_VK_VOLUME_DOWN = $AE;
   WIN_VK_VOLUME_UP = $AF;
+  WIN_VK_MEDIA_NEXT_TRACK = $B0;
+  WIN_VK_MEDIA_PREV_TRACK = $B1;
   WIN_VK_MEDIA_STOP = $B2;
+  WIN_VK_MEDIA_PLAY_PAUSE = $B3;
   WIN_WH_KEYBOARD_LL = 13;
   WIN_LLKHF_INJECTED = $00000010;
   WIN_WM_KEYDOWN = $0100;
@@ -498,6 +523,12 @@ begin
       end;
     VK_F2, VK_APPS: HandleRemoteClick(True);
     VK_F3, VK_F4:   FPendingRemoteAction := naVirtualKeyboard;
+    WIN_VK_MEDIA_PLAY_PAUSE:
+      TriggerSiteMediaAction(pmaPlayPause);
+    WIN_VK_MEDIA_PREV_TRACK:
+      TriggerSiteMediaAction(pmaSeekBack);
+    WIN_VK_MEDIA_NEXT_TRACK:
+      TriggerSiteMediaAction(pmaSkipNext);
     WIN_VK_BROWSER_HOME:
       FPendingRemoteAction := naHomeButton;
     VK_F1, WIN_VK_MEDIA_STOP:
@@ -612,8 +643,18 @@ const
   KEY_ESC        = 1;
   KEY_BACKSPACE  = 14;
   KEY_W          = 17;
+  KEY_T          = 20;
   KEY_ENTER      = 28;
   KEY_LEFTCTRL   = 29;
+  KEY_S          = 31;
+  KEY_F          = 33;
+  KEY_J          = 36;
+  KEY_K          = 37;
+  KEY_L          = 38;
+  KEY_LEFTSHIFT  = 42;
+  KEY_C          = 46;
+  KEY_N          = 49;
+  KEY_M          = 50;
   KEY_LEFTALT    = 56;
   KEY_SPACE      = 57;
   KEY_F1         = 59;
@@ -630,17 +671,26 @@ const
   KEY_RIGHT      = 106;
   KEY_DOWN       = 108;
   KEY_PAGEDOWN   = 109;
+  KEY_MUTE       = 113;
   KEY_VOLUMEDOWN = 114;
   KEY_VOLUMEUP   = 115;
+  KEY_PAUSE      = 119;
   KEY_COMPOSE    = 127;
   KEY_STOP       = 128;
   KEY_MENU       = 139;
   KEY_BACK       = 158;
+  KEY_NEXTSONG   = 163;
+  KEY_PLAYPAUSE  = 164;
+  KEY_PREVIOUSSONG = 165;
+  KEY_REWIND     = 168;
   KEY_HOMEPAGE   = 172;
   KEY_EXIT       = 174;
+  KEY_PLAY       = 207;
+  KEY_FASTFORWARD = 208;
   KEY_OK         = 352;
   KEY_SELECT     = 353;
   KEY_INFO       = 358;
+  KEY_SUBTITLE   = 370;
   KEY_RED        = 398;
   KEY_GREEN      = 399;
   KEY_YELLOW     = 400;
@@ -659,6 +709,7 @@ const
   XK_Escape               = $FF1B;
   XK_space                = $0020;
   XK_w                    = $0077;
+  XK_Shift_L              = $FFE1;
   XK_Control_L            = $FFE3;
   XK_Alt_L                = $FFE9;
   XK_Left                 = $FF51;
@@ -751,12 +802,13 @@ end;
 
 procedure TInputManager.EnsureLinuxVirtualInput;
 const
-  KEY_CODES: array[0..17] of cuint16 = (
+  KEY_CODES: array[0..27] of cuint16 = (
     BTN_LEFT, BTN_RIGHT,
     KEY_UP, KEY_DOWN, KEY_LEFT, KEY_RIGHT,
     KEY_ENTER, KEY_ESC, KEY_PAGEUP, KEY_PAGEDOWN,
     KEY_VOLUMEDOWN, KEY_VOLUMEUP, KEY_BACKSPACE, KEY_SPACE,
-    KEY_W, KEY_LEFTCTRL, KEY_LEFTALT, KEY_F4
+    KEY_W, KEY_LEFTCTRL, KEY_LEFTALT, KEY_F4,
+    KEY_LEFTSHIFT, KEY_C, KEY_F, KEY_J, KEY_K, KEY_L, KEY_M, KEY_N, KEY_S, KEY_T
   );
 var
   PreferWayland: Boolean;
@@ -1146,6 +1198,18 @@ begin
             if Ev.value = 1 then HandleRemoteEscape;
           KEY_VOLUMEUP:    HandleRemoteVolume(True);
           KEY_VOLUMEDOWN:  HandleRemoteVolume(False);
+          KEY_PLAYPAUSE, KEY_PLAY, KEY_PAUSE:
+            if Ev.value = 1 then TriggerSiteMediaAction(pmaPlayPause);
+          KEY_REWIND, KEY_PREVIOUSSONG:
+            if Ev.value = 1 then TriggerSiteMediaAction(pmaSeekBack);
+          KEY_FASTFORWARD:
+            if Ev.value = 1 then TriggerSiteMediaAction(pmaSeekForward);
+          KEY_NEXTSONG:
+            if Ev.value = 1 then TriggerSiteMediaAction(pmaSkipNext);
+          KEY_SUBTITLE:
+            if Ev.value = 1 then TriggerSiteMediaAction(pmaSubtitles);
+          KEY_MUTE:
+            if Ev.value = 1 then TriggerSiteMediaAction(pmaMute);
           KEY_YELLOW, KEY_GREEN, KEY_INFO, KEY_MENU, KEY_F3, KEY_F4:
             if Ev.value = 1 then FPendingRemoteAction := naVirtualKeyboard;
           KEY_HOMEPAGE:
@@ -1470,6 +1534,169 @@ begin
 end;
 {$ENDIF}
 
+procedure TInputManager.InjectAsciiKey(ACh: Char; AShift: Boolean = False; AAlt: Boolean = False);
+{$IFDEF WINDOWS}
+var
+  Inputs: array[0..5] of TWinEmuInput;
+  Cnt: Integer;
+  KeyVK: WORD;
+begin
+  KeyVK := Ord(UpCase(ACh));
+  if (KeyVK < Ord('A')) or (KeyVK > Ord('Z')) then Exit;
+  FillChar(Inputs, SizeOf(Inputs), 0);
+  Cnt := 0;
+  if AShift then
+  begin
+    Inputs[Cnt].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[Cnt].ki.wVk := VK_SHIFT;
+    Inc(Cnt);
+  end;
+  if AAlt then
+  begin
+    Inputs[Cnt].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[Cnt].ki.wVk := VK_MENU;
+    Inc(Cnt);
+  end;
+  Inputs[Cnt].dwType := WIN_INPUT_KEYBOARD;
+  Inputs[Cnt].ki.wVk := KeyVK;
+  Inc(Cnt);
+  Inputs[Cnt].dwType := WIN_INPUT_KEYBOARD;
+  Inputs[Cnt].ki.wVk := KeyVK;
+  Inputs[Cnt].ki.dwFlags := WIN_KEYEVENTF_KEYUP;
+  Inc(Cnt);
+  if AAlt then
+  begin
+    Inputs[Cnt].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[Cnt].ki.wVk := VK_MENU;
+    Inputs[Cnt].ki.dwFlags := WIN_KEYEVENTF_KEYUP;
+    Inc(Cnt);
+  end;
+  if AShift then
+  begin
+    Inputs[Cnt].dwType := WIN_INPUT_KEYBOARD;
+    Inputs[Cnt].ki.wVk := VK_SHIFT;
+    Inputs[Cnt].ki.dwFlags := WIN_KEYEVENTF_KEYUP;
+    Inc(Cnt);
+  end;
+  WinSendEmuInput(Cnt, @Inputs[0], SizeOf(TWinEmuInput));
+end;
+{$ELSE}
+var
+  LowCh: Char;
+  KeySym: culong;
+  ShiftKC, AltKC, KeyKC: Byte;
+  UCode: cuint16;
+begin
+  LowCh := LowerCase(ACh);
+  if (LowCh < 'a') or (LowCh > 'z') then Exit;
+  EnsureLinuxVirtualInput;
+  if FXTestReady then
+  begin
+    KeySym := culong(Ord(LowCh));
+    KeyKC := GXKeysymToKeycode(FXDisplay, KeySym);
+    if KeyKC = 0 then Exit;
+    ShiftKC := GXKeysymToKeycode(FXDisplay, XK_Shift_L);
+    AltKC := GXKeysymToKeycode(FXDisplay, XK_Alt_L);
+    if AShift and (ShiftKC <> 0) then GXTestFakeKey(FXDisplay, cuint(ShiftKC), 1, 0);
+    if AAlt and (AltKC <> 0) then GXTestFakeKey(FXDisplay, cuint(AltKC), 1, 0);
+    GXTestFakeKey(FXDisplay, cuint(KeyKC), 1, 0);
+    GXTestFakeKey(FXDisplay, cuint(KeyKC), 0, 0);
+    if AAlt and (AltKC <> 0) then GXTestFakeKey(FXDisplay, cuint(AltKC), 0, 0);
+    if AShift and (ShiftKC <> 0) then GXTestFakeKey(FXDisplay, cuint(ShiftKC), 0, 0);
+    GXFlush(FXDisplay);
+  end
+  else if FUInputFD >= 0 then
+  begin
+    UCode := 0;
+    case LowCh of
+      'c': UCode := KEY_C;
+      'f': UCode := KEY_F;
+      'j': UCode := KEY_J;
+      'k': UCode := KEY_K;
+      'l': UCode := KEY_L;
+      'm': UCode := KEY_M;
+      'n': UCode := KEY_N;
+      's': UCode := KEY_S;
+      't': UCode := KEY_T;
+      'w': UCode := KEY_W;
+    end;
+    if UCode = 0 then Exit;
+    if AShift then EmitUInputEvent(EV_KEY, KEY_LEFTSHIFT, 1);
+    if AAlt then EmitUInputEvent(EV_KEY, KEY_LEFTALT, 1);
+    EmitUInputEvent(EV_KEY, UCode, 1);
+    EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+    EmitUInputEvent(EV_KEY, UCode, 0);
+    if AAlt then EmitUInputEvent(EV_KEY, KEY_LEFTALT, 0);
+    if AShift then EmitUInputEvent(EV_KEY, KEY_LEFTSHIFT, 0);
+    EmitUInputEvent(EV_SYN, SYN_REPORT, 0);
+  end;
+end;
+{$ENDIF}
+
+function TInputManager.TriggerSiteMediaAction(AAction: TPwaMediaAction): Boolean;
+var
+  Prof: string;
+begin
+  Result := True;
+  Prof := LowerCase(Trim(FActiveSiteProfile));
+  if Prof = '' then Prof := 'generic';
+
+  case AAction of
+    pmaPlayPause:
+      begin
+        if Prof = 'youtube' then
+          InjectAsciiKey('k')
+        else
+        begin
+          InjectVirtualKey(11, True);
+          InjectVirtualKey(11, False);
+        end;
+      end;
+    pmaSeekBack:
+      begin
+        if Prof = 'youtube' then
+          InjectAsciiKey('j')
+        else
+        begin
+          InjectVirtualKey(2, True);
+          InjectVirtualKey(2, False);
+        end;
+      end;
+    pmaSeekForward:
+      begin
+        if Prof = 'youtube' then
+          InjectAsciiKey('l')
+        else
+        begin
+          InjectVirtualKey(3, True);
+          InjectVirtualKey(3, False);
+        end;
+      end;
+    pmaSkipNext:
+      begin
+        if (Prof = 'youtube') or (Prof = 'plex') then
+          InjectAsciiKey('n', True, False)
+        else if Prof = 'twitch' then
+          InjectAsciiKey('t', False, True)
+        else
+          InjectAsciiKey('s'); // Netflix / Prime / Disney+ Skip Intro
+      end;
+    pmaSubtitles:
+      begin
+        if Prof = 'plex' then
+          InjectAsciiKey('l')
+        else
+          InjectAsciiKey('c');
+      end;
+    pmaFullscreen:
+      InjectAsciiKey('f');
+    pmaMute:
+      InjectAsciiKey('m');
+  else
+    Result := False;
+  end;
+end;
+
 function TInputManager.InjectCloseActiveWindowCombo(APreferBrowserTabClose: Boolean): Boolean;
 {$IFDEF WINDOWS}
 var
@@ -1736,28 +1963,95 @@ begin
   end;
   if RX = 0 then ;
 
-  // 3. A -> Left Mouse Button, Y -> Right Mouse Button (true hold/drag support)
+  // 3. A -> Left Mouse Button, Y -> Right Mouse Button (or Play/Pause tap + Skip/Next hold on streaming profiles)
   if BtnA <> FEmuMouseLeftDown then
   begin
     FEmuMouseLeftDown := BtnA;
     InjectMouseButton(False, BtnA);
   end;
-  if BtnY <> FEmuMouseRightDown then
+
+  if (FActiveSiteProfile <> '') and (FActiveSiteProfile <> 'generic') then
   begin
-    FEmuMouseRightDown := BtnY;
-    InjectMouseButton(True, BtnY);
+    // Streaming site smart profile:
+    //   Y tap = Play/Pause, Y hold (450ms) = Skip Intro / Next Video / Theater
+    if BtnY then
+    begin
+      if not FEmuYWasDown then
+      begin
+        FEmuYWasDown := True;
+        FEmuYHoldTick := NowTick;
+        FEmuYHoldFired := False;
+      end
+      else if (not FEmuYHoldFired) and (NowTick - FEmuYHoldTick >= 450) then
+      begin
+        FEmuYHoldFired := True;
+        TriggerSiteMediaAction(pmaSkipNext);
+      end;
+    end
+    else if FEmuYWasDown then
+    begin
+      FEmuYWasDown := False;
+      if not FEmuYHoldFired then
+        TriggerSiteMediaAction(pmaPlayPause);
+      FEmuYHoldFired := False;
+    end;
+
+    //   X tap = Enter (preserves YouTube TV 10-foot & D-Pad confirm), X hold (450ms) = Fullscreen
+    if BtnX then
+    begin
+      if not FEmuXWasDown then
+      begin
+        FEmuXWasDown := True;
+        FEmuXHoldTick := NowTick;
+        FEmuXHoldFired := False;
+      end
+      else if (not FEmuXHoldFired) and (NowTick - FEmuXHoldTick >= 450) then
+      begin
+        FEmuXHoldFired := True;
+        TriggerSiteMediaAction(pmaFullscreen);
+      end;
+    end
+    else if FEmuXWasDown then
+    begin
+      FEmuXWasDown := False;
+      if not FEmuXHoldFired then
+      begin
+        InjectVirtualKey(4, True);
+        InjectVirtualKey(4, False);
+      end;
+      FEmuXHoldFired := False;
+    end;
+
+    //   LB / RB = Seek Back (-10s) / Seek Forward (+10s)
+    if BtnLB and (not FEmuPrevLB) then
+      TriggerSiteMediaAction(pmaSeekBack);
+    FEmuPrevLB := BtnLB;
+    if BtnRB and (not FEmuPrevRB) then
+      TriggerSiteMediaAction(pmaSeekForward);
+    FEmuPrevRB := BtnRB;
+  end
+  else
+  begin
+    if BtnY <> FEmuMouseRightDown then
+    begin
+      FEmuMouseRightDown := BtnY;
+      InjectMouseButton(True, BtnY);
+    end;
   end;
 
-  // 4. D-Pad -> Arrow Keys, X -> Enter, B -> Escape, LB/RB -> Page Up / Page Down
+  // 4. D-Pad -> Arrow Keys, B -> Escape; on generic sites X -> Enter, LB/RB -> Page Up / Page Down
   TargetKeys := 0;
   if DUp then TargetKeys := TargetKeys or (DWord(1) shl 0);
   if DDown then TargetKeys := TargetKeys or (DWord(1) shl 1);
   if DLeft then TargetKeys := TargetKeys or (DWord(1) shl 2);
   if DRight then TargetKeys := TargetKeys or (DWord(1) shl 3);
-  if BtnX then TargetKeys := TargetKeys or (DWord(1) shl 4);
   if BtnB then TargetKeys := TargetKeys or (DWord(1) shl 5);
-  if BtnLB then TargetKeys := TargetKeys or (DWord(1) shl 6);
-  if BtnRB then TargetKeys := TargetKeys or (DWord(1) shl 7);
+  if (FActiveSiteProfile = '') or (FActiveSiteProfile = 'generic') then
+  begin
+    if BtnX then TargetKeys := TargetKeys or (DWord(1) shl 4);
+    if BtnLB then TargetKeys := TargetKeys or (DWord(1) shl 6);
+    if BtnRB then TargetKeys := TargetKeys or (DWord(1) shl 7);
+  end;
 
   if TargetKeys <> FEmuKeysDown then
   begin
@@ -1820,6 +2114,15 @@ begin
   FEmuMouseRightDown := False;
   FEmuKeysDown := 0;
   FEmuWaitReleaseMask := 0;
+  FActiveSiteProfile := 'generic';
+  FEmuYWasDown := False;
+  FEmuYHoldTick := 0;
+  FEmuYHoldFired := False;
+  FEmuXWasDown := False;
+  FEmuXHoldTick := 0;
+  FEmuXHoldFired := False;
+  FEmuPrevLB := False;
+  FEmuPrevRB := False;
   FRemoteMouseEnabled := True;
   FRemoteMoveDirX := 0;
   FRemoteMoveDirY := 0;
@@ -2106,6 +2409,36 @@ begin
             SetActiveMode(idmRemote);
             HandleRemoteEscape;
           end
+          else if (KeyName = 'play') or (KeyName = 'pause') then
+          begin
+            SetActiveMode(idmRemote);
+            TriggerSiteMediaAction(pmaPlayPause);
+          end
+          else if KeyName = 'rewind' then
+          begin
+            SetActiveMode(idmRemote);
+            TriggerSiteMediaAction(pmaSeekBack);
+          end
+          else if (KeyName = 'fast forward') or (KeyName = 'forward') then
+          begin
+            SetActiveMode(idmRemote);
+            TriggerSiteMediaAction(pmaSeekForward);
+          end
+          else if (KeyName = 'skip') or (KeyName = 'next') then
+          begin
+            SetActiveMode(idmRemote);
+            TriggerSiteMediaAction(pmaSkipNext);
+          end
+          else if KeyName = 'mute' then
+          begin
+            SetActiveMode(idmRemote);
+            TriggerSiteMediaAction(pmaMute);
+          end
+          else if (KeyName = 'subtitle') and (FActiveSiteProfile <> '') and (FActiveSiteProfile <> 'generic') then
+          begin
+            SetActiveMode(idmRemote);
+            TriggerSiteMediaAction(pmaSubtitles);
+          end
           else if (KeyName = 'home') or (KeyName = 'root menu') then
             lAction := naHomeButton
           else if (KeyName = 'exit') or (KeyName = 'stop') or
@@ -2329,6 +2662,16 @@ begin
   end;
   FExternalAppRunning := ARunning;
   FExternalAppIsPWA := ARunning and AIsPWA;
+  if not FExternalAppIsPWA then
+    FActiveSiteProfile := 'generic';
+  FEmuYWasDown := False;
+  FEmuYHoldTick := 0;
+  FEmuYHoldFired := False;
+  FEmuXWasDown := False;
+  FEmuXHoldTick := 0;
+  FEmuXHoldFired := False;
+  FEmuPrevLB := False;
+  FEmuPrevRB := False;
   FKillComboTick := 0;
   FStartTapTick := 0;
   FStartTapArmed := False;
@@ -2362,6 +2705,15 @@ begin
   else
     FEmuWaitReleaseMask := 0;
   UpdateSuspensionState;
+end;
+
+procedure TInputManager.SetActiveSiteProfile(const AProfile: string);
+var
+  Clean: string;
+begin
+  Clean := LowerCase(Trim(AProfile));
+  if Clean = '' then Clean := 'generic';
+  FActiveSiteProfile := Clean;
 end;
 
 procedure TInputManager.SetInternalPlayerActive(AActive: Boolean);
