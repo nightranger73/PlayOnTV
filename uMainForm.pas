@@ -96,6 +96,7 @@ type
     FRunningItemId: string;
     FRunningItemTitle: string;
     FRunningItemIsPWA: Boolean;
+    FRunningSiteProfile: string;
     FPwaPicDirty: Boolean;
     FPendingMinimize: Boolean;
     FLaunchingTitle: string;
@@ -1039,6 +1040,7 @@ begin
   FRunningItemId := '';
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
+  FRunningSiteProfile := '';
   FPwaPicDirty := False;
   FVirtualKeyboardOpen := False;
   FVirtKbLaunchQueued := False;
@@ -2333,6 +2335,7 @@ begin
         FRunningItemId := '';
         FRunningItemTitle := '';
         FRunningItemIsPWA := False;
+        FRunningSiteProfile := '';
         FInputMgr.SetExternalAppRunning(False, False);
         ResetDisplayColorProfile;
         RestoreLauncherToForeground;
@@ -3062,6 +3065,10 @@ begin
   FRunningItemId := Item.ID;
   FRunningItemTitle := Item.Title;
   FRunningItemIsPWA := (Item.InputPolicy = ipPWA);
+  if Item.Kind = likPWA then
+    FRunningSiteProfile := ResolveEffectivePwaControlProfile(Item.PwaControlProfile, Item.PwaURL)
+  else
+    FRunningSiteProfile := '';
   FPwaPicDirty := False;
   if (Item.Kind = likPWA) and
      ((Item.PicBrightness <> 0) or (Item.PicContrast <> 0) or (Abs(Item.PicColorTemp - 6500) >= 50)) then
@@ -3082,6 +3089,10 @@ begin
   Application.ProcessMessages;
 
   FInputMgr.SetExternalAppRunning(True, Item.InputPolicy = ipPWA);
+  if Item.Kind = likPWA then
+    FInputMgr.SetActiveSiteProfile(FRunningSiteProfile)
+  else
+    FInputMgr.SetActiveSiteProfile('generic');
   {$IFNDEF WINDOWS}
   if IsWaylandSession and (Item.InputPolicy = ipPWA) and
      (not FWaylandUinputWarned) and (not FInputMgr.HasWaylandNativeVirtualInput) then
@@ -3348,6 +3359,7 @@ begin
   FRunningItemId := '';
   FRunningItemTitle := '';
   FRunningItemIsPWA := False;
+  FRunningSiteProfile := '';
   FPwaPicDirty := False;
   ResetDisplayColorProfile;
   FPendingMinimize := False;
@@ -3875,6 +3887,16 @@ begin
     Root.Add('ok', True);
     Root.Add('version', APP_VERSION);
     Root.Add('liveTvActive', FLiveTvActive);
+    if (not FLiveTvActive) and ExtRunning and (FRunningSiteProfile <> '') then
+    begin
+      Root.Add('activePwaProfile', FRunningSiteProfile);
+      Root.Add('activePwaProfileLabel', GetPwaControlProfileShortName(FRunningSiteProfile));
+    end
+    else
+    begin
+      Root.Add('activePwaProfile', '');
+      Root.Add('activePwaProfileLabel', '');
+    end;
     if FLiveTvActive then
       Root.Add('activeApp', I18n.T('iptv.title'))
     else if ExtRunning then
@@ -3903,6 +3925,7 @@ begin
         ItemObj.Add('pwaUrl', It.PwaURL);
         ItemObj.Add('pwaIsolatedProfile', It.PwaIsolatedProfile);
         ItemObj.Add('pwaUserAgent', It.PwaUserAgent);
+        ItemObj.Add('pwaControlProfile', NormalizePwaControlProfile(It.PwaControlProfile));
         ItemObj.Add('tileSize', It.TileSize);
         ItemObj.Add('accentColor', It.AccentColorHex);
         ItemsArr.Add(ItemObj);
@@ -4209,6 +4232,17 @@ begin
         if ModalActive then Exit;
         OpenSentUrlOnTV(Cmd.TextVal, Cmd.StrVal1);
       end;
+    ccMediaAction:
+      begin
+        if FLiveTvActive then Exit;
+        if Cmd.StrVal1 = 'playPause' then FInputMgr.TriggerSiteMediaAction(pmaPlayPause)
+        else if Cmd.StrVal1 = 'seekBack' then FInputMgr.TriggerSiteMediaAction(pmaSeekBack)
+        else if Cmd.StrVal1 = 'seekForward' then FInputMgr.TriggerSiteMediaAction(pmaSeekForward)
+        else if Cmd.StrVal1 = 'skipNext' then FInputMgr.TriggerSiteMediaAction(pmaSkipNext)
+        else if Cmd.StrVal1 = 'subtitles' then FInputMgr.TriggerSiteMediaAction(pmaSubtitles)
+        else if Cmd.StrVal1 = 'fullscreen' then FInputMgr.TriggerSiteMediaAction(pmaFullscreen)
+        else if Cmd.StrVal1 = 'mute' then FInputMgr.TriggerSiteMediaAction(pmaMute);
+      end;
     ccEditorTileSave:
       begin
         // Never mutate FConfig while a modal dialog (Settings/ConfigDialog) holds live pointers into it
@@ -4228,6 +4262,7 @@ begin
           It.PwaBrowser := '';
           It.PwaIsolatedProfile := Cmd.BoolVal;
           It.PwaUserAgent := SanitizePwaUserAgent(Cmd.StrVal6);
+          It.PwaControlProfile := NormalizePwaControlProfile(Cmd.StrVal7);
           It.TileSize := NormalizeTileSize(Cmd.StrVal4);
           It.AccentColorHex := SanitizeAccentHex(Cmd.StrVal5);
           FConfig.Tabs[Cmd.IntVal1].AddItem(It);
@@ -4253,6 +4288,7 @@ begin
             if NormUrl <> '' then It.PwaURL := NormUrl;
             It.PwaIsolatedProfile := Cmd.BoolVal;
             It.PwaUserAgent := SanitizePwaUserAgent(Cmd.StrVal6);
+            It.PwaControlProfile := NormalizePwaControlProfile(Cmd.StrVal7);
           end;
           It.InvalidateCachedIcon;
         end;
