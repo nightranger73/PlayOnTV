@@ -1,5 +1,5 @@
 %global debug_package %{nil}
-%{!?pkg_version: %define pkg_version 1.7.0}
+%{!?pkg_version: %define pkg_version 1.7.2}
 
 Name:           telebento
 Version:        %{pkg_version}
@@ -91,6 +91,9 @@ fi
 %license LICENSE.txt
 
 %changelog
+* Tue Dec 29 2026 TeleBento Maintainers <telebento@users.noreply.github.com> - 1.7.2-1
+- TeleBento 1.7.2: Per-site Smart Control Profiles (Auto-detected or per-tile for Netflix, YouTube, Prime Video, Disney+, Twitch, Plex/Jellyfin) with automatic Web Companion Player Controls bar and native shortcut bindings for Gamepad, Linux IR, HDMI-CEC, and Windows media remotes
+
 * Tue Dec 29 2026 TeleBento Maintainers <telebento@users.noreply.github.com> - 1.7.0-1
 - TeleBento 1.7.0: Configurable Home button hand-off (Close active app or Return to launcher keeping app open) for HDMI-CEC/IR/Windows remotes, reduced desktop flash on app exit, and optional Linux Wayland HTPC session powered by gamescope (disabled by default, toggleable in Settings -> System)
 
