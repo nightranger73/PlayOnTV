@@ -115,7 +115,7 @@ type
     FFolderIconIdx: Integer;
     FAppTitle, FAppCmd, FAppArgs, FAppIcon: string;
     FAppPolicyIdx: Integer;
-    FUrlTitle, FPwaURL, FUrlIcon, FPwaUserAgent: string;
+    FUrlTitle, FPwaURL, FUrlIcon, FPwaUserAgent, FPwaControlProfile: string;
     FPwaIsolatedProfile: Boolean;
     FUrlPolicyIdx: Integer;
     FSubTitle: string;
@@ -133,6 +133,7 @@ type
     procedure HandleNav(Sender: TObject; aAction: TNavAction);
     procedure CycleEditorTileSize(Delta: Integer);
     procedure CyclePwaUserAgent(Delta: Integer);
+    procedure CyclePwaControlProfile(Delta: Integer);
     procedure CycleLiveTvProvider(Delta: Integer);
     procedure CycleLiveTvCountry(Delta: Integer);
     procedure BrowseLiveTvCustomFile;
@@ -619,6 +620,7 @@ begin
   FUrlPolicyIdx := 0;
   FPwaIsolatedProfile := True;
   FPwaUserAgent := '';
+  FPwaControlProfile := 'auto';
   FPwaURL := 'https://';
   FLiveTvTitle := I18n.T('iptv.title');
   FLiveTvProvider := '';
@@ -674,7 +676,7 @@ function TItemEditor10FootForm.GetLastFieldRow: Integer;
 begin
   case FTabIndex of
     0: Result := 7;
-    1: Result := 9;
+    1: Result := 10;
     2: Result := 3;
     else Result := 5; // Live TV: Name, Provider, Country/CustomM3U, Tile Size, Cover, Icon
   end;
@@ -704,6 +706,28 @@ begin
     end;
   Idx := (Idx + Delta + Length(PRESETS)) mod Length(PRESETS);
   FPwaUserAgent := PRESETS[Idx];
+  FPaintBox.Invalidate;
+end;
+
+procedure TItemEditor10FootForm.CyclePwaControlProfile(Delta: Integer);
+const
+  PROFILES: array[0..7] of string = (
+    'auto', 'netflix', 'youtube', 'prime', 'disney', 'twitch', 'plex', 'generic'
+  );
+var
+  Cur: string;
+  Idx, I: Integer;
+begin
+  Cur := NormalizePwaControlProfile(FPwaControlProfile);
+  Idx := 0;
+  for I := 0 to High(PROFILES) do
+    if Cur = PROFILES[I] then
+    begin
+      Idx := I;
+      Break;
+    end;
+  Idx := (Idx + Delta + Length(PROFILES)) mod Length(PROFILES);
+  FPwaControlProfile := PROFILES[Idx];
   FPaintBox.Invalidate;
 end;
 
@@ -939,10 +963,11 @@ begin
           else
             CyclePwaUserAgent(1);
         end;
-      6: FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2;
-      7: CycleEditorTileSize(1);
-      8: OpenCoverBrowserPicker;
-      9: BrowseLocalIcon(FUrlIcon);
+      6: CyclePwaControlProfile(1);
+      7: FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2;
+      8: CycleEditorTileSize(1);
+      9: OpenCoverBrowserPicker;
+      10: BrowseLocalIcon(FUrlIcon);
     end;
   end
   else if FTabIndex = 2 then
@@ -1029,8 +1054,10 @@ begin
         else if (FTabIndex = 1) and (FFocusRow = 5) then
           CyclePwaUserAgent(-1)
         else if (FTabIndex = 1) and (FFocusRow = 6) then
-          FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
+          CyclePwaControlProfile(-1)
         else if (FTabIndex = 1) and (FFocusRow = 7) then
+          FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
+        else if (FTabIndex = 1) and (FFocusRow = 8) then
           CycleEditorTileSize(-1)
         else if (FTabIndex = 2) and (FFocusRow = 1) then
           CycleEditorTileSize(-1)
@@ -1068,8 +1095,10 @@ begin
         else if (FTabIndex = 1) and (FFocusRow = 5) then
           CyclePwaUserAgent(1)
         else if (FTabIndex = 1) and (FFocusRow = 6) then
-          FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
+          CyclePwaControlProfile(1)
         else if (FTabIndex = 1) and (FFocusRow = 7) then
+          FUrlPolicyIdx := (FUrlPolicyIdx + 1) mod 2
+        else if (FTabIndex = 1) and (FFocusRow = 8) then
           CycleEditorTileSize(1)
         else if (FTabIndex = 2) and (FFocusRow = 1) then
           CycleEditorTileSize(1)
@@ -1105,9 +1134,9 @@ end;
 procedure TItemEditor10FootForm.OnMouseEditor(Sender: TObject; Button: TMouseButton;
   Shift: TShiftState; X, Y: Integer);
 const
-  FIELD_TOP = 132;
-  FIELD_STEP = 51;
-  FIELD_H = 46;
+  FIELD_TOP = 128;
+  FIELD_STEP = 48;
+  FIELD_H = 43;
 var
   I, Col, Row, HitRow: Integer;
   R: TRect;
@@ -1179,9 +1208,9 @@ end;
 
 procedure TItemEditor10FootForm.OnPaintEditor(Sender: TObject);
 const
-  FIELD_TOP = 132;
-  FIELD_STEP = 51;
-  FIELD_H = 46;
+  FIELD_TOP = 128;
+  FIELD_STEP = 48;
+  FIELD_H = 43;
 var
   C: TCanvas;
   FocusCol: TColor;
@@ -1208,17 +1237,17 @@ var
     C.Pen.Width := 2;
     C.RoundRect(RowR, 12, 12);
     C.Brush.Style := bsClear;
-    C.Font.Size := 11;
+    C.Font.Size := 10;
     C.Font.Style := [fsBold];
     C.Font.Color := $A1A1AA;
-    C.TextOut(54, aTopY + 4, aLbl);
-    C.Font.Size := 13;
-    C.Font.Color := clWhite;
-    C.TextOut(54, aTopY + 21, aVal);
+    C.TextOut(54, aTopY + 3, aLbl);
     C.Font.Size := 12;
+    C.Font.Color := clWhite;
+    C.TextOut(54, aTopY + 19, aVal);
+    C.Font.Size := 11;
     C.Font.Style := [];
     C.Font.Color := FocusCol;
-    C.TextOut(Width - 54 - C.TextWidth(aActionHint), aTopY + 14, aActionHint);
+    C.TextOut(Width - 54 - C.TextWidth(aActionHint), aTopY + 13, aActionHint);
   end;
 
 var
@@ -1319,12 +1348,14 @@ begin
     DrawFieldRow(4, FIELD_TOP + 4 * FIELD_STEP, I18n.T('editor.fieldPwaProfile'), ProfileText, I18n.T('editor.actionSwitchMode'));
     DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldPwaUserAgent'),
       GetPwaUserAgentDisplayLabel(FPwaUserAgent), I18n.T('editor.actionPwaUserAgent'));
+    DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldPwaCtrlProfile'),
+      GetPwaControlProfileDisplayLabel(FPwaControlProfile), I18n.T('editor.actionSwitchMode'));
     if FUrlPolicyIdx = 1 then PolicyText := I18n.T('editor.pwaPolicySuspend')
     else PolicyText := I18n.T('editor.pwaPolicyDefault');
-    DrawFieldRow(6, FIELD_TOP + 6 * FIELD_STEP, I18n.T('editor.fieldPwaPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
-    DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
-    DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
-    DrawFieldRow(9, FIELD_TOP + 9 * FIELD_STEP, I18n.T('editor.fieldCustomIcon'), FUrlIcon, I18n.T('editor.actionBrowseFile'));
+    DrawFieldRow(7, FIELD_TOP + 7 * FIELD_STEP, I18n.T('editor.fieldPwaPolicy'), PolicyText, I18n.T('editor.actionSwitchMode'));
+    DrawFieldRow(8, FIELD_TOP + 8 * FIELD_STEP, I18n.T('editor.fieldTileSize'), NormalizeTileSize(FTileSize), I18n.T('editor.actionCycleSize'));
+    DrawFieldRow(9, FIELD_TOP + 9 * FIELD_STEP, I18n.T('editor.fieldCover'), CoverDisp, I18n.T('editor.actionBrowseCover'));
+    DrawFieldRow(10, FIELD_TOP + 10 * FIELD_STEP, I18n.T('editor.fieldCustomIcon'), FUrlIcon, I18n.T('editor.actionBrowseFile'));
   end
   else if FTabIndex = 2 then
   begin
@@ -1509,6 +1540,7 @@ begin
             F.FUrlIcon := Item.IconPath;
             F.FPwaIsolatedProfile := Item.PwaIsolatedProfile;
             F.FPwaUserAgent := Item.PwaUserAgent;
+            F.FPwaControlProfile := NormalizePwaControlProfile(Item.PwaControlProfile);
             for I := 0 to High(F.FBrowsers) do
               if MatchesSavedBrowser(F.FBrowsers[I].Executable, Item.PwaBrowser) then
               begin
@@ -1585,6 +1617,7 @@ begin
               Item.PwaUserAgent := ''
             else
               Item.PwaUserAgent := SanitizePwaUserAgent(F.FPwaUserAgent);
+            Item.PwaControlProfile := NormalizePwaControlProfile(F.FPwaControlProfile);
             Item.Command := Item.PwaBrowser;
             Item.Args := '';
             Item.Subtitle := Item.PwaURL;
