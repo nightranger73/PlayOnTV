@@ -12,7 +12,7 @@ unit uConfigDialog;
 interface
 
 uses
-  Classes, SysUtils, Types, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
+  Classes, SysUtils, Types, Process, Forms, Controls, Graphics, Dialogs, ExtCtrls, LCLType,
   uTypes, uInputManager, uAppDiscovery, uI18n, uSystemPower, uUiAudio,
   uDialogCommon, uFilePickerDialog, uCoverBrowserDialog, uSettingsDialog, uUpdateDialog, uIptvManager;
 
@@ -143,6 +143,7 @@ type
     procedure RunVirtualKeyboard(const aPrompt: string; var aTargetStr: string);
     procedure BrowseLocalIcon(var aTargetStr: string);
     procedure TryFetchPWAIcon;
+    procedure OpenBrowserForAddons;
     procedure OnPaintEditor(Sender: TObject);
     procedure OnMouseEditor(Sender: TObject; Button: TMouseButton; Shift: TShiftState; X, Y: Integer);
     procedure OnKeyDownEditor(Sender: TObject; var Key: Word; Shift: TShiftState);
@@ -910,6 +911,117 @@ begin
   FPaintBox.Invalidate;
 end;
 
+procedure TItemEditor10FootForm.OpenBrowserForAddons;
+var
+  BrowserExe, ErrMsg: string;
+  Proc: TProcess;
+  StartTick: QWord;
+  OwnerForm: TForm;
+  OldStyle: TFormStyle;
+  OldOwnerState: TWindowState;
+begin
+  BrowserExe := '';
+  if (FBrowserIdx >= 0) and (FBrowserIdx <= High(FBrowsers)) then
+    BrowserExe := FBrowsers[FBrowserIdx].Executable;
+
+  FInput.PausePolling(True);
+  OwnerForm := nil;
+  if Owner is TForm then OwnerForm := TForm(Owner);
+  OldStyle := FormStyle;
+  OldOwnerState := wsNormal;
+  if Assigned(OwnerForm) then OldOwnerState := OwnerForm.WindowState;
+
+  Proc := LaunchPwaBrowserProfileManager(
+    BrowserExe,
+    'chromium',
+    FPwaUserAgent,
+    FPwaIsolatedProfile,
+    ErrMsg
+  );
+  if Proc = nil then
+  begin
+    try
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('editor.btnBrowserAddons'),
+        ErrMsg,
+        mtError, False
+      );
+    finally
+      ActivateModalOverlayForm(Self);
+      FInput.PausePolling(False);
+      FPaintBox.Invalidate;
+    end;
+    Exit;
+  end;
+
+  StartTick := GetTickCount64;
+  try
+    // Lower the modal editor and launcher WITHOUT calling Hide (which would cancel ShowModal!)
+    FormStyle := fsNormal;
+    {$IFDEF WINDOWS}
+    if HandleAllocated then
+    begin
+      YieldLauncherWindowToBackground(PtrUInt(Handle));
+      MinimizeLauncherWindowNoActivate(PtrUInt(Handle));
+    end;
+    if Assigned(OwnerForm) and OwnerForm.HandleAllocated then
+    begin
+      YieldLauncherWindowToBackground(PtrUInt(OwnerForm.Handle));
+      MinimizeLauncherWindowNoActivate(PtrUInt(OwnerForm.Handle));
+    end;
+    {$ELSE}
+    SendToBack;
+    if Assigned(OwnerForm) then
+    begin
+      if IsWaylandSession then
+        OwnerForm.SendToBack
+      else
+        OwnerForm.WindowState := wsMinimized;
+    end;
+    {$ENDIF}
+    Application.ProcessMessages;
+
+    while Proc.Running and (not Application.Terminated) do
+    begin
+      Sleep(80);
+      Application.ProcessMessages;
+    end;
+  finally
+    FreeAndNil(Proc);
+    FormStyle := OldStyle;
+    if Assigned(OwnerForm) then
+    begin
+      {$IFDEF WINDOWS}
+      if OwnerForm.WindowState <> OldOwnerState then
+        OwnerForm.WindowState := OldOwnerState;
+      if OwnerForm.HandleAllocated then
+        RestoreLauncherWindowToForeground(PtrUInt(OwnerForm.Handle),
+          OwnerForm.Left, OwnerForm.Top, OwnerForm.Width, OwnerForm.Height);
+      {$ELSE}
+      if (not IsWaylandSession) and (OwnerForm.WindowState <> OldOwnerState) then
+        OwnerForm.WindowState := OldOwnerState;
+      OwnerForm.BringToFront;
+      {$ENDIF}
+    end;
+    {$IFDEF WINDOWS}
+    if WindowState = wsMinimized then WindowState := wsNormal;
+    {$ENDIF}
+    BringToFront;
+    ActivateModalOverlayForm(Self);
+    if (GetTickCount64 - StartTick < 1500) and (not FPwaIsolatedProfile) then
+      ShowMessage10FootDialog(
+        Self,
+        I18n.T('editor.btnBrowserAddons'),
+        I18n.T('editor.browserAddonsSharedHint'),
+        mtInformation, False
+      );
+    ActivateModalOverlayForm(Self);
+    FInput.PausePolling(False);
+    FPaintBox.Invalidate;
+  end;
+end;
+
 procedure TItemEditor10FootForm.ActivateFocusedRow;
 begin
   if FFocusRow = -1 then
@@ -921,10 +1033,22 @@ begin
 
   if FFocusRow = 99 then
   begin
-    case FBottomBtnIdx of
-      0: ModalResult := mrOk;
-      1: ModalResult := mrCancel;
-      2: if not FIsNew then begin FDeleteReq := True; ModalResult := mrOk; end;
+    if FTabIndex = 1 then
+    begin
+      case FBottomBtnIdx of
+        0: ModalResult := mrOk;
+        1: ModalResult := mrCancel;
+        2: OpenBrowserForAddons;
+        3: if not FIsNew then begin FDeleteReq := True; ModalResult := mrOk; end;
+      end;
+    end
+    else
+    begin
+      case FBottomBtnIdx of
+        0: ModalResult := mrOk;
+        1: ModalResult := mrCancel;
+        2: if not FIsNew then begin FDeleteReq := True; ModalResult := mrOk; end;
+      end;
     end;
     Exit;
   end;
@@ -1002,7 +1126,14 @@ var
   LastRow, MaxBottomBtn: Integer;
 begin
   LastRow := GetLastFieldRow;
-  if FIsNew then MaxBottomBtn := 1 else MaxBottomBtn := 2;
+  if FTabIndex = 1 then
+  begin
+    if FIsNew then MaxBottomBtn := 2 else MaxBottomBtn := 3;
+  end
+  else
+  begin
+    if FIsNew then MaxBottomBtn := 1 else MaxBottomBtn := 2;
+  end;
 
   case aAction of
     naPrevTab:
@@ -1163,6 +1294,8 @@ begin
     begin ModalResult := mrOk; Exit; end;
     if PtInRect(Rect(Width - 436, Height - 68, Width - 256, Height - 18), Point(X, Y)) then
     begin ModalResult := mrCancel; Exit; end;
+    if (FTabIndex = 1) and PtInRect(Rect(246, Height - 68, Width - 452, Height - 18), Point(X, Y)) then
+    begin OpenBrowserForAddons; Exit; end;
     if (not FIsNew) and PtInRect(Rect(36, Height - 68, 230, Height - 18), Point(X, Y)) then
     begin FDeleteReq := True; ModalResult := mrOk; Exit; end;
   end;
@@ -1424,11 +1557,11 @@ begin
     DrawFieldRow(5, FIELD_TOP + 5 * FIELD_STEP, I18n.T('editor.fieldCustomIcon'), FLiveTvIcon, I18n.T('editor.actionBrowseFile'));
   end;
 
-  // Bottom buttons (FFocusRow = 99, FBottomBtnIdx = 0 Save | 1 Cancel | 2 Delete)
+  // Bottom buttons (FFocusRow = 99: Tab 1 -> 0 Save | 1 Cancel | 2 Browser Add-ons | 3 Delete; other tabs -> 0 Save | 1 Cancel | 2 Delete)
   if not FIsNew then
   begin
     C.Brush.Style := bsSolid;
-    if (FFocusRow = 99) and (FBottomBtnIdx = 2) then
+    if (FFocusRow = 99) and (((FTabIndex = 1) and (FBottomBtnIdx = 3)) or ((FTabIndex <> 1) and (FBottomBtnIdx = 2))) then
     begin
       C.Brush.Color := RGBToColor(225, 29, 72);
       C.Pen.Color := clWhite;
@@ -1446,6 +1579,30 @@ begin
     C.Font.Color := clWhite;
     BtnLbl := I18n.T('editor.btnDelete');
     C.TextOut(36 + (194 - C.TextWidth(BtnLbl)) div 2, Height - 54, BtnLbl);
+  end;
+
+  if FTabIndex = 1 then
+  begin
+    C.Brush.Style := bsSolid;
+    if (FFocusRow = 99) and (FBottomBtnIdx = 2) then
+    begin
+      C.Brush.Color := $232B38;
+      C.Pen.Color := FocusCol;
+      C.Pen.Width := 3;
+    end
+    else
+    begin
+      C.Brush.Color := $1B2230;
+      C.Pen.Color := $3F4E66;
+      C.Pen.Width := 2;
+    end;
+    C.RoundRect(246, Height - 68, Width - 452, Height - 18, 12, 12);
+    C.Brush.Style := bsClear;
+    C.Font.Size := 13;
+    C.Font.Style := [fsBold];
+    C.Font.Color := FocusCol;
+    BtnLbl := I18n.T('editor.btnBrowserAddons');
+    C.TextOut(246 + ((Width - 452 - 246) - C.TextWidth(BtnLbl)) div 2, Height - 52, BtnLbl);
   end;
 
   C.Brush.Style := bsSolid;
