@@ -191,6 +191,8 @@
     "actionCycleSize": "[Sinistra/Destra: 1x1 · 2x1 · 1x2 · 2x2]",
     "actionBrowseCover": "[Cerca / File Cover...]",
     "btnDelete": "Elimina",
+    "btnBrowserAddons": "Apri Browser (Add-on / Profilo)",
+    "browserAddonsSharedHint": "Aperto nella finestra del browser già in esecuzione. Installa lì gli add-on o accedi, poi prosegui qui.",
     "btnCancel": "Annulla [Esc]",
     "btnSave": "Salva",
     "tabLiveTv": "Live TV",
