@@ -191,6 +191,8 @@
     "actionCycleSize": "[Esquerda/Direita: 1x1 · 2x1 · 1x2 · 2x2]",
     "actionBrowseCover": "[Pesquisar / Capa Local...]",
     "btnDelete": "Eliminar Item",
+    "btnBrowserAddons": "Abrir Navegador (Add-ons / Perfil)",
+    "browserAddonsSharedHint": "Aberto na janela do navegador em execução. Instale extensões ou inicie sessão lá e continue aqui.",
     "btnCancel": "Cancelar [Esc]",
     "btnSave": "Guardar",
     "tabLiveTv": "TV Direto",
