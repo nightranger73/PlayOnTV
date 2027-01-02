@@ -191,6 +191,8 @@
     "actionCycleSize": "[Izq/Der: 1x1 · 2x1 · 1x2 · 2x2]",
     "actionBrowseCover": "[Buscar / Archivo...]",
     "btnDelete": "Eliminar",
+    "btnBrowserAddons": "Abrir Navegador (Add-ons / Perfil)",
+    "browserAddonsSharedHint": "Abierto en tu navegador ya en ejecución. Instala complementos o inicia sesión allí y luego continúa aquí.",
     "btnCancel": "Cancelar [Esc]",
     "btnSave": "Guardar",
     "tabLiveTv": "TV en vivo",
