@@ -44,6 +44,11 @@ function LaunchItemAndWaitGuard(
   Item: TLauncherItem;
   const DefaultBrowser: string
 ): TProcess;
+function LaunchPwaBrowserProfileManager(
+  const PreferredBrowser, DefaultBrowser, PwaUserAgent: string;
+  IsolatedProfile: Boolean;
+  out ErrMsg: string
+): TProcess;
 
 procedure TerminateExternalProcessTree(
   Proc: TProcess;
@@ -2070,6 +2075,103 @@ begin
       // Prevent leaking TProcess if ResolvePwaBrowserCmd or Result.Execute raises
       FreeAndNil(Result);
       raise;
+    end;
+  end;
+end;
+
+function LaunchPwaBrowserProfileManager(
+  const PreferredBrowser, DefaultBrowser, PwaUserAgent: string;
+  IsolatedProfile: Boolean;
+  out ErrMsg: string
+): TProcess;
+var
+  BrowserExe, WorkDir, ProfileDir, BrowserHint, UaProfileTag, ParamDump: string;
+  IsFlatpak, IsSnap, IsSandboxed: Boolean;
+  PIdx: Integer;
+begin
+  Result := nil;
+  ErrMsg := '';
+
+  {$IFDEF WINDOWS}
+  WinAllowSetForegroundWindow(WIN_ASFW_ANY);
+  {$ENDIF}
+
+  Result := TProcess.Create(nil);
+  try
+    BrowserExe := ResolvePwaBrowserCmd(PreferredBrowser, DefaultBrowser, Result.Parameters);
+    Result.Executable := BrowserExe;
+    if Trim(Result.Executable) = '' then
+    begin
+      ErrMsg := 'Browser executable not found';
+      FreeAndNil(Result);
+      Exit;
+    end;
+
+    IsFlatpak := (Pos('flatpak', LowerCase(BrowserExe)) > 0) or
+                 (Pos('flatpak', LowerCase(PreferredBrowser)) > 0) or
+                 ((Trim(PreferredBrowser) = '') and (Pos('flatpak', LowerCase(DefaultBrowser)) > 0));
+    IsSnap := IsSnapBrowserCmd(BrowserExe, PreferredBrowser);
+    IsSandboxed := IsFlatpak or IsSnap;
+    BrowserHint := BrowserExe + ' ' + Result.Parameters.Text;
+    UaProfileTag := GetPwaUserAgentProfileTag(PwaUserAgent);
+
+    // Launch in normal windowed mode (no --app, no --kiosk, no --start-fullscreen, no Smart TV UA)
+    // so the user can browse extensions stores, install add-ons, and manage logins cleanly.
+    if IsGeckoBrowserCmd(BrowserHint) then
+    begin
+      if (not IsSandboxed) and IsolatedProfile then
+      begin
+        ProfileDir := BuildPwaBrowserProfileDir(Result.Executable, UaProfileTag);
+        Result.Parameters.Add('--no-remote');
+        Result.Parameters.Add('--profile');
+        Result.Parameters.Add(ProfileDir);
+      end
+      else
+        Result.Parameters.Add('--new-window');
+      Result.Parameters.Add('about:addons');
+    end
+    else if IsChromiumBrowserCmd(BrowserHint) then
+    begin
+      if (not IsSandboxed) and IsolatedProfile then
+      begin
+        ProfileDir := BuildPwaBrowserProfileDir(Result.Executable, UaProfileTag);
+        Result.Parameters.Add('--user-data-dir=' + ProfileDir);
+        Result.Parameters.Add('--profile-directory=Default');
+        Result.Parameters.Add('--no-first-run');
+        Result.Parameters.Add('--no-default-browser-check');
+      end;
+      Result.Parameters.Add('--new-window');
+      Result.Parameters.Add('chrome://extensions');
+    end;
+
+    WorkDir := ExtractFileDir(Result.Executable);
+    if (WorkDir <> '') and DirectoryExists(WorkDir) then
+      Result.CurrentDirectory := WorkDir;
+
+    SanitizeAppImageChildEnvironment(Result);
+
+    ParamDump := '';
+    for PIdx := 0 to Result.Parameters.Count - 1 do
+    begin
+      if PIdx > 0 then ParamDump := ParamDump + ' ';
+      ParamDump := ParamDump + Result.Parameters[PIdx];
+    end;
+    LogDiag('INFO', 'PWA profile add-on manager cmd: ' + Result.Executable + ' ' + ParamDump);
+
+    Result.ShowWindow := swoShowNormal;
+    Result.Execute;
+
+    {$IFDEF WINDOWS}
+    if Result.ProcessID > 0 then
+      WinAllowSetForegroundWindow(DWORD(Result.ProcessID));
+    WinAllowSetForegroundWindow(WIN_ASFW_ANY);
+    {$ENDIF}
+  except
+    on E: Exception do
+    begin
+      ErrMsg := E.Message;
+      LogDiag('ERROR', 'LaunchPwaBrowserProfileManager failed: ' + E.Message);
+      FreeAndNil(Result);
     end;
   end;
 end;
