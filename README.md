@@ -11,6 +11,10 @@ The name **TeleBento** combines **Television** and **Bento Box** — inspired by
 
 **Philosophy:** TeleBento is **not** meant to replace dedicated media centers or applications that already work great on their own (such as **Kodi** or **Plex**). Instead, it is built to **complement and integrate them** side by side — filling the gap where traditional media apps are weakest, especially when running and controlling web streaming sites and PWAs from the couch with a TV remote, gamepad, or smartphone.
 
+I had to rename the project to avoid potential trademarks infringement with playon.tv service. **The new package should take care migrating settings and removing the old package**. If you want to be on the safe spot just **backup your old config in PlayOnTV and save it in your Documents folder** to be imported later in TeleBento.
+
+> **New to TeleBento?** Check the step-by-step **[TeleBento Wiki](https://github.com/nightranger73/TeleBento/wiki)** for easy guides on setting up YouTube TV (10-foot), Live TV, Gamepad/Remote controls, Smartphone Web Companion, and Living-Room TV mode.
+
 ## Supported Controls
 - Keyboard and mouse
 - Bluetooth/IR Remote controls
@@ -24,8 +28,9 @@ The name **TeleBento** combines **Television** and **Bento Box** — inspired by
 - **Apps, Games, PWAs and Live TV** presented as resizable tiles (`1x1`, `2x1`, `1x2`, `2x2`) with customizable cover artwork (built-in **Cover Studio** with online image search)
 - **Built-in Mouse Emulation & 10-Foot Virtual Keyboard** (control PWAs and desktop apps via TV remote or gamepad with zero external tools)
 - **Quick Menu Overlay** to switch audio outputs, adjust volume/mute, tune **Live TV & per-PWA Picture settings** (Brightness, Contrast, Color Temperature), view system stats, or close active PWAs / Live TV
-- **PWA in kiosk mode** with installed browser run with shared or isolated profile (keep your VPN/addons or use a dedicated profile per PWA)
-- **LAN Web Companion** to type, navigate, control Live TV, adjust volume, and manage tiles from any smartphone or PC on your local network
+- **PWA in kiosk mode with Per-Tile User-Agent & Smart Control Profiles**: Run web apps with shared or isolated profiles, pick a per-tile **User-Agent** preset (including **Smart TV / YouTube TV 10-foot** with automatic per-UA isolated profile on Chromium and Firefox), and enjoy **Per-Site Smart Control Profiles** (auto-detected for **Netflix**, **YouTube**, **Prime Video**, **Disney+**, **Twitch**, and **Plex / Jellyfin**) mapping Gamepad, TV Remote, and Web Companion buttons directly to native playback shortcuts (`Play/Pause`, `±10s`, `Skip Intro` / `Next` / `Theater`, `Subtitles`, `Fullscreen`, `Mute`)
+- **LAN Web Companion with Send-to-TV & Player Controls**: Type or paste passwords, **send any URL or direct video stream (`.m3u8`/`.mp4`) straight to the TV** (opening in Browser, Smart TV 10-foot, or `mpv` + 1-tap `+ Tile`), control playback with an automatic **Player Controls** bar, navigate via touchpad/D-Pad, adjust volume, and manage tiles from any smartphone or PC on your local network
+- **OLED Inactivity Screen Dimmer, Home Button Hand-off & Optional Gamescope Session**: Protect OLED TVs with an inactivity screen dimmer and drifting clock, configure the **Home** button to either close the active app or return to TeleBento keeping it open in the background, and optionally enable a dedicated **Linux Wayland HTPC Session (`gamescope`)** from Settings
 - **Power Off, Suspend and Sleep Timer** (including auto-suspend on display off / HDMI-CEC TV standby)
 - **Update notification** (and one-click auto-update on Windows)
 - **Full Backup/restore** of settings, categories, tiles, and artwork
@@ -106,11 +111,11 @@ TeleBento natively translates both **Gamepad** and **TV Remote (HDMI-CEC & IR/US
 | **Left Stick** | **Move Mouse Cursor** | Smooth quadratic curve, deadzone `4500` |
 | **Right Stick Up / Down** | **Mouse Scroll Up / Down** | Continuous vertical wheel, deadzone `6500` |
 | **A / Cross (×)** | **Left Mouse Click** | Supports click, hold & drag |
-| **Y / Triangle (△)** | **Right Mouse Click** | Context menu click & hold |
+| **Y / Triangle (△)** | **Right Mouse Click** *(or **Play/Pause** tap · **Skip Intro / Next / Theater** hold on streaming sites)* | Context menu on generic sites; native playback shortcuts on Netflix, YouTube, Prime, Disney+, Twitch, Plex |
 | **D-Pad** | **Arrow Keys** | `Up / Right / Down / Left` |
-| **X / Square (□)** | **Enter** | Submit / Play / Select |
+| **X / Square (□)** | **Enter** *(hold 450 ms = **Fullscreen** on streaming sites)* | Submit / Play / Select (keeps YouTube TV 10-foot navigation intact) |
 | **B / Circle (○)** | **Escape** | Back / Close modal / Exit fullscreen |
-| **LB / L1** · **RB / R1** | **Page Up / Page Down** | Fast page navigation |
+| **LB / L1** · **RB / R1** | **Page Up / Page Down** *(or **Seek −10s / +10s** on streaming sites)* | Fast page scroll on generic sites; native rewind/forward on streaming platforms |
 | **LT / L2** · **RT / R2** | **Volume Down / Volume Up** | System media volume keys |
 | **Start / Options** (quick tap) or **L3** | **10-Foot Virtual Keyboard** | Opens Virtual Keyboard (`!@#`, `***`, `SEND+↵`) |
 | **Back / Select** (quick tap) or **R3** | **Right-Side Quick Menu** | Audio output, volume/mute, CPU/GPU telemetry, close PWA |
@@ -125,18 +130,27 @@ TeleBento natively translates both **Gamepad** and **TV Remote (HDMI-CEC & IR/US
 | **Red / Menu / F2** | **Right Mouse Click** | Context menu click |
 | **Back / Return** | **Escape / Back** | Exit fullscreen / go back |
 | **Yellow / Green / Info / F3 / F4** | **10-Foot Virtual Keyboard** | Opens Virtual Keyboard over browser |
+| **Play / Pause · Rewind · FF · Next · Subtitle · Mute** | **Per-Site Player Shortcuts** | Maps directly to native site shortcuts (Netflix, YouTube, Prime, Disney+, Twitch, Plex) |
 | **Sound Select / Top Menu / Setup Menu / F9** | **Right-Side Quick Menu** | Opens Quick Menu drawer over browser |
-| **Exit / Stop / Home / Blue / F1** | **Close App & Return** | Closes browser/app and restores TeleBento |
+| **Home / Root Menu** | **Home Hand-off (Configurable)** | Closes the active app or returns to TeleBento keeping the app open (**Settings → System**) |
+| **Exit / Stop / Blue / F1** | **Close App & Return** | Closes browser/app and restores TeleBento |
 
 ## Configuration & User Data
-On first launch, TeleBento copies the default configuration template and bundled assets into your user data folder so updates never overwrite your customizations:
+On first launch, TeleBento copies the default configuration template and bundled assets into your user data folder so updates never overwrite your customizations (if a legacy `PlayOnTV` configuration folder is detected, TeleBento migrates your settings, artwork, and PWA profiles automatically):
 - **Windows**: `%APPDATA%\TeleBento\`
 - **Linux**: `~/.config/TeleBento/` (or `$XDG_CONFIG_HOME/TeleBento/`)
 
-### PWA Browser Profiles (Isolated vs. Shared)
-Each Web App / PWA entry can use either:
-- **Isolated Profile** (default): Dedicated browser profile stored under `<UserData>/pwa_profiles/`.
+### PWA Browser Profiles, User-Agent & Smart Site Control Profiles
+Each Web App / PWA tile can be customized in the 10-foot Editor or Web Companion:
+- **Isolated Profile** (default): Dedicated browser profile stored under `<UserData>/pwa_profiles/`. When a custom **User-Agent** is selected, TeleBento automatically uses a separate profile folder per User-Agent so Smart TV tiles never clash with desktop browser windows. Use the **Open Browser (Add-ons / Profile)** button in the `URL / PWA` tile editor to open that exact profile in normal windowed mode (with address bar & extensions page) whenever you want to install add-ons (such as *uBlock Origin Lite*, *SponsorBlock*, or *Consent-O-Matic*) or manage logins.
 - **Shared Default Profile**: Reuses your standard browser profile, preserving active logins, addons, and pre-enabled **VPN extensions**.
+- **Per-Tile User-Agent**: Pick **Default**, **Smart TV (10-foot / YouTube TV)** (automatically launches root `youtube.com` as `youtube.com/tv` for full arrow-key 10-foot navigation), **ChromeOS Desktop**, **Android TV**, or a **Custom** User-Agent string (supported on Chromium-family browsers and isolated Firefox profiles).
+- **Per-Site Smart Control Profiles**: Set to **Auto (Detect from URL)** by default, or manually choose **Netflix**, **YouTube**, **Prime Video**, **Disney+**, **Twitch**, **Plex / Jellyfin**, or **Generic Video Player**. Automatically enables native playback shortcuts on Gamepad, TV Remote, and the Web Companion **Player Controls** bar.
+
+### Home Button Hand-off, OLED Screen Dimmer & Optional Gamescope Session
+- **Home Button Action**: Configure in **Settings [S] → System & Updates** whether pressing **Home** on your TV remote returns to TeleBento by **closing the active app** (default) or **keeping the app open in the background**.
+- **OLED Inactivity Screen Dimmer**: Configure an inactivity timeout (`Off`, `1–15 min`) and dimming strength (`50%–90%`) in **Settings [S] → System & Updates** to smoothly dim the launcher with a gently drifting clock and wake immediately on any input.
+- **Optional Linux Wayland HTPC Session (`gamescope`)**: Disabled by default. On Linux, if `gamescope` is installed, you can enable **Wayland HTPC Session (Gamescope)** in **Settings [S] → System & Updates** to register `/usr/share/wayland-sessions/telebento.desktop` (using `pkexec`). Log out and select **TeleBento (HTPC Session)** at your login screen for a dedicated full-screen TV session with zero desktop underneath.
 
 ### Per-PWA Picture Controls (Brightness, Contrast & Color Temperature)
 When a PWA is active, opening the **Right-Side Quick Menu** (`O` / `F9` / Gamepad `R3` / Web Companion `Menu`) lets you adjust **Brightness** (`-50..+50`), **Contrast** (`-50..+50`), and **Color Temperature** (`3500K–9500K`) independently for each PWA tile (including Widevine DRM streams such as Netflix, Disney+, and Prime Video). Values are saved per tile in `launcher_config.json`, applied automatically when that PWA launches, and restored to neutral as soon as you close the PWA or return to TeleBento.
@@ -159,8 +173,11 @@ Enable **Suspend PC when display turns off** in **Settings [S] → System & Upda
   1. **Use HDMI-CEC** (recommended — e.g. Raspberry Pi built-in CEC or a USB HDMI-CEC adapter with `cec-utils` / `libcec`): TeleBento listens for the TV's CEC standby frame directly (and even offers an **HDMI-CEC TV Standby only** output mode), triggering suspension reliably even when HDMI HPD stays high.
   2. **Disable Quick Start / Fast Boot / Standby+** in your TV's power settings so the TV fully drops HDMI HPD when powered off.
 
-### LAN Companion Web (Smartphone / PC Remote, Keyboard & Quick Editor)
-Enable **Enable Web Companion (LAN)** in **Settings [S] → System & Updates** (disabled by default for security) and open **Companion QR Code & Port** (or **Quick Menu [O / F9] → Companion Web QR**) to scan the QR Code, view or change your Companion password, and connect any smartphone or PC on the same local network (devices that sign in with the password stay trusted automatically). You can also add the Companion web page to your smartphone's home screen with the TeleBento icon.
+### LAN Companion Web (Send-to-TV, Player Controls, Remote, Keyboard & Quick Editor)
+Enable **Enable Web Companion (LAN)** in **Settings [S] → System & Updates** (disabled by default for security) and open **Companion QR Code & Port** (or **Quick Menu [O / F9] → Companion Web QR**) to scan the QR Code, view or change your Companion password, and connect any smartphone or PC on the same local network (devices that sign in with the password stay trusted automatically).
+- **Send URL to TV**: Paste any website, YouTube link, or direct video stream (`.m3u8`, `.mp4`, `.mkv`, `rtsp://`, etc.) to open it fullscreen on the TV in **Auto** (Browser / `mpv`), **Smart TV 10-foot**, **Browser**, or **MPV Player** mode — or tap **`+ Tile`** to save it straight into your grid.
+- **Automatic Player Controls**: When a streaming PWA is open, the Remote tab automatically reveals dedicated playback controls (`-10s`, `Play/Pause`, `+10s`, dynamic `Skip Intro` / `Next` / `Theater`, `CC`, `Fullscreen`, `Mute`).
+- **Home Screen Shortcut**: Add the Companion web page to your smartphone's home screen with the TeleBento icon.
 
 #### Opening the Firewall Port on Linux (default TCP `8765`)
 Web Companion listens on TCP port **`8765`** by default (configurable in **Settings [S] → System & Updates**). If your Linux firewall blocks incoming LAN connections, allow TCP `8765` (replace `8765` if you chose a custom port):
@@ -189,7 +206,7 @@ TeleBento is built with **Lazarus / Free Pascal**:
 - **Windows**: `lazbuild --build-mode=Release TeleBento.lpi` (place `mpv.exe` in `mpv\mpv.exe` next to `TeleBento.exe` or on `PATH` for built-in Live TV — bundled automatically in official GitHub Release installers; optional Pulse-Eight `libCEC` for HDMI-CEC).
 - **Linux (Qt6 — Arch / Fedora / openSUSE)**: `lazbuild --widgetset=qt6 --build-mode=Release TeleBento.lpi` (requires `lazarus-lcl-qt6` on Fedora/openSUSE, `qt6pas`, `qt6-base`, `libx11`, and `mpv` for Live TV).
 - **Linux (Qt5 — Debian / Ubuntu)**: `lazbuild --widgetset=qt5 --build-mode=Release TeleBento.lpi` (requires `libqt5pas1`, Qt5, `libx11-6`, and `mpv` for Live TV).
-- **Optional Linux Tools**: `mpv` (built-in Live TV / IPTV player), `layer-shell-qt` (Qt6 native Wayland Layer Shell overlay positioning over PWAs on Niri, Plasma, Hyprland, Sway), `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input, `wireplumber` / `pulseaudio-utils` / `alsa-utils` (Quick Menu audio control & UI sounds), and `tar` (full backups).
+- **Optional Linux Tools**: `mpv` (built-in Live TV / IPTV player & direct video streams), `gamescope` (optional dedicated Wayland HTPC session), `layer-shell-qt` (Qt6 native Wayland Layer Shell overlay positioning over PWAs on Niri, Plasma, Hyprland, Sway), `curl` (or `wget`), `librsvg2-bin` / `librsvg` (SVG icons), `cec-utils` (HDMI-CEC), `libxtst6` (X11 built-in gamepad & remote mouse), `xdotool` (X11) / `wtype` or `ydotool` (Wayland) for Virtual Keyboard input, `wireplumber` / `pulseaudio-utils` / `alsa-utils` (Quick Menu audio control & UI sounds), and `tar` (full backups).
 
 ## ARM64 (Raspberry Pi & Pine64 / Pinebook)
 TeleBento compiles natively on 64-bit ARM (`aarch64`) devices such as **Raspberry Pi 4 / 5** and **Pine64** hardware (**Pinebook Pro**, **ROCKPro64**, **Quartz64**). A 64-bit Linux OS is recommended for DRM streaming and browser compatibility.
