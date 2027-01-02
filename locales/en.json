@@ -191,6 +191,8 @@
     "actionCycleSize": "[Left/Right: 1x1 · 2x1 · 1x2 · 2x2]",
     "actionBrowseCover": "[Search / Local Cover...]",
     "btnDelete": "Delete Item",
+    "btnBrowserAddons": "Open Browser (Add-ons / Profile)",
+    "browserAddonsSharedHint": "Opened in your running desktop browser window. Install add-ons or sign in there, then continue here.",
     "btnCancel": "Cancel [Esc]",
     "btnSave": "Save",
     "tabLiveTv": "Live TV",
