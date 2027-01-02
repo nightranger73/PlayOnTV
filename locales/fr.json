@@ -191,6 +191,8 @@
     "actionCycleSize": "[Gauche/Droite : 1x1 · 2x1 · 1x2 · 2x2]",
     "actionBrowseCover": "[Chercher / Fichier...]",
     "btnDelete": "Supprimer",
+    "btnBrowserAddons": "Ouvrir Navigateur (Extensions)",
+    "browserAddonsSharedHint": "Ouvert dans votre navigateur déjà actif. Installez vos extensions ou connectez-vous puis continuez ici.",
     "btnCancel": "Annuler [Échap]",
     "btnSave": "Enregistrer",
     "tabLiveTv": "TV Direct",
