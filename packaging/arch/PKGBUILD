@@ -2,7 +2,7 @@
 
 _pkgname=telebento
 pkgname=${_pkgname}-git
-pkgver=1.7.2.r49.g0000000
+pkgver=1.7.5.r50.g0000000
 pkgrel=1
 pkgdesc="10-foot TV launcher built in Lazarus/FPC (Qt6) with native Live TV/IPTV, remote, built-in gamepad mouse, and PWA support"
 arch=('x86_64' 'aarch64')
@@ -52,7 +52,7 @@ build() {
   if [ -z "${_appver}" ] && [ -f version.inc ]; then
     _appver=$(sed -n "s/.*APP_VERSION = '\([^']*\)'.*/\1/p" version.inc | head -n 1)
   fi
-  [ -z "${_appver}" ] && _appver="1.7.2"
+  [ -z "${_appver}" ] && _appver="1.7.5"
   printf "const\n  APP_VERSION = '%s';\n  GITHUB_REPO = 'nightranger73/TeleBento';\n" "${_appver}" > version.inc
   mkdir -p "${srcdir}/lazconfig"
 
